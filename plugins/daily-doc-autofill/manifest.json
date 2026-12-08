@@ -2,7 +2,7 @@
   "id": "ext-daily-doc-autofill",
   "name": "文档日报自动填写",
   "description": "一键读取周报草稿，使用本机 Edge/Chrome 持久化登录态打开自研文档平台，精准定位姓名与周几区块（支持仅高亮预览不写入与自动保存编辑器安全填入）",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "category": "utility",
   "runtime": "python",
   "icon": "Wand2",
