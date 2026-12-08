@@ -1075,7 +1075,7 @@ export function SettingsView({
                     局域网中心与自动更新
                   </h3>
                   <p className="mt-0.5 text-xs text-[var(--text-3)]">
-                    当前版本 v{updateStatus?.currentVersion || '0.1.5'} · 同时用于插件广场、账号登录与自动更新
+                    当前版本 v{updateStatus?.currentVersion || '0.1.6'} · 同时用于插件广场、账号登录与自动更新
                   </p>
                 </div>
               </div>

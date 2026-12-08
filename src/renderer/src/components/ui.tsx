@@ -8,6 +8,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes
 } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Copy } from 'lucide-react'
 import type { PluginRuntime } from '@shared/types'
 import { cn } from '../lib/cn'
@@ -125,12 +126,65 @@ export function DropdownSelect<T extends string = string>({
   placement?: 'bottom' | 'top'
 }) {
   const [open, setOpen] = useState(false)
+  const [menuStyle, setMenuStyle] = useState<{
+    top?: number
+    bottom?: number
+    left?: number
+    right?: number
+    minWidth: number
+    maxHeight: number
+  } | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
+
+    const updatePos = () => {
+      const el = rootRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const margin = 12
+      const gap = 6
+      const spaceBelow = vh - rect.bottom - margin - gap
+      const spaceAbove = rect.top - margin - gap
+      const openUp =
+        placement === 'top' || (spaceBelow < 180 && spaceAbove > spaceBelow)
+
+      const maxHeight = Math.max(
+        120,
+        Math.min(280, Math.floor(openUp ? spaceAbove : spaceBelow))
+      )
+      const minWidth = Math.max(170, Math.round(rect.width))
+
+      if (align === 'right') {
+        const right = Math.max(margin, vw - rect.right)
+        setMenuStyle(
+          openUp
+            ? { bottom: vh - rect.top + gap, right, minWidth, maxHeight }
+            : { top: rect.bottom + gap, right, minWidth, maxHeight }
+        )
+      } else {
+        const left = Math.min(Math.max(margin, rect.left), Math.max(margin, vw - minWidth - margin))
+        setMenuStyle(
+          openUp
+            ? { bottom: vh - rect.top + gap, left, minWidth, maxHeight }
+            : { top: rect.bottom + gap, left, minWidth, maxHeight }
+        )
+      }
+    }
+
+    updatePos()
+
     const onMouseDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false)
       }
     }
@@ -139,11 +193,15 @@ export function DropdownSelect<T extends string = string>({
     }
     window.addEventListener('mousedown', onMouseDown)
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', updatePos)
+    window.addEventListener('scroll', updatePos, true)
     return () => {
       window.removeEventListener('mousedown', onMouseDown)
       window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', updatePos)
+      window.removeEventListener('scroll', updatePos, true)
     }
-  }, [open])
+  }, [open, align, placement])
 
   const selected = options.find((o) => o.value === value)
 
@@ -163,43 +221,53 @@ export function DropdownSelect<T extends string = string>({
         />
       </button>
 
-      {open && (
-        <div
-          className={cn(
-            'absolute z-40 min-w-[170px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] p-1 shadow-[0_14px_36px_-8px_rgba(0,0,0,0.55),var(--specular-top)]',
-            placement === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
-            align === 'right' ? 'right-0' : 'left-0'
-          )}
-        >
-          {options.map((opt) => {
-            const isSelected = opt.value === value
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => {
-                  onChange(opt.value)
-                  setOpen(false)
-                }}
-                className={cn(
-                  'flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer',
-                  isSelected
-                    ? 'bg-[var(--surface-2)] font-medium text-[var(--text-1)]'
-                    : 'text-[var(--text-2)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--text-1)]'
-                )}
-              >
-                <span className="truncate">{opt.label}</span>
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {opt.hint && (
-                    <span className="font-mono text-[10px] text-[var(--text-3)]">{opt.hint}</span>
+      {open &&
+        menuStyle &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: 'fixed',
+              top: menuStyle.top,
+              bottom: menuStyle.bottom,
+              left: menuStyle.left,
+              right: menuStyle.right,
+              minWidth: menuStyle.minWidth,
+              maxWidth: 'min(480px, calc(100vw - 24px))',
+              maxHeight: menuStyle.maxHeight
+            }}
+            className="z-[90] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] p-1 shadow-[0_14px_36px_-8px_rgba(0,0,0,0.55),var(--specular-top)]"
+          >
+            {options.map((opt) => {
+              const isSelected = opt.value === value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    onChange(opt.value)
+                    setOpen(false)
+                  }}
+                  className={cn(
+                    'flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                    isSelected
+                      ? 'bg-[var(--surface-2)] font-medium text-[var(--text-1)]'
+                      : 'text-[var(--text-2)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--text-1)]'
                   )}
-                  {isSelected && <Check className="h-3 w-3 text-[var(--text-1)]" />}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      )}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {opt.hint && (
+                      <span className="font-mono text-[10px] text-[var(--text-3)]">{opt.hint}</span>
+                    )}
+                    {isSelected && <Check className="h-3 w-3 text-[var(--text-1)]" />}
+                  </span>
+                </button>
+              )
+            })}
+          </div>,
+          document.body
+        )}
     </div>
   )
 }
