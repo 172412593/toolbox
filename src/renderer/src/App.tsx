@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Cpu,
   Download,
@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   Sparkles,
   Star,
   Store,
@@ -17,7 +18,10 @@ import {
 } from 'lucide-react'
 import type {
   ExternalPluginLoadError,
+  HotkeyBinding,
+  HotkeysSnapshot,
   HubAuthState,
+  PluginActionManifest,
   PluginCategory,
   PluginPackagePreview,
   PythonEnvInfo,
@@ -30,12 +34,15 @@ import { HomeView } from './components/HomeView'
 import { MarketplaceView } from './components/MarketplaceView'
 import { PluginManagerView } from './components/PluginManagerView'
 import { PluginStudioModal, type StudioTab } from './components/PluginStudioModal'
+import { SettingsView } from './components/SettingsView'
 import { Button, Kbd, RuntimeBadge } from './components/ui'
 import { cn } from './lib/cn'
+import { matchesAcceleratorEvent } from './lib/hotkeys'
 import { getPluginIcon } from './lib/icons'
 import {
   CATEGORY_META,
   loadBuiltinPlugins,
+  type PluginActionTrigger,
   type RegisteredPlugin
 } from './lib/plugin-registry'
 
@@ -43,6 +50,7 @@ type ActiveView =
   | { kind: 'home' }
   | { kind: 'market'; filter?: 'all' | 'mine' }
   | { kind: 'manager' }
+  | { kind: 'settings' }
   | { kind: 'plugin'; id: string }
 
 const FAVORITES_KEY = 'toolbox.favorites.v1'
@@ -109,6 +117,14 @@ export default function App() {
     serverUrl: 'http://172.168.1.52:17890',
     user: null
   })
+  const [hotkeysSnapshot, setHotkeysSnapshot] = useState<HotkeysSnapshot>({
+    bindings: [],
+    statuses: {}
+  })
+  const [pluginActionTriggers, setPluginActionTriggers] = useState<
+    Record<string, PluginActionTrigger>
+  >({})
+  const actionSeqRef = useRef(0)
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem(THEME_KEY)
@@ -148,6 +164,73 @@ export default function App() {
     setOpenTabs((prev) => (prev.includes(pluginId) ? prev : [...prev, pluginId]))
     setActiveView({ kind: 'plugin', id: pluginId })
   }, [])
+
+  const dispatchPluginUiAction = useCallback(
+    (pluginId: string, actionId: string, focusView = true) => {
+      setOpenTabs((prev) => (prev.includes(pluginId) ? prev : [...prev, pluginId]))
+      if (focusView) {
+        setActiveView({ kind: 'plugin', id: pluginId })
+      }
+      actionSeqRef.current += 1
+      const seq = actionSeqRef.current
+      setPluginActionTriggers((prev) => ({
+        ...prev,
+        [pluginId]: { actionId, seq }
+      }))
+    },
+    []
+  )
+
+  const handleSaveHotkeys = useCallback(
+    async (bindings: HotkeyBinding[]) => {
+      const next = await window.toolbox.hotkeys.saveBindings(bindings)
+      setHotkeysSnapshot(next)
+    },
+    []
+  )
+
+  const handleTriggerHotkeyBinding = useCallback(
+    async (bindingId: string) => {
+      const res = await window.toolbox.hotkeys.triggerBinding(bindingId)
+      if (!res.ok && res.error) {
+        showToast(res.error)
+      }
+    },
+    [showToast]
+  )
+
+  const handleRunPluginAction = useCallback(
+    async (pluginId: string, action: PluginActionManifest) => {
+      const plugin = pluginById.get(pluginId)
+      const label = plugin ? `${plugin.manifest.name} · ${action.name}` : action.name
+      if (action.mode === 'background') {
+        const res = await window.toolbox.hotkeys.runPluginAction({
+          pluginId,
+          actionId: action.id,
+          mode: 'background',
+          defaultInput: action.defaultInput,
+          copyResultField: action.copyResultField,
+          focusWindow: action.focusWindow,
+          label
+        })
+        if (!res.ok && res.error) {
+          showToast(res.error)
+        }
+        return
+      }
+      dispatchPluginUiAction(pluginId, action.id, action.focusWindow !== false)
+    },
+    [pluginById, dispatchPluginUiAction, showToast]
+  )
+
+  const handleUpdateServerConfig = useCallback(
+    async (patch: { serverUrl?: string; autoDownload?: boolean }) => {
+      const next = await window.toolbox.updater.setConfig(patch)
+      setUpdateStatus(next)
+      showToast('更新与中心配置已保存')
+    },
+    [showToast]
+  )
 
   const closePluginTab = useCallback((pluginId: string) => {
     setOpenTabs((prev) => {
@@ -211,13 +294,37 @@ export default function App() {
       .getStatus()
       .then((s) => setUpdateStatus(s))
       .catch(() => undefined)
+    window.toolbox.hotkeys
+      .getSnapshot()
+      .then((s) => setHotkeysSnapshot(s))
+      .catch(() => undefined)
     const offUpdate = window.toolbox.updater.onStatus((next) => {
       setUpdateStatus(next)
     })
+    const offHotkeyTrigger = window.toolbox.hotkeys.onTrigger((ev) => {
+      if (ev.targetKind === 'system') {
+        if (ev.systemAction === 'command-palette') {
+          setPaletteOpen(true)
+        } else if (ev.systemAction === 'open-settings') {
+          setActiveView({ kind: 'settings' })
+        }
+      } else if (ev.targetKind === 'open-plugin' && ev.pluginId) {
+        openPluginTab(ev.pluginId)
+      } else if (ev.targetKind === 'plugin-action' && ev.pluginId && ev.actionId) {
+        dispatchPluginUiAction(ev.pluginId, ev.actionId, ev.focusWindow)
+      }
+    })
+    const offHotkeyToast = window.toolbox.hotkeys.onToast((payload) => {
+      if (payload?.message) {
+        showToast(payload.message)
+      }
+    })
     return () => {
       offUpdate()
+      offHotkeyTrigger()
+      offHotkeyToast()
     }
-  }, [loadExternal, refreshPythonEnv, refreshHubAuth])
+  }, [loadExternal, refreshPythonEnv, refreshHubAuth, openPluginTab, dispatchPluginUiAction, showToast])
 
   const handleManualCheckUpdate = useCallback(async () => {
     const res = await window.toolbox.updater.checkNow()
@@ -343,9 +450,13 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPaletteOpen((open) => !open)
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault()
+        setActiveView({ kind: 'settings' })
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
         if (activeView.kind === 'plugin') {
           e.preventDefault()
@@ -354,11 +465,20 @@ export default function App() {
       } else if (e.altKey && e.key === 'ArrowLeft') {
         e.preventDefault()
         setActiveView({ kind: 'home' })
+      } else {
+        for (const binding of hotkeysSnapshot.bindings) {
+          if (!binding.enabled || binding.scope !== 'app' || !binding.accelerator) continue
+          if (matchesAcceleratorEvent(e, binding.accelerator)) {
+            e.preventDefault()
+            void handleTriggerHotkeyBinding(binding.id)
+            break
+          }
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeView, closePluginTab])
+  }, [activeView, closePluginTab, hotkeysSnapshot.bindings, handleTriggerHotkeyBinding])
 
   const toggleFavorite = useCallback((pluginId: string) => {
     setFavorites((prev) =>
@@ -424,6 +544,12 @@ export default function App() {
             <div className="hidden items-center gap-2 text-xs text-[var(--text-3)] sm:flex">
               <span>/</span>
               <span className="font-medium text-[var(--text-2)]">插件与运行环境</span>
+            </div>
+          )}
+          {activeView.kind === 'settings' && (
+            <div className="hidden items-center gap-2 text-xs text-[var(--text-3)] sm:flex">
+              <span>/</span>
+              <span className="font-medium text-[var(--text-2)]">应用设置与热键</span>
             </div>
           )}
         </div>
@@ -572,12 +698,12 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Sidebar Bottom Account Card */}
-          <div className="mt-2 border-t border-[var(--border-hairline)] pt-2">
+          {/* Sidebar Bottom Account Card + Settings Trigger */}
+          <div className="mt-2 flex items-center gap-1 border-t border-[var(--border-hairline)] pt-2">
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-left transition-colors hover:border-[var(--border-hairline)] hover:bg-[var(--surface-2)]/80 cursor-pointer"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left transition-colors hover:border-[var(--border-hairline)] hover:bg-[var(--surface-2)]/80 cursor-pointer"
             >
               {hubAuth.loggedIn && hubAuth.user ? (
                 <>
@@ -600,13 +726,27 @@ export default function App() {
                     <User className="h-3.5 w-3.5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-[var(--text-2)]">登录 / 注册</div>
+                    <div className="truncate text-xs font-medium text-[var(--text-2)]">登录 / 注册</div>
                     <div className="truncate text-[10px] text-[var(--text-3)]">
-                      发布与共享团队插件
+                      共享团队插件
                     </div>
                   </div>
                 </>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveView({ kind: 'settings' })}
+              title="应用设置与全局热键 (Ctrl+,)"
+              className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer',
+                activeView.kind === 'settings'
+                  ? 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-1)] shadow-[var(--specular-top)]'
+                  : 'border-transparent text-[var(--text-3)] hover:border-[var(--border-hairline)] hover:bg-[var(--surface-2)]/80 hover:text-[var(--text-1)]'
+              )}
+            >
+              <Settings className="h-4 w-4" strokeWidth={1.75} />
             </button>
           </div>
         </aside>
@@ -762,10 +902,30 @@ export default function App() {
               </div>
             )}
 
+            {activeView.kind === 'settings' && (
+              <div className="h-full overflow-y-auto px-6 py-5">
+                <SettingsView
+                  plugins={allPlugins}
+                  hotkeysSnapshot={hotkeysSnapshot}
+                  theme={theme}
+                  updateStatus={updateStatus}
+                  onSaveHotkeys={handleSaveHotkeys}
+                  onTriggerHotkeyBinding={handleTriggerHotkeyBinding}
+                  onRunPluginAction={handleRunPluginAction}
+                  onChangeTheme={setTheme}
+                  onUpdateServerConfig={handleUpdateServerConfig}
+                  onCheckUpdate={handleManualCheckUpdate}
+                  onOpenPlugin={openPluginTab}
+                  onOpenStudio={() => openPluginStudio('prompt')}
+                />
+              </div>
+            )}
+
             {openTabs.map((tabId) => {
               const plugin = pluginById.get(tabId)
               if (!plugin) return null
               const isVisible = activeView.kind === 'plugin' && activeView.id === tabId
+              const actionTrigger = pluginActionTriggers[tabId] ?? null
               return (
                 <div
                   key={tabId}
@@ -775,9 +935,9 @@ export default function App() {
                   )}
                 >
                   {plugin.component ? (
-                    <plugin.component manifest={plugin.manifest} />
+                    <plugin.component manifest={plugin.manifest} actionTrigger={actionTrigger} />
                   ) : (
-                    <ExternalPluginHost manifest={plugin.manifest} />
+                    <ExternalPluginHost manifest={plugin.manifest} actionTrigger={actionTrigger} />
                   )}
                 </div>
               )
@@ -876,6 +1036,8 @@ export default function App() {
         plugins={allPlugins}
         theme={theme}
         onSelectPlugin={openPluginTab}
+        onRunPluginAction={handleRunPluginAction}
+        onOpenSettings={() => setActiveView({ kind: 'settings' })}
         onOpenMarket={() => setActiveView({ kind: 'market', filter: 'all' })}
         onOpenAuth={() => setAuthModalOpen(true)}
         onOpenManager={() => setActiveView({ kind: 'manager' })}

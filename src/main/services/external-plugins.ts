@@ -9,6 +9,7 @@ import type {
   ExternalPluginRunRequest,
   ExternalPluginRunResult,
   ExternalPluginsSnapshot,
+  PluginActionManifest,
   PluginInstallResult,
   PluginManifest,
   PluginPackagePreview,
@@ -82,6 +83,42 @@ function sanitizePluginId(id: string): string | null {
   return trimmed
 }
 
+function normalizeActions(rawActions: unknown): PluginActionManifest[] | undefined {
+  if (!Array.isArray(rawActions) || rawActions.length === 0) return undefined
+  const seen = new Set<string>()
+  const out: PluginActionManifest[] = []
+  for (const item of rawActions) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const id = String(rec.id || '').trim()
+    const name = String(rec.name || '').trim()
+    if (!id || !name || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id) || seen.has(id)) {
+      continue
+    }
+    seen.add(id)
+    const mode = rec.mode === 'background' ? 'background' : 'ui'
+    const defaultInput =
+      rec.defaultInput && typeof rec.defaultInput === 'object' && !Array.isArray(rec.defaultInput)
+        ? (rec.defaultInput as Record<string, unknown>)
+        : undefined
+    const copyResultField =
+      typeof rec.copyResultField === 'string' && rec.copyResultField.trim()
+        ? rec.copyResultField.trim()
+        : undefined
+    const focusWindow = typeof rec.focusWindow === 'boolean' ? rec.focusWindow : undefined
+    out.push({
+      id,
+      name,
+      description: typeof rec.description === 'string' ? rec.description.trim() : undefined,
+      mode,
+      defaultInput,
+      copyResultField,
+      focusWindow
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
 function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): PluginManifest {
   if (!raw.id || !raw.name || !raw.description) {
     throw new Error('manifest.json 缺少必填字段 (id / name / description)')
@@ -118,7 +155,8 @@ function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): Plug
     entry: raw.entry ? String(raw.entry).trim() : undefined,
     pythonScript: raw.pythonScript,
     nodeScript: raw.nodeScript,
-    uiSchema: raw.uiSchema
+    uiSchema: raw.uiSchema,
+    actions: normalizeActions(raw.actions)
   }
 }
 
@@ -687,6 +725,10 @@ async function runNodeScript(
     child.stdin.write(JSON.stringify(input), 'utf-8')
     child.stdin.end()
   })
+}
+
+export function getCachedExternalPluginById(pluginId: string): PluginManifest | null {
+  return cachedPlugins.find((item) => item.id === pluginId) ?? null
 }
 
 export async function runExternalPlugin(

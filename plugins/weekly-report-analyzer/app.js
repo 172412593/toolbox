@@ -691,4 +691,16 @@ $('syncDraftBtn').onclick = async () => {
   }
 }
 
-detectEnv()
+const initialEnvPromise = detectEnv()
+
+window.toolboxPlugin?.onAction?.(async (actionId) => {
+  await initialEnvPromise
+  if (actionId === 'scan-this-week') {
+    await handleScan()
+  } else if (actionId === 'analyze-this-week') {
+    await handleScan()
+    if (checkedEntryIds.size > 0) {
+      await handleAnalyze()
+    }
+  }
+})

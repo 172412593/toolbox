@@ -4,7 +4,10 @@ import type {
   ExternalPluginRunRequest,
   FfmpegFrameRequest,
   FilePickOptions,
+  HotkeyBinding,
+  HotkeyTriggerEvent,
   MediaProgressEvent,
+  PluginActionRunRequest,
   PythonRunRequest,
   PythonStreamEvent,
   SaveBinaryFileRequest,
@@ -30,10 +33,43 @@ const api: ToolboxAPI = {
     },
     copyText: (text: string) => ipcRenderer.invoke('app:copyText', text),
     copyImageDataUrl: (dataUrl: string) => ipcRenderer.invoke('app:copyImageDataUrl', dataUrl),
+    readClipboardImage: () => ipcRenderer.invoke('app:readClipboardImage'),
     readTextFile: (filePath: string) => ipcRenderer.invoke('app:readTextFile', filePath),
     saveBinaryFile: (request: SaveBinaryFileRequest) =>
       ipcRenderer.invoke('app:saveBinaryFile', request),
     setThemeOverlay: (theme: 'dark' | 'light') => ipcRenderer.invoke('app:setThemeOverlay', theme)
+  },
+  hotkeys: {
+    getSnapshot: () => ipcRenderer.invoke('hotkeys:getSnapshot'),
+    saveBindings: (bindings: HotkeyBinding[]) =>
+      ipcRenderer.invoke('hotkeys:saveBindings', bindings),
+    setSuspended: (suspended: boolean) => ipcRenderer.invoke('hotkeys:setSuspended', suspended),
+    triggerBinding: (bindingId: string) => ipcRenderer.invoke('hotkeys:triggerBinding', bindingId),
+    runPluginAction: (request: PluginActionRunRequest) =>
+      ipcRenderer.invoke('hotkeys:runPluginAction', request),
+    onTrigger: (listener: (event: HotkeyTriggerEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: HotkeyTriggerEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('hotkeys:trigger', wrapped)
+      return () => {
+        ipcRenderer.removeListener('hotkeys:trigger', wrapped)
+      }
+    },
+    onToast: (
+      listener: (payload: { message: string; kind?: 'info' | 'success' | 'error' }) => void
+    ) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        payload: { message: string; kind?: 'info' | 'success' | 'error' }
+      ): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('hotkeys:toast', wrapped)
+      return () => {
+        ipcRenderer.removeListener('hotkeys:toast', wrapped)
+      }
+    }
   },
   system: {
     listPorts: () => ipcRenderer.invoke('system:listPorts')

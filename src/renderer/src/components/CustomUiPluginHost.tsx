@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen, RefreshCw, Sparkles } from 'lucide-react'
 import type { FilePickOptions, PluginManifest } from '@shared/types'
+import type { PluginActionTrigger } from '../lib/plugin-registry'
 import { Button } from './ui'
 
 interface CustomUiPluginHostProps {
   manifest: PluginManifest
+  actionTrigger?: PluginActionTrigger | null
 }
 
 interface BridgeRequestMessage {
@@ -34,11 +36,31 @@ function getCurrentHostTheme(): 'dark' | 'light' {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
 }
 
-export function CustomUiPluginHost({ manifest }: CustomUiPluginHostProps) {
+export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHostProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const activeRunIdsRef = useRef<Set<string>>(new Set())
+  const iframeReadyRef = useRef(false)
+  const pendingActionRef = useRef<string | null>(null)
+  const lastActionSeqRef = useRef(0)
   const [reloadKey, setReloadKey] = useState(0)
   const [exportTip, setExportTip] = useState<string | null>(null)
+
+  useEffect(() => {
+    iframeReadyRef.current = false
+  }, [manifest.id, reloadKey])
+
+  useEffect(() => {
+    if (!actionTrigger || actionTrigger.seq === lastActionSeqRef.current) return
+    lastActionSeqRef.current = actionTrigger.seq
+    if (iframeReadyRef.current && iframeRef.current?.contentWindow) {
+      iframeRef.current.contentWindow.postMessage(
+        { __tb: true, type: 'action', actionId: actionTrigger.actionId, payload: {} },
+        '*'
+      )
+    } else {
+      pendingActionRef.current = actionTrigger.actionId
+    }
+  }, [actionTrigger])
 
   const entryUrl = useMemo(() => {
     const cleanEntry = (manifest.entry || 'index.html')
@@ -160,6 +182,9 @@ export function CustomUiPluginHost({ manifest }: CustomUiPluginHostProps) {
         case 'copyImage': {
           return await window.toolbox.app.copyImageDataUrl(String(args.dataUrl ?? ''))
         }
+        case 'readClipboardImage': {
+          return await window.toolbox.app.readClipboardImage()
+        }
         case 'openPath': {
           return await window.toolbox.app.openPath(String(args.targetPath ?? ''))
         }
@@ -178,7 +203,13 @@ export function CustomUiPluginHost({ manifest }: CustomUiPluginHostProps) {
       if (!data || typeof data !== 'object' || data.__tb !== true) return
 
       if (data.type === 'ready') {
+        iframeReadyRef.current = true
         postToIframe({ type: 'theme', theme: getCurrentHostTheme() })
+        if (pendingActionRef.current) {
+          const queuedActionId = pendingActionRef.current
+          pendingActionRef.current = null
+          postToIframe({ type: 'action', actionId: queuedActionId, payload: {} })
+        }
         return
       }
 

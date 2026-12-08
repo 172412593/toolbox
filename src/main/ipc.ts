@@ -15,7 +15,10 @@ import type {
   ExternalPluginRunRequest,
   FfmpegFrameRequest,
   FilePickOptions,
+  HotkeyBinding,
+  HotkeyTriggerEvent,
   MediaProgressEvent,
+  PluginActionRunRequest,
   PythonRunRequest,
   PythonStreamEvent,
   SaveBinaryFileRequest,
@@ -59,6 +62,14 @@ import {
   registerHubAccount,
   updateHubProfile
 } from './services/hub-service'
+import {
+  getHotkeysSnapshot,
+  initHotkeyService,
+  runPluginAction,
+  saveHotkeyBindings,
+  setHotkeysSuspended,
+  triggerHotkeyBinding
+} from './services/hotkey-service'
 import { cancelRun, getPythonEnv, runPython } from './services/python-runner'
 import { getSystemInfo, listListeningPorts } from './services/system-service'
 import {
@@ -103,7 +114,25 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     }
   }
 
+  const emitHotkeyTrigger = (event: HotkeyTriggerEvent): void => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('hotkeys:trigger', event)
+    }
+  }
+
+  const emitHotkeyToast = (payload: {
+    message: string
+    kind?: 'info' | 'success' | 'error'
+  }): void => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('hotkeys:toast', payload)
+    }
+  }
+
   initAutoUpdater(emitUpdateStatus)
+  initHotkeyService(getMainWindow, emitHotkeyTrigger, emitHotkeyToast, emitStream)
 
   // App / OS helpers
   ipcMain.handle('app:getSystemInfo', () => getSystemInfo())
@@ -156,6 +185,47 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     } catch {
       return false
     }
+  })
+
+  ipcMain.handle('app:readClipboardImage', async () => {
+    try {
+      const items = await clipboard.read()
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith('image/'))
+        if (!imgType) continue
+        const payload = await item.getType(imgType)
+        if (payload instanceof Blob) {
+          const buf = Buffer.from(await payload.arrayBuffer())
+          if (buf.length > 0) {
+            return `data:${imgType};base64,${buf.toString('base64')}`
+          }
+        }
+      }
+      return null
+    } catch {
+      return null
+    }
+  })
+
+  // Global Hotkeys & Plugin Zero-Param Actions
+  ipcMain.handle('hotkeys:getSnapshot', () => {
+    return getHotkeysSnapshot()
+  })
+
+  ipcMain.handle('hotkeys:saveBindings', (_e, nextBindings: HotkeyBinding[]) => {
+    return saveHotkeyBindings(nextBindings)
+  })
+
+  ipcMain.handle('hotkeys:setSuspended', (_e, suspended: boolean) => {
+    setHotkeysSuspended(suspended)
+  })
+
+  ipcMain.handle('hotkeys:triggerBinding', async (_e, bindingId: string) => {
+    return await triggerHotkeyBinding(bindingId)
+  })
+
+  ipcMain.handle('hotkeys:runPluginAction', async (_e, request: PluginActionRunRequest) => {
+    return await runPluginAction(request)
   })
 
   ipcMain.handle('app:readTextFile', async (_e, filePath: string) => {

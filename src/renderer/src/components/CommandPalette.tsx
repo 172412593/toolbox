@@ -5,11 +5,14 @@ import {
   Moon,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Store,
   Sun,
-  User
+  User,
+  Zap
 } from 'lucide-react'
+import type { PluginActionManifest } from '@shared/types'
 import { getPluginIcon } from '../lib/icons'
 import type { RegisteredPlugin } from '../lib/plugin-registry'
 import { cn } from '../lib/cn'
@@ -19,8 +22,9 @@ interface CommandItem {
   id: string
   title: string
   subtitle: string
-  group: 'tools' | 'actions'
+  group: 'tools' | 'plugin-actions' | 'actions'
   plugin?: RegisteredPlugin
+  badge?: string
   onSelect: () => void
   searchText: string
 }
@@ -31,6 +35,8 @@ interface CommandPaletteProps {
   plugins: RegisteredPlugin[]
   theme: 'dark' | 'light'
   onSelectPlugin: (pluginId: string) => void
+  onRunPluginAction: (pluginId: string, action: PluginActionManifest) => void
+  onOpenSettings: () => void
   onOpenMarket: () => void
   onOpenAuth: () => void
   onOpenManager: () => void
@@ -47,6 +53,8 @@ export function CommandPalette({
   plugins,
   theme,
   onSelectPlugin,
+  onRunPluginAction,
+  onOpenSettings,
   onOpenMarket,
   onOpenAuth,
   onOpenManager,
@@ -83,7 +91,47 @@ export function CommandPalette({
         .toLowerCase()
     }))
 
+    const pluginActionItems: CommandItem[] = []
+    for (const p of plugins) {
+      for (const act of p.manifest.actions ?? []) {
+        pluginActionItems.push({
+          id: `plugin-action:${p.manifest.id}:${act.id}`,
+          title: `${p.manifest.name} · ${act.name}`,
+          subtitle: act.description || (act.mode === 'background' ? '后台静默执行无参动作' : '打开插件并直接执行动作'),
+          group: 'plugin-actions',
+          plugin: p,
+          badge: act.mode === 'background' ? '后台静默' : '快速动作',
+          onSelect: () => {
+            onRunPluginAction(p.manifest.id, act)
+            onClose()
+          },
+          searchText: [
+            p.manifest.id,
+            p.manifest.name,
+            act.id,
+            act.name,
+            act.description || '',
+            ...p.manifest.keywords,
+            'action hotkey 快捷 动作 无参'
+          ]
+            .join(' ')
+            .toLowerCase()
+        })
+      }
+    }
+
     const actionItems: CommandItem[] = [
+      {
+        id: 'action:settings',
+        title: '应用设置与全局热键',
+        subtitle: '配置全局快捷键、绑定插件无参功能动作与外观主题 (Ctrl+,)',
+        group: 'actions',
+        onSelect: () => {
+          onOpenSettings()
+          onClose()
+        },
+        searchText: 'settings hotkey shortcut keybind 设置 热键 快捷键 绑定'
+      },
       {
         id: 'action:market',
         title: '打开插件广场',
@@ -174,11 +222,13 @@ export function CommandPalette({
       }
     ]
 
-    return [...pluginItems, ...actionItems]
+    return [...pluginItems, ...pluginActionItems, ...actionItems]
   }, [
     plugins,
     theme,
     onSelectPlugin,
+    onRunPluginAction,
+    onOpenSettings,
     onClose,
     onReloadPlugins,
     onOpenPluginsDir,
@@ -268,27 +318,35 @@ export function CommandPalette({
               const Icon =
                 item.group === 'tools' && item.plugin
                   ? getPluginIcon(item.plugin.manifest.icon)
-                  : item.id === 'action:market'
-                    ? Store
-                    : item.id === 'action:auth'
-                      ? User
-                      : item.id === 'action:studio'
-                        ? Sparkles
-                        : item.id === 'action:reload'
-                          ? RefreshCw
-                          : item.id === 'action:open-plugins-dir'
-                            ? FolderOpen
-                            : item.id === 'action:theme'
-                              ? theme === 'dark'
-                                ? Sun
-                                : Moon
-                              : Cpu
+                  : item.group === 'plugin-actions'
+                    ? Zap
+                    : item.id === 'action:settings'
+                      ? Settings
+                      : item.id === 'action:market'
+                        ? Store
+                        : item.id === 'action:auth'
+                          ? User
+                          : item.id === 'action:studio'
+                            ? Sparkles
+                            : item.id === 'action:reload'
+                              ? RefreshCw
+                              : item.id === 'action:open-plugins-dir'
+                                ? FolderOpen
+                                : item.id === 'action:theme'
+                                  ? theme === 'dark'
+                                    ? Sun
+                                    : Moon
+                                  : Cpu
 
               return (
                 <div key={item.id}>
                   {showGroupHeader && (
                     <div className="px-2.5 pb-1 pt-2 text-[10px] font-medium tracking-wider text-[var(--text-3)] uppercase">
-                      {item.group === 'tools' ? '工具' : '系统命令'}
+                      {item.group === 'tools'
+                        ? '工具'
+                        : item.group === 'plugin-actions'
+                          ? '插件快捷动作'
+                          : '系统命令'}
                     </div>
                   )}
 
@@ -328,7 +386,14 @@ export function CommandPalette({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      {item.plugin && <RuntimeBadge runtime={item.plugin.manifest.runtime} minimal />}
+                      {item.badge && (
+                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-3)]">
+                          {item.badge}
+                        </span>
+                      )}
+                      {item.group === 'tools' && item.plugin && (
+                        <RuntimeBadge runtime={item.plugin.manifest.runtime} minimal />
+                      )}
                       {isActive && <Kbd>↵</Kbd>}
                     </div>
                   </button>

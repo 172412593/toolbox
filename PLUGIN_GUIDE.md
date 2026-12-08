@@ -43,10 +43,35 @@ ext-my-tool/
   - `pickPath({ title?, mode?: 'file' | 'directory', filters? })`：原生文件/目录选择框
   - `readTextFile(filePath)`：读取 UTF-8 文本文件
   - `saveFile({ text? | dataBase64? | dataUrl?, defaultName, filters? })`：系统保存文件对话框
-  - `copyText(text)` / `copyImage(dataUrl)`：写入剪贴板
+  - `copyText(text)` / `copyImage(dataUrl)` / `readClipboardImage()`：读写系统剪贴板文本与图片
   - `openPath(path)` / `showInFolder(path)`：打开或定位本地文件
   - `getMediaUrl(localFilePath)`：生成 `toolbox-media://` URL 用于本地音视频/图片预览
   - `getTheme()` / `onThemeChange(cb)`：读取与监听主题变更
+  - `onAction(cb)`：订阅用户在「应用设置 → 热键」或 `Ctrl+K` 触发的无参快捷动作（`cb(actionId, payload)`）
+
+### 2.5 无参外部调用与全局热键协议（`manifest.actions`）
+任意插件（内置或外部）均可在 `manifest.json` 中声明 `actions` 数组，声明后会自动出现在 ToolBox「设置 → 热键与插件动作」与 `Ctrl+K` 中：
+```json
+"actions": [
+  {
+    "id": "ocr-clipboard-silent",
+    "name": "静默识别剪贴板截图并复制",
+    "description": "不弹出主窗口，后台执行并自动复制结果",
+    "mode": "background",
+    "defaultInput": { "source": "clipboard" },
+    "copyResultField": "fullText",
+    "focusWindow": false
+  },
+  {
+    "id": "ocr-clipboard",
+    "name": "打开界面识别剪贴板截图",
+    "mode": "ui",
+    "focusWindow": true
+  }
+]
+```
+- `mode: "ui"`：打开/聚焦插件 Tab，并通过 `window.toolboxPlugin.onAction(actionId)`（内置 React 插件为 `props.actionTrigger`）派发触发。
+- `mode: "background"`：无需界面，宿主直接将 `defaultInput` 传给 `pythonScript` / `nodeScript` 静默执行；若指定 `copyResultField`，完成后自动将 `result[field]` 复制到剪贴板并发送桌面通知。
 
 参考示例：[plugins/color-contrast-studio/](plugins/color-contrast-studio/manifest.json)。
 

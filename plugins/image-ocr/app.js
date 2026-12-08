@@ -450,5 +450,21 @@ stage.addEventListener('drop', (e) => {
   }
 })
 
+// Host global hotkey / zero-param action subscription
+window.toolboxPlugin?.onAction?.(async (actionId) => {
+  if (actionId !== 'ocr-clipboard') return
+  if (running) {
+    showToast('正在识别中，请稍候...')
+    return
+  }
+  const dataUrl = await window.toolboxPlugin.readClipboardImage?.()
+  if (!dataUrl) {
+    showToast('剪贴板中没有图片，请先截图或复制图片')
+    return
+  }
+  showToast('已读取剪贴板截图，自动开始识别...')
+  loadClipboardImage(dataUrl, true)
+})
+
 renderPreview()
 renderResult()

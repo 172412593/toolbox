@@ -2,12 +2,21 @@
   "id": "ext-daily-doc-autofill",
   "name": "文档日报自动填写",
   "description": "一键读取周报草稿，使用本机 Edge/Chrome 持久化登录态打开自研文档平台，精准定位姓名与周几区块（支持仅高亮预览不写入与自动保存编辑器安全填入）",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "category": "utility",
   "runtime": "python",
   "icon": "Wand2",
   "keywords": ["日报", "自动填写", "文档", "浏览器", "playwright", "autofill", "daily", "report"],
   "author": "ToolBox",
   "entry": "index.html",
-  "pythonScript": "main.py"
+  "pythonScript": "main.py",
+  "actions": [
+    {
+      "id": "import-latest-draft",
+      "name": "导入最新周报草稿",
+      "description": "打开文档日报自动填写并自动载入最新的周报分析共享草稿",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ]
 }

@@ -2,12 +2,34 @@
   "id": "ext-image-ocr",
   "name": "图片OCR识别",
   "description": "离线高精度图片与 PDF 文字识别：默认直出可编辑纯文本、支持 Ctrl+V 粘贴截图即识、逐行一键复制与 JSON 坐标详情",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "category": "text",
   "runtime": "python",
   "icon": "Image",
   "keywords": ["OCR", "图片识字", "PDF文字提取", "ocr", "文字识别", "截图转文字", "截图识字"],
   "author": "ToolBox",
   "entry": "index.html",
-  "pythonScript": "main.py"
+  "pythonScript": "main.py",
+  "actions": [
+    {
+      "id": "ocr-clipboard-silent",
+      "name": "静默识别剪贴板截图并复制",
+      "description": "不弹出主窗口，后台直接离线 OCR 剪贴板截图并将识别文本自动写入剪贴板",
+      "mode": "background",
+      "defaultInput": {
+        "source": "clipboard",
+        "mergeLines": true,
+        "minConfidence": 0.5
+      },
+      "copyResultField": "fullText",
+      "focusWindow": false
+    },
+    {
+      "id": "ocr-clipboard",
+      "name": "打开界面识别剪贴板截图",
+      "description": "唤起 ToolBox 切换到图片 OCR 并自动读取剪贴板截图开始识别",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ]
 }

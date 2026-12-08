@@ -11,6 +11,7 @@ import {
   Trash2
 } from 'lucide-react'
 import { SplitPane } from '@renderer/components/SplitPane'
+import type { BuiltinPluginComponentProps } from '@renderer/lib/plugin-registry'
 import {
   Button,
   Card,
@@ -48,7 +49,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-export default function AudioRecorderPlugin() {
+export default function AudioRecorderPlugin({ actionTrigger }: BuiltinPluginComponentProps) {
   const [inputMode, setInputMode] = useState<InputMode>('mic')
   const [visualMode, setVisualMode] = useState<VisualMode>('bars')
   const [mics, setMics] = useState<{ deviceId: string; label: string }[]>([])
@@ -387,6 +388,23 @@ export default function AudioRecorderPlugin() {
       recorderRef.current.stop()
     }
   }
+
+  const lastActionSeqRef = useRef(0)
+  const actionHandlerRef = useRef<(actionId: string) => void>(() => undefined)
+  actionHandlerRef.current = (actionId: string) => {
+    if (actionId === 'toggle-recording') {
+      if (status !== 'idle') handleStop()
+      else void handleStartRecording()
+    } else if (actionId === 'toggle-pause') {
+      handlePauseResume()
+    }
+  }
+
+  useEffect(() => {
+    if (!actionTrigger || actionTrigger.seq === lastActionSeqRef.current) return
+    lastActionSeqRef.current = actionTrigger.seq
+    actionHandlerRef.current(actionTrigger.actionId)
+  }, [actionTrigger])
 
   const activeTake = useMemo(
     () => takes.find((t) => t.id === selectedTakeId) ?? null,

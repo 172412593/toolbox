@@ -311,6 +311,7 @@ def main():
 
     image_data_url = str(payload.get("imageDataUrl") or "").strip()
     input_path = str(payload.get("inputPath") or "").strip().strip('"').strip("'")
+    source_mode = str(payload.get("source") or "").strip().lower()
 
     min_score = min(max(to_float(payload.get("minConfidence"), 0.5), 0.0), 0.99)
     dpi = min(max(int(to_float(payload.get("dpi"), 200)), 96), 400)
@@ -324,6 +325,26 @@ def main():
 
     if image_data_url:
         images, total_pages = load_image_from_data_url(image_data_url)
+    elif source_mode == "clipboard" and not input_path:
+        try:
+            from PIL import Image, ImageGrab
+        except Exception as exc:
+            die(f"无法读取系统剪贴板图片（缺少 Pillow ImageGrab）：{type(exc).__name__}: {exc}")
+        clip = ImageGrab.grabclipboard()
+        if isinstance(clip, Image.Image):
+            images, total_pages = [(1, clip.convert("RGB"))], 1
+        elif isinstance(clip, list) and clip:
+            first_file = next((p for p in clip if isinstance(p, str) and os.path.isfile(p)), "")
+            if not first_file:
+                die("剪贴板中没有可识别的图片，请先截图或复制图片后再按热键")
+            ext = os.path.splitext(first_file)[1].lower().lstrip(".")
+            if ext not in IMAGE_EXTS:
+                die(f"剪贴板中的文件不是受支持的图片格式（.{ext or '未知'}）")
+            source_name = os.path.basename(first_file)
+            file_type_label = f"剪贴板图片 ({ext.upper()})"
+            images, total_pages = load_image_from_path(first_file)
+        else:
+            die("剪贴板中没有图片，请先截图或复制图片后再触发热键")
     else:
         if not input_path:
             die("请先选择图片/PDF 文件，或按 Ctrl+V 粘贴截图")

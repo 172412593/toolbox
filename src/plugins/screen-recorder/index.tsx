@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import type { DesktopSourceInfo } from '@shared/types'
 import { SplitPane } from '@renderer/components/SplitPane'
+import type { BuiltinPluginComponentProps } from '@renderer/lib/plugin-registry'
 import {
   Button,
   Card,
@@ -62,7 +63,7 @@ function pickSupportedMime(): string {
   return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm'
 }
 
-export default function ScreenRecorderPlugin() {
+export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginComponentProps) {
   const [sources, setSources] = useState<DesktopSourceInfo[]>([])
   const [loadingSources, setLoadingSources] = useState(false)
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
@@ -183,8 +184,9 @@ export default function ScreenRecorderPlugin() {
     }
   }, [status, liveStream])
 
-  const startCaptureNow = async () => {
-    if (!selectedSourceId) {
+  const startCaptureNow = async (overrideSourceId?: string) => {
+    const targetSourceId = overrideSourceId || selectedSourceId
+    if (!targetSourceId) {
       setFeedback({ kind: 'err', text: '请先选择要录制的屏幕或窗口' })
       return
     }
@@ -193,7 +195,7 @@ export default function ScreenRecorderPlugin() {
 
     try {
       await window.toolbox.media.selectCaptureSource({
-        sourceId: selectedSourceId,
+        sourceId: targetSourceId,
         includeSystemAudio
       })
 
@@ -367,6 +369,39 @@ export default function ScreenRecorderPlugin() {
       rec.stop()
     }
   }
+
+  const lastActionSeqRef = useRef(0)
+  const actionHandlerRef = useRef<(actionId: string) => void>(() => undefined)
+  actionHandlerRef.current = (actionId: string) => {
+    if (actionId === 'toggle-recording') {
+      if (status !== 'idle') {
+        handleStop()
+        return
+      }
+      if (selectedSourceId) {
+        void startCaptureNow(selectedSourceId)
+        return
+      }
+      void window.toolbox.media.listDesktopSources().then((list) => {
+        setSources(list)
+        const primary = list.find((s) => s.kind === 'screen') ?? list[0]
+        if (primary) {
+          setSelectedSourceId(primary.id)
+          void startCaptureNow(primary.id)
+        } else {
+          setFeedback({ kind: 'err', text: '未检测到可录制的屏幕或窗口' })
+        }
+      })
+    } else if (actionId === 'toggle-pause') {
+      handlePauseResume()
+    }
+  }
+
+  useEffect(() => {
+    if (!actionTrigger || actionTrigger.seq === lastActionSeqRef.current) return
+    lastActionSeqRef.current = actionTrigger.seq
+    actionHandlerRef.current(actionTrigger.actionId)
+  }, [actionTrigger])
 
   const activeClip = useMemo(
     () => clips.find((c) => c.id === activeClipId) ?? null,

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { registerIpcHandlers } from './ipc'
 import { getExternalPluginDirById } from './services/external-plugins'
+import { disposeHotkeyService } from './services/hotkey-service'
 import { consumePendingCaptureSource } from './services/media-service'
 import { stopAutoUpdater } from './services/updater-service'
 
@@ -176,6 +177,8 @@ html, body {
   var pending = new Map();
   var streamListeners = new Set();
   var themeListeners = new Set();
+  var actionListeners = new Set();
+  var pendingActions = [];
   var currentTheme = 'dark';
   var seq = 0;
 
@@ -197,6 +200,12 @@ html, body {
       streamListeners.forEach(function (fn) { try { fn(msg.event); } catch (e) {} });
     } else if (msg.type === 'theme') {
       applyTheme(msg.theme);
+    } else if (msg.type === 'action' && msg.actionId) {
+      if (actionListeners.size > 0) {
+        actionListeners.forEach(function (fn) { try { fn(msg.actionId, msg.payload || {}); } catch (e) {} });
+      } else {
+        pendingActions.push({ actionId: msg.actionId, payload: msg.payload || {} });
+      }
     }
   });
 
@@ -216,6 +225,7 @@ html, body {
     saveFile: function (options) { return callHost('saveFile', options || {}); },
     copyText: function (text) { return callHost('copyText', { text: String(text || '') }); },
     copyImage: function (dataUrl) { return callHost('copyImage', { dataUrl: dataUrl }); },
+    readClipboardImage: function () { return callHost('readClipboardImage', {}); },
     openPath: function (targetPath) { return callHost('openPath', { targetPath: targetPath }); },
     showInFolder: function (targetPath) { return callHost('showInFolder', { targetPath: targetPath }); },
     getMediaUrl: function (localFilePath) { return 'toolbox-media://local?path=' + encodeURIComponent(localFilePath); },
@@ -227,6 +237,16 @@ html, body {
     onThemeChange: function (cb) {
       themeListeners.add(cb);
       return function () { themeListeners.delete(cb); };
+    },
+    onAction: function (cb) {
+      actionListeners.add(cb);
+      if (pendingActions.length > 0) {
+        var queued = pendingActions.splice(0, pendingActions.length);
+        queued.forEach(function (item) {
+          try { cb(item.actionId, item.payload); } catch (e) {}
+        });
+      }
+      return function () { actionListeners.delete(cb); };
     }
   };
 
@@ -395,7 +415,12 @@ app.whenReady().then(() => {
   })
 })
 
+app.on('will-quit', () => {
+  disposeHotkeyService()
+})
+
 app.on('window-all-closed', () => {
+  disposeHotkeyService()
   stopAutoUpdater()
   if (process.platform !== 'darwin') {
     app.quit()

@@ -67,10 +67,17 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.saveFile({ text? | dataBase64? | dataUrl?, defaultName, defaultDir?, silent?, filters? })\` -> \`Promise<{ ok, canceled?, filePath?, error? }>\` 弹出系统保存框并写入文本或二进制文件（支持直接传 \`text\`、纯 Base64 或 Canvas \`dataUrl\`）。
   - \`window.toolboxPlugin.copyText(text)\` -> \`Promise<boolean>\` 复制文本到系统剪贴板。
   - \`window.toolboxPlugin.copyImage(dataUrl)\` -> \`Promise<boolean>\` 复制 PNG/JPEG DataURL 图片到系统剪贴板。
+  - \`window.toolboxPlugin.readClipboardImage()\` -> \`Promise<string | null>\` 读取系统剪贴板中的图片并返回 PNG DataURL（无图片时返回 \`null\`）。
   - \`window.toolboxPlugin.openPath(targetPath)\` -> \`Promise<string>\` 用系统默认程序打开文件或目录。
   - \`window.toolboxPlugin.showInFolder(targetPath)\` -> \`Promise<boolean>\` 在资源管理器中定位文件。
   - \`window.toolboxPlugin.getMediaUrl(localFilePath)\` -> \`string\` 将本地图片/视频/音频绝对路径转为可直接在 \`<img>\` / \`<video>\` / \`<audio>\` 中播放的 \`toolbox-media://\` URL。
-  - \`window.toolboxPlugin.getTheme()\` -> \`"dark" | "light"\`；\`window.toolboxPlugin.onThemeChange(cb)\` -> \`unsubscribe\`。`
+  - \`window.toolboxPlugin.getTheme()\` -> \`"dark" | "light"\`；\`window.toolboxPlugin.onThemeChange(cb)\` -> \`unsubscribe\`。
+  - \`window.toolboxPlugin.onAction(cb)\` -> \`unsubscribe\` 订阅宿主全局热键 / \`Ctrl+K\` 触发的无参动作：\`cb(actionId, payload)\`（与 \`manifest.json\` 中的 \`actions\` 对应；即使插件刚打开也会自动补发）。
+
+### 3. 可选：声明无参外部调用动作（支持系统全局热键绑定）
+若本插件存在无需手填参数即可一键触发的快捷功能，请在 \`manifest.json\` 中添加 \`actions\` 数组：
+- \`mode: "ui"\`：按热键后宿主自动打开插件界面并通过 \`window.toolboxPlugin.onAction(actionId)\` 触发。
+- \`mode: "background"\`：不弹窗口，宿主直接以 \`defaultInput\` 静默运行后端脚本；若设置 \`copyResultField\`（如 \`"fullText"\`），完成后自动把 \`result[copyResultField]\` 复制到剪贴板并弹系统通知。`
 }
 
 function buildBackendSpec(kind: 'python' | 'node'): string {
@@ -124,7 +131,16 @@ function buildExampleSkeleton(arch: PromptArchMode): string {
   "icon": "Sparkles",
   "keywords": ["demo", "tool"],
   "entry": "index.html",
-  "pythonScript": "main.py"
+  "pythonScript": "main.py",
+  "actions": [
+    {
+      "id": "quick-run",
+      "name": "一键快捷执行",
+      "description": "支持在应用设置中绑定系统全局热键",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ]
 }
 \`\`\`
 \`index.html\` 核心调用示例：

@@ -1,8 +1,14 @@
 import type { ComponentType } from 'react'
 import type { PluginCategory, PluginManifest } from '@shared/types'
 
+export interface PluginActionTrigger {
+  actionId: string
+  seq: number
+}
+
 export interface BuiltinPluginComponentProps {
   manifest: PluginManifest
+  actionTrigger?: PluginActionTrigger | null
 }
 
 export interface RegisteredPlugin {

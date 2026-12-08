@@ -20,7 +20,8 @@ venv/
 .env
 .env.local
 
-# OS & logs
+# IDE & OS & logs
+.idea/
 .DS_Store
 Thumbs.db
 *.log

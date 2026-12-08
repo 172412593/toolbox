@@ -43,6 +43,18 @@ export interface PluginUiSchema {
   fields: PluginFormField[]
 }
 
+export type PluginActionMode = 'ui' | 'background'
+
+export interface PluginActionManifest {
+  id: string
+  name: string
+  description?: string
+  mode: PluginActionMode
+  defaultInput?: Record<string, unknown>
+  copyResultField?: string
+  focusWindow?: boolean
+}
+
 export interface PluginManifest {
   id: string
   name: string
@@ -59,6 +71,69 @@ export interface PluginManifest {
   pythonScript?: string
   nodeScript?: string
   uiSchema?: PluginUiSchema
+  actions?: PluginActionManifest[]
+}
+
+export type HotkeyScope = 'global' | 'app'
+
+export type HotkeyTargetKind = 'system' | 'open-plugin' | 'plugin-action'
+
+export type SystemHotkeyActionId = 'toggle-window' | 'command-palette' | 'open-settings'
+
+export interface HotkeyBinding {
+  id: string
+  accelerator: string
+  scope: HotkeyScope
+  enabled: boolean
+  targetKind: HotkeyTargetKind
+  systemAction?: SystemHotkeyActionId
+  pluginId?: string
+  actionId?: string
+  actionMode?: PluginActionMode
+  actionDefaultInput?: Record<string, unknown>
+  actionCopyResultField?: string
+  actionFocusWindow?: boolean
+  label?: string
+}
+
+export interface HotkeyRegistrationStatus {
+  id: string
+  accelerator: string
+  registered: boolean
+  error?: string
+}
+
+export interface HotkeysSnapshot {
+  bindings: HotkeyBinding[]
+  statuses: Record<string, HotkeyRegistrationStatus>
+}
+
+export interface HotkeyTriggerEvent {
+  bindingId: string
+  targetKind: HotkeyTargetKind
+  systemAction?: SystemHotkeyActionId
+  pluginId?: string
+  actionId?: string
+  focusWindow: boolean
+  source: 'hotkey' | 'manual'
+  timestamp: number
+}
+
+export interface PluginActionRunRequest {
+  pluginId: string
+  actionId: string
+  mode: PluginActionMode
+  defaultInput?: Record<string, unknown>
+  copyResultField?: string
+  focusWindow?: boolean
+  label?: string
+}
+
+export interface PluginActionRunResult {
+  ok: boolean
+  message?: string
+  copiedText?: boolean
+  error?: string
 }
 
 export interface ExternalPluginLoadError {
@@ -438,9 +513,21 @@ export interface ToolboxAPI {
     getFilePath: (file: File) => string
     copyText: (text: string) => Promise<void>
     copyImageDataUrl: (dataUrl: string) => Promise<boolean>
+    readClipboardImage: () => Promise<string | null>
     readTextFile: (filePath: string) => Promise<{ ok: boolean; content?: string; error?: string }>
     saveBinaryFile: (request: SaveBinaryFileRequest) => Promise<SaveBinaryFileResult>
     setThemeOverlay: (theme: 'dark' | 'light') => Promise<void>
+  }
+  hotkeys: {
+    getSnapshot: () => Promise<HotkeysSnapshot>
+    saveBindings: (bindings: HotkeyBinding[]) => Promise<HotkeysSnapshot>
+    setSuspended: (suspended: boolean) => Promise<void>
+    triggerBinding: (bindingId: string) => Promise<PluginActionRunResult>
+    runPluginAction: (request: PluginActionRunRequest) => Promise<PluginActionRunResult>
+    onTrigger: (listener: (event: HotkeyTriggerEvent) => void) => () => void
+    onToast: (
+      listener: (payload: { message: string; kind?: 'info' | 'success' | 'error' }) => void
+    ) => () => void
   }
   system: {
     listPorts: () => Promise<PortEntry[]>

@@ -7,6 +7,7 @@ import type {
   PythonStreamEvent
 } from '@shared/types'
 import { cn } from '../lib/cn'
+import type { PluginActionTrigger } from '../lib/plugin-registry'
 import { CodeEditor } from './CodeEditor'
 import { CustomUiPluginHost } from './CustomUiPluginHost'
 import { SplitPane } from './SplitPane'
@@ -23,6 +24,7 @@ import {
 
 interface ExternalPluginHostProps {
   manifest: PluginManifest
+  actionTrigger?: PluginActionTrigger | null
 }
 
 function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> {
@@ -43,15 +45,15 @@ function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> 
   return initial
 }
 
-export function ExternalPluginHost({ manifest }: ExternalPluginHostProps) {
+export function ExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHostProps) {
   if (manifest.entry) {
-    return <CustomUiPluginHost manifest={manifest} />
+    return <CustomUiPluginHost manifest={manifest} actionTrigger={actionTrigger} />
   }
 
-  return <SchemaExternalPluginHost manifest={manifest} />
+  return <SchemaExternalPluginHost manifest={manifest} actionTrigger={actionTrigger} />
 }
 
-function SchemaExternalPluginHost({ manifest }: ExternalPluginHostProps) {
+function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHostProps) {
   const fields = useMemo(() => manifest.uiSchema?.fields ?? [], [manifest])
   const [values, setValues] = useState<Record<string, unknown>>(() =>
     buildInitialValues(fields)
@@ -61,12 +63,41 @@ function SchemaExternalPluginHost({ manifest }: ExternalPluginHostProps) {
   const [logs, setLogs] = useState<PythonStreamEvent[]>([])
   const [runResult, setRunResult] = useState<ExternalPluginRunResult | null>(null)
   const activeRunIdRef = useRef<string | null>(null)
+  const lastActionSeqRef = useRef(0)
 
   useEffect(() => {
     setValues(buildInitialValues(fields))
     setLogs([])
     setRunResult(null)
   }, [manifest.id, fields])
+
+  const handleRunWithInput = async (overrideInput?: Record<string, unknown>) => {
+    const runId = `ext_${manifest.id}_${Date.now()}`
+    activeRunIdRef.current = runId
+    setRunning(true)
+    setLogs([])
+    setRunResult(null)
+
+    try {
+      const res = await window.toolbox.plugins.runExternal({
+        pluginId: manifest.id,
+        runId,
+        input: overrideInput ? { ...values, ...overrideInput } : values,
+        engine
+      })
+      setRunResult(res)
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!actionTrigger || actionTrigger.seq === lastActionSeqRef.current) return
+    lastActionSeqRef.current = actionTrigger.seq
+    const matched = manifest.actions?.find((a) => a.id === actionTrigger.actionId)
+    void handleRunWithInput(matched?.defaultInput)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionTrigger])
 
   useEffect(() => {
     const off = window.toolbox.python.onStream((event) => {
@@ -95,23 +126,7 @@ function SchemaExternalPluginHost({ manifest }: ExternalPluginHostProps) {
   }
 
   const handleRun = async () => {
-    const runId = `ext_${manifest.id}_${Date.now()}`
-    activeRunIdRef.current = runId
-    setRunning(true)
-    setLogs([])
-    setRunResult(null)
-
-    try {
-      const res = await window.toolbox.plugins.runExternal({
-        pluginId: manifest.id,
-        runId,
-        input: values,
-        engine
-      })
-      setRunResult(res)
-    } finally {
-      setRunning(false)
-    }
+    await handleRunWithInput()
   }
 
   const handleCancel = async () => {

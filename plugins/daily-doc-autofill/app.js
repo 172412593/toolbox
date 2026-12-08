@@ -316,3 +316,9 @@ $('confirmJsonBtn').onclick = () => {
 
 renderDays()
 loadSharedDraft(false)
+
+window.toolboxPlugin?.onAction?.((actionId) => {
+  if (actionId === 'import-latest-draft') {
+    loadSharedDraft(true)
+  }
+})

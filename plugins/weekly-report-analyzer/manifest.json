@@ -2,12 +2,28 @@
   "id": "ext-weekly-report-analyzer",
   "name": "AI 周报采集分析",
   "description": "多选采集本机 Antigravity / Codex / Claude Code / DeepSeek Harness / WorkBuddy / Cursor 等本周对话与 Git 记录，接入 OpenAI 接口筛选工作内容并生成周一到周五日报",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "category": "utility",
   "runtime": "python",
   "icon": "FileText",
   "keywords": ["日报", "周报", "weekly", "daily", "report", "openai", "antigravity", "codex", "claude", "deepseek", "workbuddy", "cursor"],
   "author": "ToolBox",
   "entry": "index.html",
-  "pythonScript": "main.py"
+  "pythonScript": "main.py",
+  "actions": [
+    {
+      "id": "scan-this-week",
+      "name": "一键采集本周工作记录",
+      "description": "打开周报采集分析并自动扫描所有已勾选数据源的本周对话与 Git 提交",
+      "mode": "ui",
+      "focusWindow": true
+    },
+    {
+      "id": "analyze-this-week",
+      "name": "采集并 AI 生成本周日报",
+      "description": "自动采集本周记录并直接调用已配置的 OpenAI 接口生成周一至周五日报",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ]
 }
