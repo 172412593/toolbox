@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 周报采集分析</title>
+  <style>
+    :root { --mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace; }
+    body { overflow: hidden; font-size: 12.5px; user-select: none; }
+
+    .app {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      background: var(--tb-bg);
+      color: var(--tb-text);
+      transition: grid-template-columns 0.16s ease;
+    }
+    .app.sidebar-collapsed {
+      grid-template-columns: 0px 1fr;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      overflow: hidden;
+    }
+    .app.sidebar-collapsed .sidebar { border-right: none; }
+    .side-head {
+      height: 44px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--tb-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .side-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+    .side-foot {
+      padding: 10px 13px;
+      border-top: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .sec-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--tb-text-3);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      gap: 2px;
+    }
+    .seg button {
+      height: 26px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--tb-text-2);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .seg button.active {
+      background: var(--tb-surface);
+      color: var(--tb-text);
+      border-color: var(--tb-border-strong);
+    }
+
+    .source-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .source-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      cursor: pointer;
+    }
+    .source-item:hover { border-color: var(--tb-border-strong); }
+    .source-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .source-left input { accent-color: var(--tb-text); cursor: pointer; flex-shrink: 0; }
+    .source-name { font-size: 11.5px; font-weight: 500; color: var(--tb-text); }
+    .source-desc { font-size: 10px; color: var(--tb-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 155px; }
+    .tag {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface-2);
+      color: var(--tb-text-3);
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .tag.found {
+      color: #10b981;
+      border-color: rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.1);
+    }
+    .tag.count {
+      color: #f59e0b;
+      border-color: rgba(245, 158, 11, 0.35);
+      background: rgba(245, 158, 11, 0.1);
+    }
+
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11px; color: var(--tb-text-2); font-weight: 500; display: flex; justify-content: space-between; }
+    .input, .select, .textarea {
+      width: 100%;
+      border-radius: 7px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      color: var(--tb-text);
+      font-size: 12px;
+      outline: none;
+      user-select: text;
+    }
+    .input, .select { height: 29px; padding: 0 9px; }
+    .select option { background: var(--tb-surface); color: var(--tb-text); }
+    .textarea { padding: 7px 9px; resize: vertical; line-height: 1.55; font-family: inherit; }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--tb-border-strong); }
+    .mono { font-family: var(--mono); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 31px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface-2);
+      color: var(--tb-text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .btn:hover { border-color: var(--tb-border-strong); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11px; border-radius: 6px; }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--tb-text-2); }
+    .btn-ghost:hover { background: var(--tb-surface-2); color: var(--tb-text); border-color: transparent; }
+    .btn-primary { background: var(--tb-btn-bg); color: var(--tb-btn-fg); border-color: transparent; font-weight: 600; }
+
+    /* Main Right Pane */
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .main-head {
+      height: 44px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .main-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: scroll;
+      scrollbar-gutter: stable;
+      padding: 16px 20px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .main-body > * {
+      flex-shrink: 0;
+    }
+
+    /* Crisp scrollbars */
+    .main-body::-webkit-scrollbar,
+    .side-body::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    .main-body::-webkit-scrollbar-track,
+    .side-body::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .main-body::-webkit-scrollbar-thumb,
+    .side-body::-webkit-scrollbar-thumb {
+      background: var(--tb-border-strong);
+      border-radius: 99px;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+    .main-body::-webkit-scrollbar-thumb:hover,
+    .side-body::-webkit-scrollbar-thumb:hover {
+      background: var(--tb-text-3);
+      background-clip: padding-box;
+    }
+
+    .highlight-bar {
+      padding: 12px 15px;
+      border-radius: 10px;
+      border: 1px solid var(--tb-border-strong);
+      background: var(--tb-surface);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      line-height: 1.6;
+      user-select: text;
+    }
+
+    /* Day Cards - Full Height Auto-Growing */
+    .day-card {
+      border-radius: 11px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      overflow: hidden;
+    }
+    .day-card.today {
+      border-color: var(--tb-border-strong);
+      box-shadow: inset 3px 0 0 #f59e0b;
+    }
+    .day-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+    }
+    .day-card.compact .day-card-head {
+      border-bottom: none;
+      background: var(--tb-surface);
+      padding: 7px 14px;
+    }
+    .day-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .today-dot {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: rgba(245, 158, 11, 0.16);
+      color: #f59e0b;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .day-textarea {
+      display: block;
+      width: 100%;
+      min-height: 54px;
+      border: none;
+      background: var(--tb-surface);
+      color: var(--tb-text);
+      padding: 12px 15px;
+      font-size: 13.5px;
+      line-height: 1.82;
+      outline: none;
+      resize: none;
+      overflow: hidden;
+      user-select: text;
+      font-family: 'Segoe UI Variable Text', 'Microsoft YaHei UI', -apple-system, sans-serif;
+    }
+    .day-textarea::placeholder { color: var(--tb-text-3); }
+
+    /* Compact empty-day row */
+    .empty-day-hint {
+      font-size: 11.5px;
+      color: var(--tb-text-3);
+      font-weight: 400;
+    }
+
+    /* Day filter chips for raw records */
+    .filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .chip-group { display: flex; gap: 5px; flex-wrap: wrap; }
+    .chip {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 99px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      color: var(--tb-text-2);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: var(--tb-btn-bg);
+      color: var(--tb-btn-fg);
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    .raw-card {
+      border-radius: 10px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      padding: 11px 14px;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    .raw-card input { margin-top: 3px; accent-color: var(--tb-text); cursor: pointer; }
+    .raw-msgs {
+      margin: 7px 0 0;
+      padding-left: 16px;
+      font-size: 12.5px;
+      color: var(--tb-text-2);
+      line-height: 1.65;
+      user-select: text;
+    }
+    .raw-msgs li { margin-bottom: 3px; }
+
+    .err-box {
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      background: rgba(239, 68, 68, 0.08);
+      color: #ef4444;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      user-select: text;
+    }
+    .empty-box {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 8px;
+      color: var(--tb-text-3);
+      padding: 36px;
+    }
+    .status-line {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--tb-text-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 16px;
+      z-index: 80;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: var(--tb-btn-bg);
+      color: var(--tb-btn-fg);
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.16s, transform 0.16s;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div id="appRoot" class="app">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="side-head">
+        <span>采集源与 AI 配置</span>
+        <span id="weekBadge" class="tag">本周</span>
+      </div>
+
+      <div class="side-body">
+        <div>
+          <div class="sec-title"><span>统计周期</span><span id="weekRangeText" class="mono" style="text-transform:none;"></span></div>
+          <div class="seg" style="width:100%;display:grid;grid-template-columns:1fr 1fr 1fr;">
+            <button id="wkCur" class="active" type="button">本周</button>
+            <button id="wkPrev1" type="button">上周</button>
+            <button id="wkPrev2" type="button">上上周</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-title">
+            <span>本地 AI 聊天记录（多选）</span>
+            <button id="toggleAllSourcesBtn" class="btn btn-sm" style="height:20px;padding:0 6px;font-size:10px;" type="button">全选已检测</button>
+          </div>
+          <div id="sourceList" class="source-list"></div>
+
+          <div style="margin-top:7px;">
+            <label class="source-item" style="margin-bottom:5px;">
+              <div class="source-left">
+                <input id="chkGit" type="checkbox" />
+                <div>
+                  <div class="source-name">本地 Git 仓库提交（可选）</div>
+                  <div id="gitCountDesc" class="source-desc">未添加仓库目录</div>
+                </div>
+              </div>
+              <button id="addGitBtn" class="btn btn-sm" style="height:22px;padding:0 7px;font-size:10.5px;" type="button">+ 目录</button>
+            </label>
+            <div id="gitRepoChips" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--tb-border);padding-top:11px;">
+          <div class="sec-title" style="margin-bottom:0;">
+            <span>OpenAI 兼容接口</span>
+            <select id="providerPreset" class="select" style="width:auto;height:22px;font-size:10.5px;padding:0 6px;">
+              <option value="">快捷预设…</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="openai">OpenAI</option>
+              <option value="dashscope">阿里云百炼</option>
+              <option value="siliconflow">硅基流动</option>
+              <option value="ollama">Ollama 本地</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Base URL</label>
+            <input id="apiBaseUrl" class="input mono" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="field">
+            <label><span>API Key</span><button id="toggleKeyBtn" type="button" style="border:none;background:none;color:var(--tb-text-3);cursor:pointer;font-size:10.5px;">显示</button></label>
+            <input id="apiKey" type="password" class="input mono" placeholder="sk-..." />
+          </div>
+          <div class="field">
+            <label>模型名称 (Model)</label>
+            <input id="apiModel" class="input mono" placeholder="deepseek-chat / gpt-4o-mini" />
+          </div>
+          <div class="field">
+            <label>岗位/工作范围补充（可选）</label>
+            <textarea id="workContext" class="textarea" rows="2" placeholder="例如：前端/桌面端研发，负责内部效率工具与业务需求"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <div id="statusLine" class="status-line" style="display:none;"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;">
+          <button id="scanBtn" class="btn" type="button">1. 扫描记录</button>
+          <button id="analyzeBtn" class="btn btn-primary" type="button" disabled>2. AI 生成日报</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Workspace -->
+    <main class="main">
+      <div class="main-head">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <button id="toggleSideBtn" class="btn btn-sm btn-ghost" type="button" title="收起/展开左侧配置栏">◧ 收起配置</button>
+          <div class="seg">
+            <button id="tabReport" class="active" type="button">周一~周五日报</button>
+            <button id="tabRaw" type="button">采集记录 <span id="rawCountBadge">0</span></button>
+            <button id="tabFiltered" type="button">已过滤 & JSON</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="syncDraftBtn" class="btn btn-sm" type="button" disabled title="同步到共享草稿供「文档日报自动填写」插件一键导入">同步到填表插件</button>
+          <button id="copyJsonBtn" class="btn btn-sm" type="button" disabled>复制 JSON</button>
+          <button id="copyAllBtn" class="btn btn-sm btn-primary" type="button" disabled>复制全周日报</button>
+        </div>
+      </div>
+
+      <div id="mainBody" class="main-body"></div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

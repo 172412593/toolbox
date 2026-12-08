@@ -1,0 +1,859 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "playwright>=1.48.0",
+# ]
+# ///
+
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+for _s in (sys.stdin, sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+SHARED_DRAFT_PATH = Path(tempfile.gettempdir()) / "toolbox-weekly-report-latest.json"
+PROFILE_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "tool-box" / "daily-autofill-browser-profile"
+
+DAY_KEYS = ["mon", "tue", "wed", "thu", "fri"]
+DAY_ALIASES: dict[str, list[str]] = {
+    "mon": ["周一", "星期一", "周1", "礼拜一", "Monday", "Mon"],
+    "tue": ["周二", "星期二", "周2", "礼拜二", "Tuesday", "Tue"],
+    "wed": ["周三", "星期三", "周3", "礼拜三", "Wednesday", "Wed"],
+    "thu": ["周四", "星期四", "周4", "礼拜四", "Thursday", "Thu"],
+    "fri": ["周五", "星期五", "周5", "礼拜五", "Friday", "Fri"],
+}
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def die(msg: str) -> None:
+    sys.stderr.write(str(msg).rstrip() + "\n")
+    sys.stderr.flush()
+    sys.exit(1)
+
+
+def get_today_info() -> dict[str, Any]:
+    now = dt.datetime.now().astimezone()
+    wd = now.weekday()
+    today_key = DAY_KEYS[wd] if wd < 5 else "fri"
+    monday = now.date() - dt.timedelta(days=wd)
+    day_dates = {DAY_KEYS[i]: (monday + dt.timedelta(days=i)).isoformat() for i in range(5)}
+    return {
+        "todayDate": now.date().isoformat(),
+        "todayKey": today_key,
+        "isWeekend": wd >= 5,
+        "dayDates": day_dates,
+    }
+
+
+def date_aliases_for(iso_date: str) -> list[str]:
+    if not iso_date or "-" not in iso_date:
+        return []
+    try:
+        _, m_str, d_str = iso_date.split("-")
+        m, d = int(m_str), int(d_str)
+        return [
+            f"{m_str}-{d_str}",
+            f"{m}-{d}",
+            f"{m_str}/{d_str}",
+            f"{m}/{d}",
+            f"{m_str}.{d_str}",
+            f"{m}.{d}",
+            f"{m}月{d}日",
+            f"{m}月{d}号",
+        ]
+    except Exception:
+        return []
+
+
+def detect_browser_channel(preferred: str = "auto") -> str:
+    if preferred in ("msedge", "chrome"):
+        return preferred
+    edge_paths = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    chrome_paths = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    ]
+    if any(os.path.isfile(p) for p in chrome_paths):
+        return "chrome"
+    if any(os.path.isfile(p) for p in edge_paths):
+        return "msedge"
+    return "msedge"
+
+
+# JavaScript helper injected into page/frame to locate <userName> + <weekday> accurately
+JS_LOCATE_TARGET = r"""
+({ userName, weekdayAliases, layoutMode, editorSelector, customTargetSelector, peerStopRegex }) => {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const lower = (s) => norm(s).toLowerCase();
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const tagUid = (el) => {
+    if (!el.dataset.tbAutoId) {
+      el.dataset.tbAutoId = 'tb_' + Math.random().toString(36).slice(2, 10);
+    }
+    return el.dataset.tbAutoId;
+  };
+
+  if (customTargetSelector) {
+    const direct = document.querySelector(customTargetSelector);
+    if (direct && isVisible(direct)) {
+      const r = direct.getBoundingClientRect();
+      return {
+        found: true,
+        strategy: 'custom-selector',
+        targetId: tagUid(direct),
+        insertMode: 'inside_end',
+        tagName: direct.tagName,
+        matchedText: norm(direct.innerText).slice(0, 80),
+        rect: { x: r.x, y: r.y, width: r.width, height: r.height }
+      };
+    }
+  }
+
+  let root = document.body;
+  if (editorSelector) {
+    const customRoot = document.querySelector(editorSelector);
+    if (customRoot) root = customRoot;
+  } else {
+    const ce = document.querySelector('[contenteditable="true"], .ProseMirror, .ql-editor, [role="textbox"]');
+    if (ce && isVisible(ce)) root = ce;
+  }
+
+  const nameLower = lower(userName);
+  const aliasLowers = (weekdayAliases || []).map(lower).filter(Boolean);
+
+  const matchesWeekday = (text) => {
+    const t = lower(text);
+    if (!t || t.length > 60) return false;
+    return aliasLowers.some((a) => t === a || t.startsWith(a + ' ') || t.startsWith(a + ':') || t.startsWith(a + '：') || t.includes(a));
+  };
+
+  const matchesName = (text) => {
+    const t = lower(text);
+    if (!t || t.length > 80) return false;
+    return t === nameLower || t.includes(nameLower);
+  };
+
+  // Strategy 1: Table Layout (Name row x Weekday column OR Weekday row x Name column)
+  if (layoutMode === 'auto' || layoutMode === 'table') {
+    const tables = Array.from(root.querySelectorAll('table'));
+    if (root.tagName === 'TABLE') tables.unshift(root);
+    for (const table of tables) {
+      if (!isVisible(table)) continue;
+      const rows = Array.from(table.querySelectorAll('tr'));
+      if (rows.length < 2) continue;
+
+      const matrix = rows.map((tr) => Array.from(tr.querySelectorAll('th, td')));
+      // Orientation A: header row has weekday columns, one body row has userName
+      let weekdayCol = -1;
+      for (let r = 0; r < Math.min(3, matrix.length); r++) {
+        for (let c = 0; c < matrix[r].length; c++) {
+          if (matchesWeekday(matrix[r][c].innerText)) {
+            weekdayCol = c;
+            break;
+          }
+        }
+        if (weekdayCol !== -1) break;
+      }
+      if (weekdayCol !== -1) {
+        for (let r = 0; r < matrix.length; r++) {
+          const hasName = matrix[r].some((cell) => matchesName(cell.innerText));
+          if (hasName && matrix[r][weekdayCol]) {
+            const cell = matrix[r][weekdayCol];
+            const rect = cell.getBoundingClientRect();
+            return {
+              found: true,
+              strategy: 'table-row-name-col-day',
+              targetId: tagUid(cell),
+              insertMode: 'inside_end',
+              tagName: cell.tagName,
+              matchedText: `${userName} × ${norm(matrix[0][weekdayCol]?.innerText || '')}`,
+              rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+            };
+          }
+        }
+      }
+
+      // Orientation B: header row has userName column, one body row has weekday
+      let nameCol = -1;
+      for (let r = 0; r < Math.min(3, matrix.length); r++) {
+        for (let c = 0; c < matrix[r].length; c++) {
+          if (matchesName(matrix[r][c].innerText)) {
+            nameCol = c;
+            break;
+          }
+        }
+        if (nameCol !== -1) break;
+      }
+      if (nameCol !== -1) {
+        for (let r = 0; r < matrix.length; r++) {
+          const hasDay = matrix[r].some((cell) => matchesWeekday(cell.innerText));
+          if (hasDay && matrix[r][nameCol]) {
+            const cell = matrix[r][nameCol];
+            const rect = cell.getBoundingClientRect();
+            return {
+              found: true,
+              strategy: 'table-row-day-col-name',
+              targetId: tagUid(cell),
+              insertMode: 'inside_end',
+              tagName: cell.tagName,
+              matchedText: `${norm(matrix[r][0]?.innerText || '')} × ${userName}`,
+              rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Strategy 2: Document Outline / Heading / Block Editor Layout
+  if (layoutMode === 'auto' || layoutMode === 'outline') {
+    const blockSel = 'h1,h2,h3,h4,h5,h6,p,li,div[data-block-id],div[data-node-id],div[data-slate-node="element"],div[role="heading"],div,section';
+    const rawBlocks = Array.from(root.querySelectorAll(blockSel)).filter((el) => {
+      if (!isVisible(el)) return false;
+      const txt = norm(el.innerText);
+      if (!txt) return false;
+      // Keep leaf-like blocks (avoid huge outer containers wrapping entire document)
+      if (el.tagName === 'DIV' || el.tagName === 'SECTION') {
+        const hasChildBlocks = el.querySelector('h1,h2,h3,h4,h5,h6,p,li,div[data-block-id],div[data-node-id]');
+        if (hasChildBlocks) return false;
+      }
+      return true;
+    });
+
+    // Find the block containing userName (prefer exact or shorter heading-like matches)
+    let nameIdx = -1;
+    let bestScore = -1;
+    for (let i = 0; i < rawBlocks.length; i++) {
+      const el = rawBlocks[i];
+      const txt = norm(el.innerText);
+      if (!matchesName(txt)) continue;
+      let score = 10;
+      if (lower(txt) === nameLower) score += 20;
+      if (/^H[1-6]$/.test(el.tagName)) score += 15;
+      score -= Math.min(10, Math.floor(txt.length / 8));
+      if (score > bestScore) {
+        bestScore = score;
+        nameIdx = i;
+      }
+    }
+
+    if (nameIdx !== -1) {
+      const nameEl = rawBlocks[nameIdx];
+      const nameTag = nameEl.tagName;
+      const stopRe = peerStopRegex ? new RegExp(peerStopRegex) : null;
+
+      // Scan blocks strictly AFTER userName until next peer heading or 45 blocks
+      for (let j = nameIdx + 1; j < Math.min(rawBlocks.length, nameIdx + 45); j++) {
+        const cand = rawBlocks[j];
+        const txt = norm(cand.innerText);
+        // Stop if we hit a same-or-higher-level heading that does not match weekday (likely next teammate!)
+        if (
+          /^H[1-6]$/.test(nameTag) &&
+          /^H[1-6]$/.test(cand.tagName) &&
+          Number(cand.tagName[1]) <= Number(nameTag[1]) &&
+          !matchesWeekday(txt)
+        ) {
+          break;
+        }
+        if (stopRe && stopRe.test(txt) && !matchesWeekday(txt)) {
+          break;
+        }
+
+        if (matchesWeekday(txt)) {
+          // Check if the immediate next sibling element is an empty placeholder line right below the weekday label
+          const nextSib = cand.nextElementSibling;
+          const nextIsEmpty =
+            nextSib &&
+            isVisible(nextSib) &&
+            norm(nextSib.innerText) === '' &&
+            ['P', 'DIV', 'LI'].includes(nextSib.tagName);
+
+          const targetEl = nextIsEmpty ? nextSib : cand;
+          const rect = targetEl.getBoundingClientRect();
+          return {
+            found: true,
+            strategy: nextIsEmpty ? 'outline-empty-line-below' : 'outline-after-weekday-heading',
+            targetId: tagUid(targetEl),
+            insertMode: nextIsEmpty ? 'inside_empty' : 'after_enter',
+            tagName: targetEl.tagName,
+            nameMatched: norm(nameEl.innerText).slice(0, 60),
+            matchedText: txt.slice(0, 80),
+            rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+          };
+        }
+      }
+      return {
+        found: false,
+        nameFound: true,
+        nameMatched: norm(nameEl.innerText).slice(0, 60),
+        reason: `找到了姓名「${norm(nameEl.innerText).slice(0, 40)}」，但下方未匹配到「${weekdayAliases[0]}」对应块`
+      };
+    }
+  }
+
+  return {
+    found: false,
+    nameFound: false,
+    reason: `当前文档内未找到「${userName}」`
+  };
+}
+"""
+
+JS_INSPECT_DOM = r"""
+({ userName, editorSelector }) => {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const lower = (s) => norm(s).toLowerCase();
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const editors = Array.from(document.querySelectorAll(editorSelector || '[contenteditable="true"], .ProseMirror, .ql-editor, [role="textbox"], table')).filter(isVisible);
+  const root = editors[0] || document.body;
+  const blocks = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,tr,td,th,div[data-block-id],div[data-node-id],div')).filter((el) => {
+    if (!isVisible(el)) return false;
+    const t = norm(el.innerText);
+    if (!t) return false;
+    if (el.tagName === 'DIV' && el.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,div[data-block-id],div[data-node-id]')) return false;
+    return true;
+  });
+
+  const nameLower = lower(userName);
+  const idx = nameLower ? blocks.findIndex((el) => lower(el.innerText).includes(nameLower)) : -1;
+  const sliceStart = idx >= 0 ? Math.max(0, idx - 2) : 0;
+  const sample = blocks.slice(sliceStart, sliceStart + 20).map((el, k) => ({
+    index: sliceStart + k,
+    tag: el.tagName,
+    className: String(el.className || '').slice(0, 60),
+    contentEditable: el.isContentEditable,
+    text: norm(el.innerText).slice(0, 80)
+  }));
+
+  return {
+    title: document.title,
+    url: location.href,
+    editorCount: editors.length,
+    rootTag: root.tagName,
+    rootClass: String(root.className || '').slice(0, 80),
+    hasTable: root.querySelectorAll('table').length > 0 || root.tagName === 'TABLE',
+    nameFoundAtIndex: idx,
+    sampleBlocks: sample
+  };
+}
+"""
+
+JS_SHOW_OVERLAY = r"""
+({ targetId, overlayKey, label, color }) => {
+  const el = document.querySelector(`[data-tb-auto-id="${targetId}"]`);
+  if (!el) return { ok: false };
+  // Instant scroll so getBoundingClientRect() immediately reflects final on-screen coordinates
+  el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+
+  const domId = '__toolbox_autofill_overlay_' + String(overlayKey || 'default');
+  const old = document.getElementById(domId);
+  if (old) {
+    if (typeof old._tbCleanup === 'function') old._tbCleanup();
+    old.remove();
+  }
+
+  const box = document.createElement('div');
+  box.id = domId;
+  box.style.cssText = `
+    position: fixed;
+    border: 2.5px dashed ${color || '#10b981'};
+    background: rgba(16, 185, 129, 0.14);
+    border-radius: 6px;
+    pointer-events: none;
+    z-index: 2147483647;
+    box-sizing: border-box;
+    transition: none;
+  `;
+
+  const tag = document.createElement('div');
+  tag.textContent = label || 'ToolBox 定位目标';
+  tag.style.cssText = `
+    position: absolute;
+    top: -26px;
+    left: 0;
+    background: ${color || '#10b981'};
+    color: #09090b;
+    font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 5px;
+    white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.28);
+  `;
+  box.appendChild(tag);
+  document.body.appendChild(box);
+
+  const syncPos = () => {
+    const r = el.getBoundingClientRect();
+    box.style.left = Math.max(4, r.left - 4) + 'px';
+    box.style.top = Math.max(28, r.top - 4) + 'px';
+    box.style.width = Math.max(80, r.width + 8) + 'px';
+    box.style.height = Math.max(28, r.height + 8) + 'px';
+    // Keep badge visible if target is near top edge
+    tag.style.top = r.top < 36 ? (Math.max(28, r.height + 8) + 4) + 'px' : '-26px';
+  };
+
+  syncPos();
+  // Re-sync after a frame in case editor layout shifts, and follow any inner scroll container
+  requestAnimationFrame(syncPos);
+  setTimeout(syncPos, 150);
+  window.addEventListener('scroll', syncPos, true);
+  window.addEventListener('resize', syncPos);
+  box._tbCleanup = () => {
+    window.removeEventListener('scroll', syncPos, true);
+    window.removeEventListener('resize', syncPos);
+  };
+
+  const finalRect = el.getBoundingClientRect();
+  return {
+    ok: true,
+    rect: {
+      left: Math.round(finalRect.left),
+      top: Math.round(finalRect.top),
+      width: Math.round(finalRect.width),
+      height: Math.round(finalRect.height),
+      vh: window.innerHeight
+    }
+  };
+}
+"""
+
+JS_FOCUS_TARGET_END = r"""
+({ targetId }) => {
+  const el = document.querySelector(`[data-tb-auto-id="${targetId}"]`);
+  if (!el) return false;
+  el.scrollIntoView({ behavior: 'instant', block: 'center' });
+  const editable = el.isContentEditable ? el : (el.closest('[contenteditable="true"]') || el.querySelector('[contenteditable="true"]') || el);
+  editable.focus();
+  const sel = window.getSelection();
+  if (sel) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false); // move caret to exact end
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  return true;
+}
+"""
+
+
+def find_target_across_frames(page, params: dict) -> tuple[Any, dict]:
+    last_info = {"found": False, "reason": "未找到匹配元素"}
+    for frame in page.frames:
+        try:
+            res = frame.evaluate(JS_LOCATE_TARGET, params)
+            if isinstance(res, dict):
+                if res.get("found"):
+                    return frame, res
+                if res.get("nameFound"):
+                    last_info = res
+        except Exception:
+            continue
+    return None, last_info
+
+
+def wait_until_document_ready(page, user_name: str, wait_sec: int, editor_selector: str = "") -> bool:
+    deadline = time.time() + max(5, wait_sec)
+    logged_wait = False
+    while time.time() < deadline:
+        for frame in page.frames:
+            try:
+                has_name = frame.evaluate(
+                    """({ userName, editorSelector }) => {
+                        const root = (editorSelector && document.querySelector(editorSelector)) || document.body;
+                        if (!root) return false;
+                        return (root.innerText || '').toLowerCase().includes(String(userName || '').toLowerCase());
+                    }""",
+                    {"userName": user_name, "editorSelector": editor_selector},
+                )
+                if has_name:
+                    return True
+            except Exception:
+                continue
+        if not logged_wait:
+            log(f"正在等待文档加载或登录完成（若浏览器停在登录页，请直接登录，最多等待 {wait_sec}s）...")
+            logged_wait = True
+        time.sleep(1.0)
+    return False
+
+
+def launch_browser_context(pw, preferred_browser: str, headless: bool = False, profile_dir_override: str = ""):
+    target_profile = Path(profile_dir_override) if profile_dir_override else PROFILE_DIR
+    target_profile.mkdir(parents=True, exist_ok=True)
+    channel = detect_browser_channel(preferred_browser)
+    log(f"正在启动本机浏览器（{channel}，持久化登录目录：{target_profile}）...")
+    try:
+        return pw.chromium.launch_persistent_context(
+            user_data_dir=str(target_profile),
+            channel=channel,
+            headless=headless,
+            no_viewport=True,
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--disable-session-crashed-bubble",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ],
+        )
+    except Exception as exc:
+        msg = str(exc)
+        if "ProcessSingleton" in msg or "Lock file" in msg or "already in use" in msg:
+            die("检测到上一次打开的日报浏览器窗口仍在运行，请先关闭那个 Chrome/Edge 窗口后再重试。")
+        raise
+
+
+def wait_for_user_close(context, keep_open_sec: int) -> None:
+    if keep_open_sec <= 0:
+        return
+    log(f"浏览器保持打开供核对（关闭浏览器窗口或点插件「中止」即可结束，最长保持 {keep_open_sec}s）...")
+    deadline = time.time() + keep_open_sec
+    while time.time() < deadline:
+        try:
+            if len(context.pages) == 0:
+                return
+        except Exception:
+            return
+        time.sleep(0.6)
+
+
+def handle_load_draft() -> dict:
+    today = get_today_info()
+    draft = None
+    if SHARED_DRAFT_PATH.is_file():
+        try:
+            draft = json.loads(SHARED_DRAFT_PATH.read_text("utf-8"))
+        except Exception:
+            draft = None
+    return {
+        **today,
+        "sharedDraftPath": str(SHARED_DRAFT_PATH),
+        "profileDir": str(PROFILE_DIR),
+        "draft": draft,
+    }
+
+
+def handle_login_session(payload: dict) -> dict:
+    from playwright.sync_api import sync_playwright
+
+    doc_url = str(payload.get("docUrl") or "").strip()
+    if not doc_url:
+        die("请先填写日报文档链接 URL")
+    browser = str(payload.get("browser") or "auto")
+    wait_sec = int(payload.get("waitSec") or 300)
+
+    with sync_playwright() as pw:
+        ctx = launch_browser_context(pw, browser, headless=False)
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(doc_url, wait_until="domcontentloaded", timeout=60000)
+            log("请在弹出的浏览器中完成登录并打开文档，确认登录成功后直接关闭浏览器窗口即可保存登录态。")
+            wait_for_user_close(ctx, wait_sec)
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+    return {"ok": True, "profileDir": str(PROFILE_DIR)}
+
+
+def handle_inspect(payload: dict) -> dict:
+    from playwright.sync_api import sync_playwright
+
+    doc_url = str(payload.get("docUrl") or "").strip()
+    user_name = str(payload.get("userName") or "").strip()
+    editor_selector = str(payload.get("editorSelector") or "").strip()
+    browser = str(payload.get("browser") or "auto")
+    login_wait_sec = int(payload.get("loginWaitSec") or 120)
+    headless = bool(payload.get("headless", False))
+
+    if not doc_url:
+        die("请先填写日报文档链接 URL")
+
+    with sync_playwright() as pw:
+        ctx = launch_browser_context(pw, browser, headless=headless)
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(doc_url, wait_until="domcontentloaded", timeout=60000)
+            if user_name:
+                wait_until_document_ready(page, user_name, login_wait_sec, editor_selector)
+            else:
+                time.sleep(2.5)
+
+            frames_info = []
+            for idx, frame in enumerate(page.frames):
+                try:
+                    info = frame.evaluate(JS_INSPECT_DOM, {"userName": user_name, "editorSelector": editor_selector})
+                    frames_info.append({"frameIndex": idx, **info})
+                except Exception:
+                    continue
+            return {"ok": True, "frames": frames_info}
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+
+
+def handle_preview_or_fill(payload: dict, dry_run: bool) -> dict:
+    from playwright.sync_api import sync_playwright
+
+    doc_url = str(payload.get("docUrl") or "").strip()
+    user_name = str(payload.get("userName") or "").strip()
+    layout_mode = str(payload.get("layoutMode") or "auto")
+    editor_selector = str(payload.get("editorSelector") or "").strip()
+    custom_target_selector = str(payload.get("customTargetSelector") or "").strip()
+    extra_aliases_map = payload.get("customDayAliases") or {}
+    input_method = str(payload.get("inputMethod") or "insert_text")
+    browser = str(payload.get("browser") or "auto")
+    login_wait_sec = int(payload.get("loginWaitSec") or 120)
+    after_fill = str(payload.get("afterFill") or ("keep_open" if dry_run else "auto_close"))
+    raw_keep = payload.get("keepOpenSec")
+    if raw_keep is not None:
+        keep_open_sec = int(raw_keep)
+    else:
+        keep_open_sec = (120 if dry_run else 180) if after_fill == "keep_open" else 0
+    headless = bool(payload.get("headless", False))
+    profile_override = str(payload.get("profileDir") or "")
+    tasks = payload.get("tasks") or []  # [{ dayKey, date, label, text }]
+
+    if not doc_url:
+        die("请先填写日报文档链接 URL")
+    if not user_name and not custom_target_selector:
+        die("请填写你在文档中的姓名（用于定位填写区域）")
+    if not tasks:
+        die("没有待定位或填写的日期内容")
+
+    results = []
+    with sync_playwright() as pw:
+        ctx = launch_browser_context(pw, browser, headless=headless, profile_dir_override=profile_override)
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            log(f"正在打开文档：{doc_url}")
+            page.goto(doc_url, wait_until="domcontentloaded", timeout=60000)
+
+            if user_name:
+                ready = wait_until_document_ready(page, user_name, login_wait_sec, editor_selector)
+                if not ready:
+                    die(f"等待 {login_wait_sec} 秒后仍未在页面中找到姓名「{user_name}」，请确认已登录且姓名与文档一致。")
+            else:
+                time.sleep(2.0)
+
+            time.sleep(0.8)  # let collaborative editor hydrate completely
+
+            for task in tasks:
+                dk = str(task.get("dayKey") or "mon")
+                label = str(task.get("label") or dk)
+                iso_date = str(task.get("date") or "")
+                text = str(task.get("text") or "").strip()
+
+                aliases = []
+                custom_kw = str(extra_aliases_map.get(dk) or "").strip()
+                if custom_kw:
+                    aliases.extend([a.strip() for a in custom_kw.replace("，", ",").split(",") if a.strip()])
+                aliases.extend(DAY_ALIASES.get(dk, [label]))
+                aliases.extend(date_aliases_for(iso_date))
+
+                frame, match_info = find_target_across_frames(
+                    page,
+                    {
+                        "userName": user_name,
+                        "weekdayAliases": aliases,
+                        "layoutMode": layout_mode,
+                        "editorSelector": editor_selector,
+                        "customTargetSelector": custom_target_selector,
+                        "peerStopRegex": "",
+                    },
+                )
+
+                if not frame or not match_info.get("found"):
+                    results.append({
+                        "dayKey": dk,
+                        "label": label,
+                        "ok": False,
+                        "reason": match_info.get("reason") or f"未定位到 {user_name} -> {label}",
+                    })
+                    log(f"⚠ {label} 定位失败：{match_info.get('reason')}")
+                    continue
+
+                target_id = match_info["targetId"]
+                strategy = match_info.get("strategy", "")
+                insert_mode = match_info.get("insertMode", "after_enter")
+
+                if dry_run:
+                    ov = frame.evaluate(
+                        JS_SHOW_OVERLAY,
+                        {
+                            "targetId": target_id,
+                            "overlayKey": dk,
+                            "label": f"预览定位：{user_name} → {label} ({strategy})",
+                            "color": "#10b981",
+                        },
+                    )
+                    log(f"✓ 预览定位成功：{label}（策略：{strategy}，锚点：{match_info.get('matchedText')}，坐标：{ov.get('rect') if isinstance(ov, dict) else ov}）")
+                    results.append({
+                        "dayKey": dk,
+                        "label": label,
+                        "ok": True,
+                        "dryRun": True,
+                        "strategy": strategy,
+                        "matchedText": match_info.get("matchedText"),
+                        "overlayRect": ov.get("rect") if isinstance(ov, dict) else None,
+                    })
+                    continue
+
+                if not text:
+                    results.append({"dayKey": dk, "label": label, "ok": False, "reason": "内容为空，已跳过"})
+                    continue
+
+                # First scroll into view and perform a real Playwright click (required by ProseMirror / TipTap / BlockNote!)
+                target_loc = frame.locator(f'[data-tb-auto-id="{target_id}"]').first
+                try:
+                    target_loc.scroll_into_view_if_needed(timeout=5000)
+                    target_loc.click(timeout=5000)
+                except Exception:
+                    pass
+
+                focused = frame.evaluate(JS_FOCUS_TARGET_END, {"targetId": target_id})
+                if not focused:
+                    results.append({"dayKey": dk, "label": label, "ok": False, "reason": "无法聚焦目标编辑区域"})
+                    continue
+
+                time.sleep(0.15)
+                lines = [ln for ln in text.splitlines() if ln.strip()]
+
+                if insert_mode == "after_enter":
+                    page.keyboard.press("End")
+                    page.keyboard.press("Enter")
+                elif insert_mode == "inside_end":
+                    # If table cell already has content, append on a new line
+                    existing_len = frame.evaluate(
+                        """({ targetId }) => {
+                            const el = document.querySelector(`[data-tb-auto-id="${targetId}"]`);
+                            return el ? (el.innerText || '').trim().length : 0;
+                        }""",
+                        {"targetId": target_id},
+                    )
+                    if existing_len > 0:
+                        page.keyboard.press("End")
+                        page.keyboard.press("Enter")
+
+                if input_method == "type_keys":
+                    for i, ln in enumerate(lines):
+                        if i > 0:
+                            page.keyboard.press("Enter")
+                        page.keyboard.type(ln, delay=8)
+                else:
+                    # insert_text sends native IME commit events (fast, supports Chinese & rich-text editors)
+                    for i, ln in enumerate(lines):
+                        if i > 0:
+                            page.keyboard.press("Enter")
+                        page.keyboard.insert_text(ln)
+
+                frame.evaluate(
+                    JS_SHOW_OVERLAY,
+                    {
+                        "targetId": target_id,
+                        "overlayKey": dk,
+                        "label": f"已填入 {label}（等待自动保存）",
+                        "color": "#10b981",
+                    },
+                )
+                log(f"✓ 已成功填入 {label}（{len(lines)} 行，策略：{strategy}）")
+                results.append({
+                    "dayKey": dk,
+                    "label": label,
+                    "ok": True,
+                    "linesWritten": len(lines),
+                    "strategy": strategy,
+                })
+                time.sleep(0.4)
+
+            if not dry_run:
+                log("等待编辑器自动保存完成...")
+                save_deadline = time.time() + 5.0
+                time.sleep(1.8)
+                while time.time() < save_deadline:
+                    try:
+                        saved_hint = page.evaluate(
+                            "() => /保存成功|已保存|saved/i.test((document.body && document.body.innerText) || '')"
+                        )
+                        if saved_hint:
+                            log("✓ 已检测到页面提示「保存成功」")
+                            time.sleep(1.0)
+                            break
+                    except Exception:
+                        break
+                    time.sleep(0.5)
+
+            if not headless and keep_open_sec > 0:
+                wait_for_user_close(ctx, keep_open_sec)
+            elif not dry_run:
+                log("自动保存完成，正在关闭浏览器并结束任务...")
+
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+
+    return {"ok": any(r.get("ok") for r in results), "dryRun": dry_run, "results": results}
+
+
+def main() -> None:
+    raw = sys.stdin.read() or "{}"
+    payload = json.loads(raw)
+    action = str(payload.get("action") or "load_draft")
+
+    if action == "load_draft":
+        result = handle_load_draft()
+    elif action == "login":
+        result = handle_login_session(payload)
+    elif action == "inspect":
+        result = handle_inspect(payload)
+    elif action == "preview":
+        result = handle_preview_or_fill(payload, dry_run=True)
+    elif action == "fill":
+        result = handle_preview_or_fill(payload, dry_run=False)
+    else:
+        die(f"未知操作：{action}")
+
+    print("__TOOLBOX_RESULT__:" + json.dumps(result, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        die(f"执行失败：{type(exc).__name__}: {exc}")

@@ -13,6 +13,7 @@ import {
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { createGitService } from './git-http.mjs'
 
 function parseArg(flag, fallback) {
   const idx = process.argv.indexOf(flag)
@@ -110,6 +111,23 @@ function authenticateRequest(req) {
   if (!user) return null
   return { token, user }
 }
+
+function verifyBasicAuth(username, password) {
+  const norm = String(username || '').trim().toLowerCase()
+  const user = usersStore.find((u) => u.username === norm)
+  if (!user || !verifyPassword(String(password || ''), user.passwordSalt, user.passwordHash)) {
+    return null
+  }
+  return user
+}
+
+const NO_GIT_SEED = process.argv.includes('--no-git-seed') || process.env.DISABLE_GIT_AUTO_SEED === '1'
+const gitService = createGitService({
+  dataDir: DATA_DIR,
+  workspaceDir: process.cwd(),
+  autoSeed: !NO_GIT_SEED,
+  verifyBasicAuth
+})
 
 // ============================================================================
 // Plugin Package Validation & Seeding
@@ -395,7 +413,7 @@ function formatMB(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-function renderHtmlPage(release, hostHeader) {
+function renderHtmlPage(release, hostHeader, gitRepos = []) {
   const baseUrl = `http://${hostHeader}`
   const rows = release
     ? Object.entries(release.artifacts)
@@ -412,6 +430,23 @@ function renderHtmlPage(release, hostHeader) {
         )
         .join('')
     : '<div class="empty">dist/ 目录中暂未发现打包好的安装包，请先执行 pnpm dist:win。</div>'
+
+  const gitHtml =
+    gitRepos.length > 0
+      ? gitRepos
+          .map(
+            (r) => `
+          <div class="card">
+            <div>
+              <div class="title">${r.name}.git <span class="ver">${r.empty ? '空仓库' : `${r.branchCount} 分支 · ${r.commitCount} 提交`}</span></div>
+              <div class="meta">${r.description || '局域网 Git 协作仓库（克隆免密，推送需 ToolBox 账号）'}</div>
+              <div class="hash">git clone ${baseUrl}${r.clonePath}</div>
+            </div>
+            <a class="btn" href="/git?repo=${encodeURIComponent(r.name)}">浏览代码</a>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty">暂无 Git 仓库，可前往 <a href="/git" style="color:#f4f4f6;text-decoration:underline;">Git 协作中心</a> 创建。</div>'
 
   const marketHtml =
     marketStore.length > 0
@@ -435,12 +470,12 @@ function renderHtmlPage(release, hostHeader) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ToolBox 局域网中心 · 更新与插件广场</title>
+  <title>ToolBox 局域网中心 · 更新、插件广场与 Git 服务</title>
   <style>
     body { margin: 0; background: #09090b; color: #f4f4f6; font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif; }
     .wrap { max-width: 760px; margin: 44px auto; padding: 0 20px 60px; }
     h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.02em; }
-    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: #9e9ea9; margin: 28px 0 12px; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: #9e9ea9; margin: 28px 0 12px; display: flex; align-items: center; justify-content: space-between; }
     .sub { color: #9e9ea9; font-size: 13px; margin-bottom: 20px; }
     .badge { display: inline-flex; align-items: center; gap: 6px; font-family: monospace; font-size: 12px; padding: 3px 10px; border-radius: 6px; background: #141418; border: 1px solid rgba(255,255,255,0.09); margin-bottom: 16px; }
     .dot { width: 7px; height: 7px; border-radius: 99px; background: #10b981; }
@@ -451,6 +486,8 @@ function renderHtmlPage(release, hostHeader) {
     .hash { font-family: monospace; font-size: 10.5px; color: #63636e; margin-top: 6px; word-break: break-all; }
     .btn { flex-shrink: 0; text-decoration: none; background: #f4f4f6; color: #09090b; font-size: 12px; font-weight: 600; padding: 7px 14px; border-radius: 8px; }
     .btn:hover { background: #ffffff; }
+    .link-sm { text-transform: none; letter-spacing: 0; font-size: 12px; color: #e4e4e7; text-decoration: none; }
+    .link-sm:hover { text-decoration: underline; }
     .notes { background: #0e0e11; border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: #d4d4d8; margin-bottom: 14px; white-space: pre-wrap; }
     .empty { background: #131317; border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; padding: 24px; text-align: center; color: #9e9ea9; font-size: 13px; }
     code { font-family: monospace; color: #e4e4e7; }
@@ -458,9 +495,12 @@ function renderHtmlPage(release, hostHeader) {
 </head>
 <body>
   <div class="wrap">
-    <div class="badge"><span class="dot"></span>${release ? `APP v${release.version}` : 'NO APP BUILD'} · ${marketStore.length} PLUGINS · ${usersStore.length} USERS</div>
+    <div class="badge"><span class="dot"></span>${release ? `APP v${release.version}` : 'NO APP BUILD'} · ${marketStore.length} PLUGINS · ${gitRepos.length} GIT REPOS · ${usersStore.length} USERS</div>
     <h1>ToolBox 局域网中心服务</h1>
-    <div class="sub">客户端服务器地址：<code>${baseUrl}</code></div>
+    <div class="sub">客户端服务器地址：<code>${baseUrl}</code> · Git 网页浏览器：<a href="/git" style="color:#f4f4f6;text-decoration:underline;"><code>${baseUrl}/git</code></a></div>
+
+    <h2><span>本地 Git 代码仓库 (${gitRepos.length})</span><a class="link-sm" href="/git">进入 Git 协作中心 →</a></h2>
+    ${gitHtml}
 
     <h2>客户端下载</h2>
     ${release ? `<div class="notes">${release.notes}</div>` : ''}
@@ -492,16 +532,106 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname
 
   try {
+    // ======================================================================
+    // Git Smart HTTP Protocol (/git/<repo>[.git]/...)
+    // ======================================================================
+    if (pathname.startsWith('/git/') && gitService.handleSmartHttp(req, res, url)) {
+      return
+    }
+
+    // Web Git Browser UI
+    if ((pathname === '/git' || pathname === '/git/') && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store'
+      })
+      res.end(gitService.renderGitBrowserHtml(req.headers.host || `172.168.1.52:${PORT}`))
+      return
+    }
+
+    // Browser shortcut: /git/<repo> or /git/<repo>.git -> /git?repo=<repo>
+    const gitRepoPageMatch = pathname.match(/^\/git\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}?)(\.git)?\/?$/)
+    if (gitRepoPageMatch && req.method === 'GET') {
+      res.writeHead(302, { Location: `/git?repo=${encodeURIComponent(gitRepoPageMatch[1])}` })
+      res.end()
+      return
+    }
+
     // Health
     if (pathname === '/health' && req.method === 'GET') {
-      const release = await scanLatestRelease()
+      const [release, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
       return sendJson(res, 200, {
         ok: true,
         uptimeSeconds: Math.round(process.uptime()),
         latestVersion: release?.version ?? null,
         usersCount: usersStore.length,
-        pluginsCount: marketStore.length
+        pluginsCount: marketStore.length,
+        gitAvailable: gitService.available,
+        gitReposCount: gitRepos.length
       })
+    }
+
+    // ======================================================================
+    // Git Web API Endpoints
+    // ======================================================================
+    const baseUrl = `http://${req.headers.host || `172.168.1.52:${PORT}`}`
+
+    if (pathname === '/api/git/repos' && req.method === 'GET') {
+      const repos = await gitService.listRepos(baseUrl)
+      return sendJson(res, 200, { available: gitService.available, repos })
+    }
+
+    if (pathname === '/api/git/repos' && req.method === 'POST') {
+      const auth = authenticateRequest(req)
+      if (!auth) return sendJson(res, 401, { error: '请先登录后再创建 Git 仓库' })
+      const body = await readJsonBody(req)
+      try {
+        const created = gitService.createBareRepo(body.name, body.description)
+        const repos = await gitService.listRepos(baseUrl)
+        const repo = repos.find((r) => r.name === created.name) || created
+        return sendJson(res, 201, { ok: true, repo })
+      } catch (err) {
+        const status = err && typeof err === 'object' && 'statusCode' in err ? err.statusCode : 400
+        return sendJson(res, status, { error: err instanceof Error ? err.message : String(err) })
+      }
+    }
+
+    const gitTreeMatch = pathname.match(/^\/api\/git\/repos\/([^/]+)\/tree$/)
+    if (gitTreeMatch && req.method === 'GET') {
+      const repoName = decodeURIComponent(gitTreeMatch[1])
+      const ref = url.searchParams.get('ref') || 'main'
+      const subPath = url.searchParams.get('path') || ''
+      const items = await gitService.getRepoTree(repoName, ref, subPath)
+      if (!items) return sendJson(res, 404, { error: '仓库不存在' })
+      return sendJson(res, 200, { repo: repoName, ref, path: subPath, items })
+    }
+
+    const gitBlobMatch = pathname.match(/^\/api\/git\/repos\/([^/]+)\/blob$/)
+    if (gitBlobMatch && req.method === 'GET') {
+      const repoName = decodeURIComponent(gitBlobMatch[1])
+      const ref = url.searchParams.get('ref') || 'main'
+      const filePath = url.searchParams.get('path') || ''
+      const blob = await gitService.getRepoBlob(repoName, ref, filePath)
+      if (!blob) return sendJson(res, 404, { error: '仓库或文件不存在' })
+      return sendJson(res, 200, blob)
+    }
+
+    const gitCommitMatch = pathname.match(/^\/api\/git\/repos\/([^/]+)\/commit\/([^/]+)$/)
+    if (gitCommitMatch && req.method === 'GET') {
+      const repoName = decodeURIComponent(gitCommitMatch[1])
+      const sha = decodeURIComponent(gitCommitMatch[2])
+      const detail = await gitService.getCommitDetail(repoName, sha)
+      if (!detail) return sendJson(res, 404, { error: '仓库或提交不存在' })
+      return sendJson(res, 200, detail)
+    }
+
+    const gitDetailMatch = pathname.match(/^\/api\/git\/repos\/([^/]+)$/)
+    if (gitDetailMatch && req.method === 'GET') {
+      const repoName = decodeURIComponent(gitDetailMatch[1])
+      const branch = url.searchParams.get('branch') || ''
+      const detail = await gitService.getRepoDetail(repoName, branch, baseUrl)
+      if (!detail) return sendJson(res, 404, { error: '仓库不存在' })
+      return sendJson(res, 200, detail)
     }
 
     // ======================================================================
@@ -818,12 +948,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/' && req.method === 'GET') {
-      const release = await scanLatestRelease()
+      const [release, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store'
       })
-      res.end(renderHtmlPage(release, req.headers.host || `172.168.1.52:${PORT}`))
+      res.end(renderHtmlPage(release, req.headers.host || `172.168.1.52:${PORT}`, gitRepos))
       return
     }
 
@@ -843,11 +973,15 @@ server.listen(PORT, HOST, async () => {
       if (a.family === 'IPv4' && !a.internal) lanIps.push(a.address)
     }
   }
-  const latest = await scanLatestRelease()
+  const [latest, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
   console.log(`[ToolBox Hub Server] Listening on http://${HOST}:${PORT}`)
   console.log(`[ToolBox Hub Server] App Dist: ${DIST_DIR} (${latest ? `v${latest.version}` : 'none'})`)
   console.log(`[ToolBox Hub Server] Data Dir: ${DATA_DIR} (${usersStore.length} users, ${marketStore.length} market plugins)`)
+  console.log(
+    `[ToolBox Hub Server] Git Service: ${gitService.available ? 'enabled' : 'unavailable'} | Repos: ${gitService.reposDir} (${gitRepos.map((r) => `${r.name}.git`).join(', ') || 'none'})`
+  )
   for (const ip of lanIps) {
-    console.log(`  → http://${ip}:${PORT}/`)
+    console.log(`  → Hub: http://${ip}:${PORT}/`)
+    console.log(`  → Git: http://${ip}:${PORT}/git  (clone: http://${ip}:${PORT}/git/tool-box.git)`)
   }
 })
