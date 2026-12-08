@@ -1,0 +1,403 @@
+import { app, BrowserWindow, desktopCapturer, protocol, session, shell } from 'electron'
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { registerIpcHandlers } from './ipc'
+import { getExternalPluginDirById } from './services/external-plugins'
+import { consumePendingCaptureSource } from './services/media-service'
+import { stopAutoUpdater } from './services/updater-service'
+
+let mainWindow: BrowserWindow | null = null
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'toolbox-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true
+    }
+  },
+  {
+    scheme: 'toolbox-plugin',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true
+    }
+  }
+])
+
+const MEDIA_MIME_MAP: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.flv': 'video/x-flv',
+  '.ogv': 'video/ogg',
+  '.ts': 'video/mp2t',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac'
+}
+
+function registerMediaProtocol(): void {
+  protocol.handle('toolbox-media', (request) => {
+    try {
+      const url = new URL(request.url)
+      const filePath = url.searchParams.get('path')
+      if (!filePath || !existsSync(filePath)) {
+        return new Response('Not Found', { status: 404 })
+      }
+
+      const stat = statSync(filePath)
+      const fileSize = stat.size
+      const ext = path.extname(filePath).toLowerCase()
+      const contentType = MEDIA_MIME_MAP[ext] || 'application/octet-stream'
+      const rangeHeader = request.headers.get('range')
+
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/)
+        const start = match?.[1] ? Number(match[1]) : 0
+        const end = match?.[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1
+
+        if (start >= fileSize || start > end) {
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` }
+          })
+        }
+
+        const chunkSize = end - start + 1
+        const nodeStream = createReadStream(filePath, { start, end })
+        const webStream = Readable.toWeb(nodeStream) as ReadableStream
+
+        return new Response(webStream, {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(chunkSize),
+            'Content-Type': contentType,
+            'Access-Control-Allow-Origin': '*'
+          }
+        })
+      }
+
+      const nodeStream = createReadStream(filePath)
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(fileSize),
+          'Content-Type': contentType,
+          'Access-Control-Allow-Origin': '*'
+        }
+      })
+    } catch {
+      return new Response('Media Error', { status: 500 })
+    }
+  })
+}
+
+const PLUGIN_MIME_MAP: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm'
+}
+
+const PLUGIN_INJECTED_HEAD = `
+<style id="toolbox-host-theme">
+:root {
+  --tb-bg: #ffffff;
+  --tb-surface: #ffffff;
+  --tb-surface-2: #f5f5f7;
+  --tb-code-bg: #f7f7f9;
+  --tb-border: rgba(9, 9, 11, 0.09);
+  --tb-border-strong: rgba(9, 9, 11, 0.16);
+  --tb-text: #09090b;
+  --tb-text-2: #52525b;
+  --tb-text-3: #8c8c96;
+  --tb-btn-bg: #111114;
+  --tb-btn-fg: #fafafa;
+  --tb-accent: #f59e0b;
+  color-scheme: light;
+}
+html.dark {
+  --tb-bg: #0e0e11;
+  --tb-surface: #131317;
+  --tb-surface-2: #1a1a20;
+  --tb-code-bg: #0a0a0d;
+  --tb-border: rgba(255, 255, 255, 0.08);
+  --tb-border-strong: rgba(255, 255, 255, 0.15);
+  --tb-text: #f4f4f6;
+  --tb-text-2: #9e9ea9;
+  --tb-text-3: #63636e;
+  --tb-btn-bg: #f4f4f6;
+  --tb-btn-fg: #09090b;
+  --tb-accent: #f59e0b;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: var(--tb-bg); color: var(--tb-text);
+  font-family: 'Segoe UI Variable Text', 'Inter', -apple-system, 'Microsoft YaHei UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+</style>
+<script id="toolbox-plugin-sdk">
+(function () {
+  var pending = new Map();
+  var streamListeners = new Set();
+  var themeListeners = new Set();
+  var currentTheme = 'dark';
+  var seq = 0;
+
+  function applyTheme(theme) {
+    currentTheme = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.classList.toggle('dark', currentTheme === 'dark');
+    themeListeners.forEach(function (fn) { try { fn(currentTheme); } catch (e) {} });
+  }
+
+  window.addEventListener('message', function (ev) {
+    var msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.__tb !== true) return;
+    if (msg.type === 'response' && pending.has(msg.reqId)) {
+      var entry = pending.get(msg.reqId);
+      pending.delete(msg.reqId);
+      if (msg.ok) entry.resolve(msg.result);
+      else entry.reject(new Error(msg.error || 'Host call failed'));
+    } else if (msg.type === 'stream') {
+      streamListeners.forEach(function (fn) { try { fn(msg.event); } catch (e) {} });
+    } else if (msg.type === 'theme') {
+      applyTheme(msg.theme);
+    }
+  });
+
+  function callHost(method, args) {
+    return new Promise(function (resolve, reject) {
+      var reqId = 'tb_' + (++seq) + '_' + Date.now();
+      pending.set(reqId, { resolve: resolve, reject: reject });
+      window.parent.postMessage({ __tb: true, type: 'request', reqId: reqId, method: method, args: args }, '*');
+    });
+  }
+
+  window.toolboxPlugin = {
+    runScript: function (input, options) { return callHost('runScript', { input: input || {}, options: options || {} }); },
+    cancelRun: function () { return callHost('cancelRun', {}); },
+    pickPath: function (options) { return callHost('pickPath', options || {}); },
+    readTextFile: function (filePath) { return callHost('readTextFile', { filePath: filePath }); },
+    saveFile: function (options) { return callHost('saveFile', options || {}); },
+    copyText: function (text) { return callHost('copyText', { text: String(text || '') }); },
+    copyImage: function (dataUrl) { return callHost('copyImage', { dataUrl: dataUrl }); },
+    openPath: function (targetPath) { return callHost('openPath', { targetPath: targetPath }); },
+    showInFolder: function (targetPath) { return callHost('showInFolder', { targetPath: targetPath }); },
+    getMediaUrl: function (localFilePath) { return 'toolbox-media://local?path=' + encodeURIComponent(localFilePath); },
+    getTheme: function () { return currentTheme; },
+    onStream: function (cb) {
+      streamListeners.add(cb);
+      return function () { streamListeners.delete(cb); };
+    },
+    onThemeChange: function (cb) {
+      themeListeners.add(cb);
+      return function () { themeListeners.delete(cb); };
+    }
+  };
+
+  applyTheme('dark');
+  window.parent.postMessage({ __tb: true, type: 'ready' }, '*');
+})();
+</script>
+`
+
+function registerPluginProtocol(): void {
+  protocol.handle('toolbox-plugin', (request) => {
+    try {
+      const url = new URL(request.url)
+      let pluginId = decodeURIComponent(url.hostname)
+      let relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '')
+      if (pluginId === 'local') {
+        const slashIdx = relPath.indexOf('/')
+        if (slashIdx === -1) {
+          pluginId = relPath
+          relPath = 'index.html'
+        } else {
+          pluginId = relPath.slice(0, slashIdx)
+          relPath = relPath.slice(slashIdx + 1) || 'index.html'
+        }
+      } else if (!relPath) {
+        relPath = 'index.html'
+      }
+
+      const pluginDir = getExternalPluginDirById(pluginId)
+      if (!pluginDir) {
+        return new Response('Plugin Not Found', { status: 404 })
+      }
+
+      const resolved = path.resolve(pluginDir, relPath)
+      const normalizedBase = path.resolve(pluginDir) + path.sep
+      if (!resolved.startsWith(normalizedBase) || !existsSync(resolved)) {
+        return new Response('File Not Found', { status: 404 })
+      }
+
+      const ext = path.extname(resolved).toLowerCase()
+      const contentType = PLUGIN_MIME_MAP[ext] || 'application/octet-stream'
+
+      if (ext === '.html' || ext === '.htm') {
+        let html = readFileSync(resolved, 'utf-8')
+        if (/<head[^>]*>/i.test(html)) {
+          html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${PLUGIN_INJECTED_HEAD}`)
+        } else {
+          html = `${PLUGIN_INJECTED_HEAD}\n${html}`
+        }
+        return new Response(html, {
+          status: 200,
+          headers: {
+            'Content-Type': contentType,
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': '*'
+          }
+        })
+      }
+
+      const data = readFileSync(resolved)
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*'
+        }
+      })
+    } catch {
+      return new Response('Plugin Protocol Error', { status: 500 })
+    }
+  })
+}
+
+function createWindow(): void {
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.png')
+    : path.join(process.cwd(), 'resources', 'icon.png')
+
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#09090b',
+    ...(existsSync(iconPath) ? { icon: iconPath } : {}),
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    ...(process.platform === 'win32'
+      ? {
+          titleBarOverlay: {
+            color: '#09090b',
+            symbolColor: '#a1a1aa',
+            height: 38
+          }
+        }
+      : {}),
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  mainWindow.on('ready-to-show', () => {
+    mainWindow?.show()
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
+    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+}
+
+app.whenReady().then(() => {
+  registerMediaProtocol()
+  registerPluginProtocol()
+
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const pending = consumePendingCaptureSource()
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] })
+      const matched =
+        (pending?.sourceId ? sources.find((s) => s.id === pending.sourceId) : undefined) ??
+        sources.find((s) => s.id.startsWith('screen:')) ??
+        sources[0]
+
+      if (!matched) {
+        callback(null)
+        return
+      }
+
+      callback({
+        video: matched,
+        audio:
+          pending?.includeSystemAudio && process.platform === 'win32'
+            ? 'loopback'
+            : undefined
+      })
+    } catch {
+      callback(null)
+    }
+  })
+
+  registerIpcHandlers(() => mainWindow)
+  createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow()
+    }
+  })
+})
+
+app.on('window-all-closed', () => {
+  stopAutoUpdater()
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})

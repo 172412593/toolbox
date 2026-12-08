@@ -1,0 +1,643 @@
+import { app } from 'electron'
+import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
+import { createReadStream, createWriteStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import https from 'node:https'
+import os from 'node:os'
+import path from 'node:path'
+import type { UpdateStatusSnapshot } from '@shared/types'
+
+export const DEFAULT_UPDATE_SERVER_URL = 'http://172.168.1.52:17890'
+const CHECK_INTERVAL_MS = 60_000
+
+interface RemoteArtifact {
+  fileName: string
+  url: string
+  sizeBytes: number
+  sha256?: string
+}
+
+interface RemoteReleaseManifest {
+  version: string
+  publishedAt?: string
+  notes?: string
+  artifacts?: {
+    setup?: RemoteArtifact
+    portable?: RemoteArtifact
+  }
+}
+
+interface PersistedUpdaterConfig {
+  serverUrl: string
+  autoDownload: boolean
+}
+
+let statusListener: ((snapshot: UpdateStatusSnapshot) => void) | null = null
+let intervalHandle: NodeJS.Timeout | null = null
+let startupHandle: NodeJS.Timeout | null = null
+let checkInFlight = false
+let downloadInFlight = false
+let lastRemoteManifest: RemoteReleaseManifest | null = null
+
+let config: PersistedUpdaterConfig = {
+  serverUrl: DEFAULT_UPDATE_SERVER_URL,
+  autoDownload: true
+}
+
+let snapshot: UpdateStatusSnapshot = {
+  currentVersion: '0.1.0',
+  serverUrl: DEFAULT_UPDATE_SERVER_URL,
+  defaultServerUrl: DEFAULT_UPDATE_SERVER_URL,
+  autoDownload: true,
+  checkIntervalSeconds: CHECK_INTERVAL_MS / 1000,
+  state: 'idle'
+}
+
+function getConfigPath(): string {
+  return path.join(app.getPath('userData'), 'updater-config.json')
+}
+
+function loadConfig(): void {
+  try {
+    const p = getConfigPath()
+    if (existsSync(p)) {
+      const parsed = JSON.parse(readFileSync(p, 'utf-8')) as Partial<PersistedUpdaterConfig>
+      if (parsed.serverUrl && typeof parsed.serverUrl === 'string') {
+        config.serverUrl = parsed.serverUrl.trim().replace(/\/+$/, '')
+      }
+      if (typeof parsed.autoDownload === 'boolean') {
+        config.autoDownload = parsed.autoDownload
+      }
+    }
+  } catch {
+    // Keep defaults
+  }
+  snapshot = {
+    ...snapshot,
+    currentVersion: app.getVersion(),
+    serverUrl: config.serverUrl,
+    autoDownload: config.autoDownload
+  }
+}
+
+function saveConfig(): void {
+  try {
+    writeFileSync(getConfigPath(), JSON.stringify(config, null, 2), 'utf-8')
+  } catch {
+    // Ignore disk write failure
+  }
+}
+
+function emitStatus(patch: Partial<UpdateStatusSnapshot>): UpdateStatusSnapshot {
+  snapshot = {
+    ...snapshot,
+    ...patch,
+    currentVersion: app.getVersion(),
+    serverUrl: config.serverUrl,
+    defaultServerUrl: DEFAULT_UPDATE_SERVER_URL,
+    autoDownload: config.autoDownload,
+    checkIntervalSeconds: CHECK_INTERVAL_MS / 1000
+  }
+  statusListener?.(snapshot)
+  return snapshot
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function fileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('data', (c) => hash.update(c))
+    stream.on('error', reject)
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+function fetchJson<T>(urlStr: string, timeoutMs = 8000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(urlStr)
+    const client = target.protocol === 'https:' ? https : http
+
+    const req = client.get(target, { timeout: timeoutMs }, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        fetchJson<T>(new URL(res.headers.location, target).toString(), timeoutMs)
+          .then(resolve)
+          .catch(reject)
+        return
+      }
+
+      if (res.statusCode !== 200) {
+        res.resume()
+        reject(new Error(`更新服务器响应 HTTP ${res.statusCode}`))
+        return
+      }
+
+      let raw = ''
+      res.setEncoding('utf-8')
+      res.on('data', (chunk) => {
+        raw += chunk
+      })
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(raw) as T)
+        } catch (err) {
+          reject(new Error(`更新清单解析失败: ${err instanceof Error ? err.message : String(err)}`))
+        }
+      })
+    })
+
+    req.on('timeout', () => {
+      req.destroy(new Error('连接更新服务器超时'))
+    })
+    req.on('error', (err) => reject(err))
+  })
+}
+
+function pickPreferredArtifact(
+  manifest: RemoteReleaseManifest
+): { kind: 'setup' | 'portable'; artifact: RemoteArtifact } | null {
+  const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE)
+  const setup = manifest.artifacts?.setup
+  const portable = manifest.artifacts?.portable
+
+  if (isPortable) {
+    if (portable) return { kind: 'portable', artifact: portable }
+    if (setup) return { kind: 'setup', artifact: setup }
+    return null
+  }
+  if (setup) return { kind: 'setup', artifact: setup }
+  if (portable) return { kind: 'portable', artifact: portable }
+  return null
+}
+
+function streamDownloadWithSha(
+  urlStr: string,
+  destPartPath: string,
+  expectedBytes: number,
+  onProgress: (downloaded: number, total: number) => void
+): Promise<{ sha256: string; sizeBytes: number }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(urlStr)
+    const client = target.protocol === 'https:' ? https : http
+
+    const req = client.get(target, { timeout: 30_000 }, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        streamDownloadWithSha(
+          new URL(res.headers.location, target).toString(),
+          destPartPath,
+          expectedBytes,
+          onProgress
+        )
+          .then(resolve)
+          .catch(reject)
+        return
+      }
+
+      if (res.statusCode !== 200) {
+        res.resume()
+        reject(new Error(`下载失败: HTTP ${res.statusCode}`))
+        return
+      }
+
+      const headerLen = Number(res.headers['content-length'] || 0)
+      const total = headerLen > 0 ? headerLen : expectedBytes
+      let downloaded = 0
+      let lastEmit = 0
+      const hash = crypto.createHash('sha256')
+      const out = createWriteStream(destPartPath)
+
+      res.on('data', (chunk: Buffer) => {
+        downloaded += chunk.length
+        hash.update(chunk)
+        const now = Date.now()
+        if (now - lastEmit >= 150) {
+          lastEmit = now
+          onProgress(downloaded, total)
+        }
+      })
+
+      res.pipe(out)
+
+      out.on('finish', () => {
+        onProgress(downloaded, total)
+        resolve({ sha256: hash.digest('hex'), sizeBytes: downloaded })
+      })
+
+      out.on('error', (err) => {
+        res.destroy()
+        reject(err)
+      })
+      res.on('error', (err) => {
+        out.destroy()
+        reject(err)
+      })
+    })
+
+    req.on('timeout', () => req.destroy(new Error('下载更新包超时')))
+    req.on('error', reject)
+  })
+}
+
+export function getUpdateStatus(): UpdateStatusSnapshot {
+  return {
+    ...snapshot,
+    currentVersion: app.getVersion(),
+    serverUrl: config.serverUrl,
+    autoDownload: config.autoDownload
+  }
+}
+
+export async function downloadAvailableUpdate(): Promise<UpdateStatusSnapshot> {
+  if (downloadInFlight) return snapshot
+  if (!lastRemoteManifest) {
+    return await checkForUpdates({ manual: true })
+  }
+
+  const picked = pickPreferredArtifact(lastRemoteManifest)
+  if (!picked) {
+    return emitStatus({
+      state: 'error',
+      error: '服务端未提供适用于 Windows 的安装包'
+    })
+  }
+
+  downloadInFlight = true
+  const updatesDir = path.join(app.getPath('userData'), 'pending-updates')
+  await mkdir(updatesDir, { recursive: true })
+  const finalPath = path.join(updatesDir, picked.artifact.fileName)
+  const partPath = `${finalPath}.part`
+
+  try {
+    // Reuse already-downloaded file if SHA-256 matches
+    if (existsSync(finalPath)) {
+      const st = await stat(finalPath)
+      const sizeOk = !picked.artifact.sizeBytes || st.size === picked.artifact.sizeBytes
+      const shaOk =
+        !picked.artifact.sha256 || (await fileSha256(finalPath)) === picked.artifact.sha256
+      if (sizeOk && shaOk) {
+        return emitStatus({
+          state: 'ready',
+          latestVersion: lastRemoteManifest.version,
+          releaseNotes: lastRemoteManifest.notes,
+          publishedAt: lastRemoteManifest.publishedAt,
+          artifactKind: picked.kind,
+          artifactName: picked.artifact.fileName,
+          totalBytes: st.size,
+          downloadedBytes: st.size,
+          downloadPercent: 100,
+          downloadedPath: finalPath,
+          requiresRestart: true,
+          error: undefined
+        })
+      }
+    }
+
+    emitStatus({
+      state: 'downloading',
+      latestVersion: lastRemoteManifest.version,
+      releaseNotes: lastRemoteManifest.notes,
+      publishedAt: lastRemoteManifest.publishedAt,
+      artifactKind: picked.kind,
+      artifactName: picked.artifact.fileName,
+      totalBytes: picked.artifact.sizeBytes,
+      downloadedBytes: 0,
+      downloadPercent: 0,
+      requiresRestart: false,
+      error: undefined
+    })
+
+    const downloadUrl = new URL(picked.artifact.url, `${config.serverUrl}/`).toString()
+    const { sha256, sizeBytes } = await streamDownloadWithSha(
+      downloadUrl,
+      partPath,
+      picked.artifact.sizeBytes,
+      (downloaded, total) => {
+        const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0
+        emitStatus({
+          state: 'downloading',
+          totalBytes: total,
+          downloadedBytes: downloaded,
+          downloadPercent: pct
+        })
+      }
+    )
+
+    if (picked.artifact.sha256 && sha256.toLowerCase() !== picked.artifact.sha256.toLowerCase()) {
+      await unlink(partPath).catch(() => undefined)
+      throw new Error('下载的更新包 SHA-256 校验不匹配，已自动丢弃')
+    }
+
+    await unlink(finalPath).catch(() => undefined)
+    await rename(partPath, finalPath)
+
+    return emitStatus({
+      state: 'ready',
+      latestVersion: lastRemoteManifest.version,
+      releaseNotes: lastRemoteManifest.notes,
+      publishedAt: lastRemoteManifest.publishedAt,
+      artifactKind: picked.kind,
+      artifactName: picked.artifact.fileName,
+      totalBytes: sizeBytes,
+      downloadedBytes: sizeBytes,
+      downloadPercent: 100,
+      downloadedPath: finalPath,
+      requiresRestart: true,
+      error: undefined
+    })
+  } catch (err) {
+    await unlink(partPath).catch(() => undefined)
+    return emitStatus({
+      state: 'error',
+      error: err instanceof Error ? err.message : String(err)
+    })
+  } finally {
+    downloadInFlight = false
+  }
+}
+
+export async function checkForUpdates(opts?: {
+  manual?: boolean
+}): Promise<UpdateStatusSnapshot> {
+  if (checkInFlight || downloadInFlight) return snapshot
+
+  const baseUrl = config.serverUrl.trim().replace(/\/+$/, '')
+  if (!baseUrl) {
+    return emitStatus({ state: 'error', error: '未配置更新服务器地址' })
+  }
+
+  checkInFlight = true
+  const prevReadyVersion = snapshot.state === 'ready' ? snapshot.latestVersion : null
+
+  if (opts?.manual || snapshot.state !== 'ready') {
+    emitStatus({ state: 'checking', error: undefined })
+  }
+
+  try {
+    const remote = await fetchJson<RemoteReleaseManifest>(`${baseUrl}/api/latest.json`)
+    if (!remote?.version) {
+      throw new Error('更新清单缺少 version 字段')
+    }
+
+    lastRemoteManifest = remote
+    const now = Date.now()
+    const currentVersion = app.getVersion()
+
+    if (compareSemver(remote.version, currentVersion) <= 0) {
+      return emitStatus({
+        state: 'up-to-date',
+        latestVersion: remote.version,
+        releaseNotes: remote.notes,
+        publishedAt: remote.publishedAt,
+        lastCheckedAt: now,
+        requiresRestart: false,
+        error: undefined
+      })
+    }
+
+    // Already downloaded and waiting for restart for this exact version
+    if (prevReadyVersion === remote.version && snapshot.downloadedPath && existsSync(snapshot.downloadedPath)) {
+      return emitStatus({
+        state: 'ready',
+        latestVersion: remote.version,
+        releaseNotes: remote.notes,
+        publishedAt: remote.publishedAt,
+        lastCheckedAt: now,
+        requiresRestart: true,
+        error: undefined
+      })
+    }
+
+    const picked = pickPreferredArtifact(remote)
+    emitStatus({
+      state: 'available',
+      latestVersion: remote.version,
+      releaseNotes: remote.notes,
+      publishedAt: remote.publishedAt,
+      artifactKind: picked?.kind,
+      artifactName: picked?.artifact.fileName,
+      totalBytes: picked?.artifact.sizeBytes,
+      lastCheckedAt: now,
+      requiresRestart: false,
+      error: undefined
+    })
+
+    checkInFlight = false
+    if (config.autoDownload) {
+      return await downloadAvailableUpdate()
+    }
+    return snapshot
+  } catch (err) {
+    // Keep ready state intact if a background poll fails after update is already downloaded
+    if (prevReadyVersion && snapshot.downloadedPath && existsSync(snapshot.downloadedPath)) {
+      return emitStatus({ state: 'ready', lastCheckedAt: Date.now() })
+    }
+    return emitStatus({
+      state: 'error',
+      lastCheckedAt: Date.now(),
+      error: err instanceof Error ? err.message : String(err)
+    })
+  } finally {
+    checkInFlight = false
+  }
+}
+
+export async function updateConfig(patch: {
+  serverUrl?: string
+  autoDownload?: boolean
+}): Promise<UpdateStatusSnapshot> {
+  if (typeof patch.serverUrl === 'string') {
+    const cleaned = patch.serverUrl.trim().replace(/\/+$/, '')
+    config.serverUrl = cleaned || DEFAULT_UPDATE_SERVER_URL
+  }
+  if (typeof patch.autoDownload === 'boolean') {
+    config.autoDownload = patch.autoDownload
+  }
+  saveConfig()
+  return emitStatus({
+    serverUrl: config.serverUrl,
+    autoDownload: config.autoDownload
+  })
+}
+
+const WINDOWS_UPDATER_VBS = [
+  'Set sh = CreateObject("WScript.Shell")',
+  'ps = sh.ExpandEnvironmentStrings("%TOOLBOX_UPDATE_PS%")',
+  'sh.Run "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & ps & """", 0, False'
+].join('\r\n')
+
+const WINDOWS_UPDATER_PS1 = [
+  '$ErrorActionPreference = "SilentlyContinue"',
+  '$logPath = Join-Path $env:TEMP "toolbox-last-update.log"',
+  'function Write-Log([string]$msg) {',
+  '  $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")',
+  '  Add-Content -LiteralPath $logPath -Value "[$ts] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue',
+  '}',
+  'try {',
+  '  $cfgPath = $env:TOOLBOX_UPDATE_CFG',
+  '  $vbsPath = $env:TOOLBOX_UPDATE_VBS',
+  '  if (-not $cfgPath -or -not (Test-Path -LiteralPath $cfgPath)) {',
+  '    Write-Log "Missing config file: $cfgPath"',
+  '    exit 1',
+  '  }',
+  '  $raw = [System.IO.File]::ReadAllText($cfgPath, [System.Text.Encoding]::UTF8)',
+  '  $cfg = ConvertFrom-Json -InputObject $raw',
+  '  Write-Log ("Start update mode=" + $cfg.mode + " oldPid=" + $cfg.oldPid)',
+  '  $oldPid = [int]$cfg.oldPid',
+  '  if ($oldPid -gt 0) {',
+  '    $deadline = (Get-Date).AddSeconds(15)',
+  '    while ((Get-Date) -lt $deadline) {',
+  '      if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }',
+  '      Start-Sleep -Milliseconds 300',
+  '    }',
+  '    if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {',
+  '      Write-Log "Force stopping lingering pid $oldPid"',
+  '      Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue',
+  '      Start-Sleep -Milliseconds 600',
+  '    }',
+  '  }',
+  '  if ($cfg.mode -eq "portable" -and $cfg.portableTarget) {',
+  '    $copied = $false',
+  '    for ($i = 0; $i -lt 25; $i++) {',
+  '      try {',
+  '        Copy-Item -LiteralPath $cfg.pkgPath -Destination $cfg.portableTarget -Force -ErrorAction Stop',
+  '        $copied = $true',
+  '        break',
+  '      } catch {',
+  '        Start-Sleep -Milliseconds 400',
+  '      }',
+  '    }',
+  '    Write-Log ("Portable copy ok=" + $copied)',
+  '    if ($copied) {',
+  '      Start-Process -FilePath $cfg.portableTarget',
+  '      Remove-Item -LiteralPath $cfg.pkgPath -Force -ErrorAction SilentlyContinue',
+  '    } else {',
+  '      Start-Process -FilePath $cfg.pkgPath',
+  '    }',
+  '  } elseif ($cfg.mode -eq "setup" -and $cfg.installDir -and $cfg.appExe) {',
+  '    # NSIS requires /D=path to be the final unquoted token',
+  '    $argStr = "/S /D=" + $cfg.installDir',
+  '    Write-Log ("Running NSIS setup: " + $cfg.pkgPath + " " + $argStr)',
+  '    $p = Start-Process -FilePath $cfg.pkgPath -ArgumentList $argStr -PassThru -Wait',
+  '    Write-Log ("NSIS exit code=" + $p.ExitCode)',
+  '    Start-Sleep -Milliseconds 600',
+  '    if (Test-Path -LiteralPath $cfg.appExe) {',
+  '      Start-Process -FilePath $cfg.appExe',
+  '    }',
+  '    Remove-Item -LiteralPath $cfg.pkgPath -Force -ErrorAction SilentlyContinue',
+  '  } else {',
+  '    Write-Log ("Launching installer directly: " + $cfg.pkgPath)',
+  '    Start-Process -FilePath $cfg.pkgPath',
+  '  }',
+  '} catch {',
+  '  Write-Log ("Updater exception: " + $_.Exception.Message)',
+  '} finally {',
+  '  if ($env:TOOLBOX_UPDATE_CFG) { Remove-Item -LiteralPath $env:TOOLBOX_UPDATE_CFG -Force -ErrorAction SilentlyContinue }',
+  '  if ($env:TOOLBOX_UPDATE_VBS) { Remove-Item -LiteralPath $env:TOOLBOX_UPDATE_VBS -Force -ErrorAction SilentlyContinue }',
+  '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+  '}'
+].join('\r\n')
+
+export async function restartAndInstallUpdate(): Promise<{ ok: boolean; error?: string }> {
+  const pkgPath = snapshot.downloadedPath
+  if (snapshot.state !== 'ready' || !pkgPath || !existsSync(pkgPath)) {
+    return { ok: false, error: '当前没有已下载就绪的更新包' }
+  }
+
+  try {
+    const pid = process.pid
+    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE || ''
+    const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const tempCfg = path.join(os.tmpdir(), `toolbox_upd_${stamp}.json`)
+    const tempPs1 = path.join(os.tmpdir(), `toolbox_upd_${stamp}.ps1`)
+    const tempVbs = path.join(os.tmpdir(), `toolbox_upd_${stamp}.vbs`)
+
+    const mode: 'portable' | 'setup' | 'launch' =
+      portableTarget && snapshot.artifactKind === 'portable'
+        ? 'portable'
+        : app.isPackaged && snapshot.artifactKind === 'setup'
+          ? 'setup'
+          : 'launch'
+
+    const payload = {
+      mode,
+      oldPid: pid,
+      pkgPath,
+      portableTarget,
+      installDir: path.dirname(process.execPath),
+      appExe: process.execPath
+    }
+
+    await writeFile(tempCfg, JSON.stringify(payload, null, 2), 'utf-8')
+    await writeFile(tempPs1, WINDOWS_UPDATER_PS1, 'ascii')
+    await writeFile(tempVbs, WINDOWS_UPDATER_VBS, 'ascii')
+
+    const child = spawn('wscript.exe', ['//B', '//Nologo', tempVbs], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        TOOLBOX_UPDATE_CFG: tempCfg,
+        TOOLBOX_UPDATE_PS: tempPs1,
+        TOOLBOX_UPDATE_VBS: tempVbs
+      }
+    })
+    child.unref()
+
+    // Give IPC reply a tick to flush to renderer before quitting cleanly
+    setTimeout(() => {
+      app.quit()
+      setTimeout(() => app.exit(0), 2000)
+    }, 150)
+
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err)
+    }
+  }
+}
+
+export function initAutoUpdater(listener: (next: UpdateStatusSnapshot) => void): void {
+  statusListener = listener
+  loadConfig()
+  emitStatus({})
+
+  if (startupHandle) clearTimeout(startupHandle)
+  if (intervalHandle) clearInterval(intervalHandle)
+
+  // Check immediately shortly after startup
+  startupHandle = setTimeout(() => {
+    checkForUpdates({ manual: false }).catch(() => undefined)
+  }, 2500)
+
+  // Then check every 1 minute
+  intervalHandle = setInterval(() => {
+    checkForUpdates({ manual: false }).catch(() => undefined)
+  }, CHECK_INTERVAL_MS)
+}
+
+export function stopAutoUpdater(): void {
+  if (startupHandle) {
+    clearTimeout(startupHandle)
+    startupHandle = null
+  }
+  if (intervalHandle) {
+    clearInterval(intervalHandle)
+    intervalHandle = null
+  }
+}

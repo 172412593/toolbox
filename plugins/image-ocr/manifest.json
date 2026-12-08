@@ -1,0 +1,13 @@
+{
+  "id": "ext-image-ocr",
+  "name": "图片OCR识别",
+  "description": "离线高精度图片与 PDF 文字识别：默认直出可编辑纯文本、支持 Ctrl+V 粘贴截图即识、逐行一键复制与 JSON 坐标详情",
+  "version": "1.1.0",
+  "category": "text",
+  "runtime": "python",
+  "icon": "Image",
+  "keywords": ["OCR", "图片识字", "PDF文字提取", "ocr", "文字识别", "截图转文字", "截图识字"],
+  "author": "ToolBox",
+  "entry": "index.html",
+  "pythonScript": "main.py"
+}

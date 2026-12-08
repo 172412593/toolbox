@@ -1,0 +1,45 @@
+{
+  "id": "ext-python-text-stats",
+  "name": "文本词频与统计分析 (Python)",
+  "description": "外部热加载 Python 插件示例：统计文本或文件的字符、行数、词数与高频词分布",
+  "version": "1.0.0",
+  "category": "python",
+  "runtime": "python",
+  "icon": "FileText",
+  "keywords": ["python", "text", "word", "stats", "frequency", "external"],
+  "pythonScript": "main.py",
+  "uiSchema": {
+    "submitLabel": "开始 Python 分析",
+    "outputMode": "cards",
+    "fields": [
+      {
+        "key": "filePath",
+        "label": "本地文本文件（可选，优先于下方文本框）",
+        "type": "file",
+        "placeholder": "留空则分析下方输入的文本...",
+        "accept": ["txt", "md", "json", "py", "ts", "tsx", "log", "csv"]
+      },
+      {
+        "key": "text",
+        "label": "待分析文本",
+        "type": "textarea",
+        "rows": 6,
+        "defaultValue": "ToolBox is a developer toolbox powered by Electron, React, TypeScript, and Python uv.\nPython plugins can be hot-reloaded without rebuilding Electron!",
+        "placeholder": "输入或粘贴任意中英文文本..."
+      },
+      {
+        "key": "topN",
+        "label": "高频词返回数量 (Top N)",
+        "type": "number",
+        "defaultValue": 8
+      },
+      {
+        "key": "caseSensitive",
+        "label": "区分大小写",
+        "type": "boolean",
+        "defaultValue": false,
+        "description": "勾选后将把 Electron 与 electron 视为不同词条"
+      }
+    ]
+  }
+}

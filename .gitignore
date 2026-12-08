@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules/
+out/
+dist/
+dist-staging-*/
+.vite/
+*.tsbuildinfo
+
+# Local bundled runtime binaries & server state
+resources/bin/
+server-data/
+*.tbplugin
+
+# Python & env caches
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+.env.local
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log

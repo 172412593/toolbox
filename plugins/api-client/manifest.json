@@ -1,0 +1,13 @@
+{
+  "id": "ext-api-client",
+  "name": "接口测试工作台",
+  "description": "轻量级 HTTP/HTTPS 接口调试工具：支持从 cURL 一键导入/导出、无跨域限制、JSON 高亮、Multipart 文件上传与请求历史收藏",
+  "version": "1.0.1",
+  "category": "developer",
+  "runtime": "node",
+  "icon": "Globe",
+  "keywords": ["api", "http", "https", "curl", "postman", "rest", "request", "接口", "接口测试", "调试", "抓包"],
+  "author": "ToolBox",
+  "entry": "index.html",
+  "nodeScript": "main.mjs"
+}

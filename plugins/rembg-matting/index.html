@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 智能抠图 (Rembg)</title>
+  <style>
+    :root {
+      --mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
+    }
+
+    body {
+      overflow: hidden;
+      font-size: 12.5px;
+      user-select: none;
+    }
+
+    .app {
+      display: grid;
+      grid-template-columns: 1fr 336px;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      background: var(--tb-bg);
+      color: var(--tb-text);
+    }
+
+    /* Left Stage Column */
+    .stage-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--tb-border);
+      overflow: hidden;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      height: 44px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      flex-shrink: 0;
+    }
+
+    .seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      gap: 2px;
+    }
+    .seg button {
+      height: 26px;
+      padding: 0 11px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--tb-text-2);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .seg button.active {
+      background: var(--tb-surface);
+      color: var(--tb-text);
+      border-color: var(--tb-border-strong);
+    }
+
+    .stage-canvas {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 18px;
+    }
+
+    .bg-checker {
+      background-color: #18181b;
+      background-image:
+        linear-gradient(45deg, #27272a 25%, transparent 25%),
+        linear-gradient(-45deg, #27272a 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #27272a 75%),
+        linear-gradient(-45deg, transparent 75%, #27272a 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+    }
+    html:not(.dark) .bg-checker {
+      background-color: #e4e4e7;
+      background-image:
+        linear-gradient(45deg, #f4f4f5 25%, transparent 25%),
+        linear-gradient(-45deg, #f4f4f5 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #f4f4f5 75%),
+        linear-gradient(-45deg, transparent 75%, #f4f4f5 75%);
+    }
+    .bg-dark { background: #09090b; }
+    .bg-light { background: #ffffff; }
+    .bg-green { background: #00b140; }
+
+    /* Empty Drop Card */
+    .empty-card {
+      width: 100%;
+      max-width: 440px;
+      padding: 36px 28px;
+      border-radius: 16px;
+      border: 1px dashed var(--tb-border-strong);
+      background: var(--tb-surface);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .empty-card:hover { border-color: var(--tb-text-2); }
+    .empty-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface-2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+    }
+    .empty-title { font-size: 14px; font-weight: 600; color: var(--tb-text); }
+    .empty-desc { font-size: 11.5px; color: var(--tb-text-3); line-height: 1.6; }
+
+    /* Before/After Image Comparison Slider */
+    .compare-box {
+      position: relative;
+      display: inline-flex;
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+      cursor: ew-resize;
+    }
+    .compare-img {
+      display: block;
+      max-width: calc(100vw - 380px);
+      max-height: calc(100vh - 140px);
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      pointer-events: none;
+    }
+    .compare-overlay {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .compare-overlay img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .compare-divider {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #ffffff;
+      box-shadow: 0 0 8px rgba(0, 0, 0, 0.65);
+      pointer-events: none;
+    }
+    .compare-knob {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 28px;
+      height: 28px;
+      border-radius: 99px;
+      background: #111114;
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    }
+    .compare-tag {
+      position: absolute;
+      top: 10px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(9, 9, 11, 0.72);
+      color: #f4f4f6;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      pointer-events: none;
+    }
+    .compare-tag.left { left: 10px; }
+    .compare-tag.right { right: 10px; }
+
+    .preview-media {
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 8px;
+      object-fit: contain;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+    }
+
+    .stage-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      height: 40px;
+      padding: 0 14px;
+      border-top: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--tb-text-3);
+    }
+
+    .bg-dots { display: flex; align-items: center; gap: 6px; }
+    .bg-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      border: 1.5px solid var(--tb-border-strong);
+      cursor: pointer;
+    }
+    .bg-dot.active { border-color: var(--tb-text); transform: scale(1.08); }
+
+    /* Right Control Panel */
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--tb-surface);
+      overflow: hidden;
+    }
+    .panel-head {
+      height: 44px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--tb-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .panel-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .panel-foot {
+      padding: 12px 16px;
+      border-top: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--tb-text-2);
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface-2);
+      color: var(--tb-text-3);
+    }
+    .badge.ok {
+      color: #10b981;
+      border-color: rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.1);
+    }
+
+    .input, .select {
+      width: 100%;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      color: var(--tb-text);
+      font-size: 12px;
+      padding: 0 10px;
+      outline: none;
+    }
+    .select option { background: var(--tb-surface); color: var(--tb-text); }
+    .input:focus, .select:focus { border-color: var(--tb-border-strong); }
+    .input-mono { font-family: var(--mono); }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      cursor: pointer;
+    }
+    .toggle-title { font-size: 11.5px; color: var(--tb-text); font-weight: 500; }
+    .toggle-sub { font-size: 10.5px; color: var(--tb-text-3); margin-top: 1px; }
+    .toggle-row input { accent-color: var(--tb-text); cursor: pointer; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface-2);
+      color: var(--tb-text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--tb-border-strong); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { height: 28px; padding: 0 10px; font-size: 11.5px; }
+    .btn-primary {
+      background: var(--tb-btn-bg);
+      color: var(--tb-btn-fg);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      color: #ef4444;
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+
+    .progress-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .progress-track {
+      height: 5px;
+      border-radius: 99px;
+      background: var(--tb-surface-2);
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      background: var(--tb-text);
+      border-radius: 99px;
+      transition: width 0.2s;
+    }
+    .progress-msg {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--tb-text-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tip-card {
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      font-size: 11px;
+      line-height: 1.55;
+      color: var(--tb-text-2);
+    }
+    .err-card {
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      background: rgba(239, 68, 68, 0.08);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: #ef4444;
+      white-space: pre-wrap;
+      user-select: text;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 16px;
+      z-index: 80;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: var(--tb-btn-bg);
+      color: var(--tb-btn-fg);
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.16s, transform 0.16s;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Left Preview Stage -->
+    <section class="stage-col">
+      <div class="topbar">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div class="seg">
+            <button id="modeImageBtn" class="active" type="button">图片抠图</button>
+            <button id="modeVideoBtn" type="button">视频抠图 · 透明 WebM</button>
+          </div>
+          <div id="videoPreviewSeg" class="seg" style="display:none;">
+            <button id="showSrcVideoBtn" class="active" type="button">原视频</button>
+            <button id="showOutVideoBtn" type="button">抠图成品</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="pickBtn" class="btn btn-sm" type="button">选择文件</button>
+        </div>
+      </div>
+
+      <div id="stageCanvas" class="stage-canvas bg-checker"></div>
+
+      <div class="stage-footer">
+        <span id="stageMeta" style="truncate:true;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">请选择图片或视频文件开始离线 AI 抠图</span>
+        <div class="bg-dots" title="切换透明背景预览底色">
+          <span style="font-size:10.5px;">底色</span>
+          <button class="bg-dot bg-checker active" data-bg="bg-checker" type="button" title="棋盘格透明预览"></button>
+          <button class="bg-dot bg-dark" data-bg="bg-dark" type="button" title="深黑底"></button>
+          <button class="bg-dot bg-light" data-bg="bg-light" type="button" title="纯白底"></button>
+          <button class="bg-dot bg-green" data-bg="bg-green" type="button" title="绿幕底"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Control Sidebar -->
+    <aside class="panel">
+      <div class="panel-head">
+        <span id="panelTitle">抠图参数配置</span>
+        <span id="modelCacheBadge" class="badge">检测模型...</span>
+      </div>
+
+      <div class="panel-body">
+        <!-- Model Selector -->
+        <div class="field">
+          <div class="field-label">
+            <span>AI 分割模型 (ONNX)</span>
+            <span id="modelHint" style="font-size:10.5px;color:var(--tb-text-3);">首次自动下载缓存</span>
+          </div>
+          <select id="modelSelect" class="select">
+            <option value="u2netp">u2netp · 极速轻量 (4.7 MB · 推荐视频/速抠)</option>
+            <option value="silueta">silueta · 轻量主体 (43 MB · 均衡)</option>
+            <option value="u2net">u2net · 通用高清 (176 MB · 物体/全场景)</option>
+            <option value="isnet-general-use">isnet-general-use · 发丝细节 (178 MB)</option>
+            <option value="u2net_human_seg">u2net_human_seg · 人像专用 (176 MB)</option>
+            <option value="isnet-anime">isnet-anime · 动漫二次元 (176 MB)</option>
+          </select>
+        </div>
+
+        <!-- Image-only Controls -->
+        <div id="imageControls" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="field">
+            <div class="field-label"><span>背景输出</span></div>
+            <div class="grid-2">
+              <select id="imgBgMode" class="select">
+                <option value="transparent">透明 PNG (Alpha)</option>
+                <option value="color">替换纯色背景</option>
+              </select>
+              <input id="imgBgColor" type="color" class="input" value="#ffffff" style="padding:2px 4px;cursor:pointer;" disabled />
+            </div>
+          </div>
+        </div>
+
+        <!-- Video-only Controls -->
+        <div id="videoControls" style="display:none;flex-direction:column;gap:12px;">
+          <div class="field">
+            <div class="field-label"><span>输出格式</span></div>
+            <select id="vidFormat" class="select">
+              <option value="webm-vp9">WebM 透明通道 (VP9 yuva420p · 推荐)</option>
+              <option value="webm-vp8">WebM 透明通道 (VP8 yuva420p · 极速)</option>
+              <option value="png-seq">PNG 透明序列帧文件夹</option>
+              <option value="mp4-color">纯色/绿幕背景 MP4 (H.264)</option>
+            </select>
+          </div>
+
+          <div id="vidBgColorRow" class="field" style="display:none;">
+            <div class="field-label"><span>MP4 替换背景色（默认绿幕）</span></div>
+            <input id="vidBgColor" type="color" class="input" value="#00b140" style="padding:2px 4px;cursor:pointer;" />
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <div class="field-label"><span>起始时间 (秒)</span></div>
+              <input id="vidStart" type="number" min="0" step="0.5" value="0" class="input input-mono" />
+            </div>
+            <div class="field">
+              <div class="field-label"><span>截取时长 (0=全片)</span></div>
+              <input id="vidDuration" type="number" min="0" step="0.5" value="0" class="input input-mono" />
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <div class="field-label"><span>最大宽度缩放</span></div>
+              <select id="vidMaxWidth" class="select">
+                <option value="480">480 px (极速)</option>
+                <option value="720" selected>720 px (推荐均衡)</option>
+                <option value="1080">1080 px (高清较慢)</option>
+                <option value="0">保持原分辨率</option>
+              </select>
+            </div>
+            <div class="field">
+              <div class="field-label"><span>输出帧率 (FPS)</span></div>
+              <select id="vidFps" class="select">
+                <option value="0">保持原帧率</option>
+                <option value="12">12 fps (适合 GIF)</option>
+                <option value="15" selected>15 fps (推荐)</option>
+                <option value="24">24 fps (流畅)</option>
+                <option value="30">30 fps</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">保留原视频音轨</div>
+              <div class="toggle-sub">WebM 封装 Opus，MP4 封装 AAC</div>
+            </div>
+            <input id="vidKeepAudio" type="checkbox" checked />
+          </label>
+        </div>
+
+        <!-- Shared Matting Quality Options -->
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">Alpha Matting 边缘精细羽化</div>
+              <div class="toggle-sub">改善毛发/半透明边缘（耗时略增）</div>
+            </div>
+            <input id="optAlphaMatting" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">蒙版平滑后处理</div>
+              <div class="toggle-sub">去除边缘杂点与锯齿</div>
+            </div>
+            <input id="optPostProcess" type="checkbox" checked />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">仅导出黑白蒙版 (Mask)</div>
+              <div class="toggle-sub">白=前景、黑=背景，供后期合成</div>
+            </div>
+            <input id="optOnlyMask" type="checkbox" />
+          </label>
+        </div>
+
+        <div id="resultSummary" style="display:none;"></div>
+        <div id="errorBox" class="err-card" style="display:none;"></div>
+      </div>
+
+      <!-- Footer Action Bar -->
+      <div class="panel-foot">
+        <div id="progressBox" class="progress-box" style="display:none;">
+          <div class="progress-track"><div id="progressBar" class="progress-bar" style="width:0%"></div></div>
+          <div id="progressMsg" class="progress-msg">准备中...</div>
+        </div>
+
+        <button id="runBtn" class="btn btn-primary" type="button" disabled>开始 AI 抠图</button>
+
+        <div id="exportActions" class="grid-2" style="display:none;">
+          <button id="copyImgBtn" class="btn btn-sm" type="button">复制透明图</button>
+          <button id="saveSameDirBtn" class="btn btn-sm" type="button">存至原文件同目录</button>
+          <button id="savePickDirBtn" class="btn btn-sm" type="button">选择目录导出</button>
+          <button id="locateBtn" class="btn btn-sm" type="button">定位成品文件</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

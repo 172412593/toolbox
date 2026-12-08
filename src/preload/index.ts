@@ -1,0 +1,135 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type {
+  AudioExtractRequest,
+  ExternalPluginRunRequest,
+  FfmpegFrameRequest,
+  FilePickOptions,
+  MediaProgressEvent,
+  PythonRunRequest,
+  PythonStreamEvent,
+  SaveBinaryFileRequest,
+  ToolboxAPI,
+  TranscodeRecordingRequest,
+  UpdateStatusSnapshot,
+  VideoToGifRequest
+} from '@shared/types'
+
+const api: ToolboxAPI = {
+  app: {
+    getSystemInfo: () => ipcRenderer.invoke('app:getSystemInfo'),
+    openPath: (targetPath: string) => ipcRenderer.invoke('app:openPath', targetPath),
+    showInFolder: (targetPath: string) => ipcRenderer.invoke('app:showInFolder', targetPath),
+    openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
+    pickPath: (options?: FilePickOptions) => ipcRenderer.invoke('app:pickPath', options),
+    getFilePath: (file: File) => {
+      try {
+        return webUtils.getPathForFile(file)
+      } catch {
+        return ''
+      }
+    },
+    copyText: (text: string) => ipcRenderer.invoke('app:copyText', text),
+    copyImageDataUrl: (dataUrl: string) => ipcRenderer.invoke('app:copyImageDataUrl', dataUrl),
+    readTextFile: (filePath: string) => ipcRenderer.invoke('app:readTextFile', filePath),
+    saveBinaryFile: (request: SaveBinaryFileRequest) =>
+      ipcRenderer.invoke('app:saveBinaryFile', request),
+    setThemeOverlay: (theme: 'dark' | 'light') => ipcRenderer.invoke('app:setThemeOverlay', theme)
+  },
+  system: {
+    listPorts: () => ipcRenderer.invoke('system:listPorts')
+  },
+  media: {
+    checkFfmpeg: () => ipcRenderer.invoke('media:checkFfmpeg'),
+    probeVideo: (filePath: string) => ipcRenderer.invoke('media:probeVideo', filePath),
+    extractFrame: (request: FfmpegFrameRequest) => ipcRenderer.invoke('media:extractFrame', request),
+    extractFilmstrip: (filePath: string, count?: number) =>
+      ipcRenderer.invoke('media:extractFilmstrip', filePath, count),
+    listDesktopSources: () => ipcRenderer.invoke('media:listDesktopSources'),
+    selectCaptureSource: (opts: { sourceId: string; includeSystemAudio: boolean }) =>
+      ipcRenderer.invoke('media:selectCaptureSource', opts),
+    videoToGif: (request: VideoToGifRequest) => ipcRenderer.invoke('media:videoToGif', request),
+    saveFileCopy: (opts: {
+      sourcePath: string
+      defaultName: string
+      defaultDir?: string
+      silent?: boolean
+      filters?: { name: string; extensions: string[] }[]
+    }) => ipcRenderer.invoke('media:saveFileCopy', opts),
+    extractAudio: (request: AudioExtractRequest) => ipcRenderer.invoke('media:extractAudio', request),
+    transcodeRecording: (request: TranscodeRecordingRequest) =>
+      ipcRenderer.invoke('media:transcodeRecording', request),
+    cancelJob: (runId: string) => ipcRenderer.invoke('media:cancelJob', runId),
+    onProgress: (listener: (event: MediaProgressEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: MediaProgressEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('media:progress', wrapped)
+      return () => {
+        ipcRenderer.removeListener('media:progress', wrapped)
+      }
+    }
+  },
+  python: {
+    getEnv: () => ipcRenderer.invoke('python:getEnv'),
+    run: (request: PythonRunRequest) => ipcRenderer.invoke('python:run', request),
+    cancel: (runId: string) => ipcRenderer.invoke('python:cancel', runId),
+    onStream: (listener: (event: PythonStreamEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PythonStreamEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('python:stream', wrapped)
+      return () => {
+        ipcRenderer.removeListener('python:stream', wrapped)
+      }
+    }
+  },
+  plugins: {
+    listExternal: () => ipcRenderer.invoke('plugins:listExternal'),
+    reloadExternal: () => ipcRenderer.invoke('plugins:reloadExternal'),
+    openPluginsDir: () => ipcRenderer.invoke('plugins:openPluginsDir'),
+    runExternal: (request: ExternalPluginRunRequest) =>
+      ipcRenderer.invoke('plugins:runExternal', request),
+    inspectPackagePath: (sourcePath: string) =>
+      ipcRenderer.invoke('plugins:inspectPackagePath', sourcePath),
+    installFromPath: (sourcePath: string) =>
+      ipcRenderer.invoke('plugins:installFromPath', sourcePath),
+    inspectBundleText: (rawText: string) =>
+      ipcRenderer.invoke('plugins:inspectBundleText', rawText),
+    installFromBundleText: (rawText: string) =>
+      ipcRenderer.invoke('plugins:installFromBundleText', rawText),
+    exportPackage: (pluginId: string) => ipcRenderer.invoke('plugins:exportPackage', pluginId),
+    uninstallExternal: (pluginId: string) =>
+      ipcRenderer.invoke('plugins:uninstallExternal', pluginId)
+  },
+  updater: {
+    getStatus: () => ipcRenderer.invoke('updater:getStatus'),
+    checkNow: () => ipcRenderer.invoke('updater:checkNow'),
+    downloadUpdate: () => ipcRenderer.invoke('updater:downloadUpdate'),
+    restartAndInstall: () => ipcRenderer.invoke('updater:restartAndInstall'),
+    setConfig: (patch: { serverUrl?: string; autoDownload?: boolean }) =>
+      ipcRenderer.invoke('updater:setConfig', patch),
+    onStatus: (listener: (snapshot: UpdateStatusSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: UpdateStatusSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('updater:status', wrapped)
+      return () => {
+        ipcRenderer.removeListener('updater:status', wrapped)
+      }
+    }
+  },
+  hub: {
+    getAuth: () => ipcRenderer.invoke('hub:getAuth'),
+    register: (payload) => ipcRenderer.invoke('hub:register', payload),
+    login: (payload) => ipcRenderer.invoke('hub:login', payload),
+    logout: () => ipcRenderer.invoke('hub:logout'),
+    updateProfile: (payload) => ipcRenderer.invoke('hub:updateProfile', payload),
+    listMarketPlugins: (params) => ipcRenderer.invoke('hub:listMarketPlugins', params),
+    publishLocalPlugin: (payload) => ipcRenderer.invoke('hub:publishLocalPlugin', payload),
+    publishPackageFile: (payload) => ipcRenderer.invoke('hub:publishPackageFile', payload),
+    installMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:installMarketPlugin', pluginId),
+    deleteMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:deleteMarketPlugin', pluginId)
+  }
+}
+
+contextBridge.exposeInMainWorld('toolbox', api)

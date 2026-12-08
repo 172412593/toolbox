@@ -1,0 +1,290 @@
+@import "tailwindcss";
+@source "../../plugins";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   ToolBox Design System — Obsidian Precision (Dark) & Alabaster Studio (Light)
+   Pure neutral architectural surfaces, hairline borders, micro-specular depth.
+   ========================================================================== */
+
+:root {
+  --shell-bg: #f2f2f4;
+  --canvas-bg: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #f5f5f7;
+  --surface-3: #eaeaee;
+  --code-bg: #f7f7f9;
+
+  --border-hairline: rgba(9, 9, 11, 0.08);
+  --border-strong: rgba(9, 9, 11, 0.15);
+  --border-focus: rgba(9, 9, 11, 0.36);
+
+  --text-1: #09090b;
+  --text-2: #52525b;
+  --text-3: #8c8c96;
+
+  --btn-primary-bg: #111114;
+  --btn-primary-hover: #27272c;
+  --btn-primary-fg: #fafafa;
+
+  --specular-top: inset 0 1px 0 0 rgba(255, 255, 255, 0.85);
+  --card-shadow: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --card-hover-shadow: 0 6px 20px -6px rgba(9, 9, 11, 0.09);
+  --selection-bg: rgba(9, 9, 11, 0.12);
+
+  /* Syntax highlighting tokens — Crisp Studio Light */
+  --syn-keyword: #9f2b68;
+  --syn-string: #116329;
+  --syn-number: #0550ae;
+  --syn-property: #0a3069;
+  --syn-function: #6639ba;
+  --syn-type: #953800;
+  --syn-bool: #cf222e;
+  --syn-comment: #8c959f;
+  --syn-operator: #57606a;
+  --syn-punct: #6e7781;
+  --cm-active-line: rgba(9, 9, 11, 0.032);
+  --cm-selection: rgba(59, 130, 246, 0.18);
+  --cm-match: rgba(234, 179, 8, 0.22);
+}
+
+.dark {
+  --shell-bg: #09090b;
+  --canvas-bg: #0e0e11;
+  --surface-1: #131317;
+  --surface-2: #1a1a20;
+  --surface-3: #24242c;
+  --code-bg: #0a0a0d;
+
+  --border-hairline: rgba(255, 255, 255, 0.068);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --border-focus: rgba(255, 255, 255, 0.3);
+
+  --text-1: #f4f4f6;
+  --text-2: #9e9ea9;
+  --text-3: #63636e;
+
+  --btn-primary-bg: #f4f4f6;
+  --btn-primary-hover: #ffffff;
+  --btn-primary-fg: #09090b;
+
+  --specular-top: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+  --card-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+  --card-hover-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 10px 28px -10px rgba(0, 0, 0, 0.65);
+  --selection-bg: rgba(255, 255, 255, 0.16);
+
+  /* Syntax highlighting tokens — Vesper / Zed Obsidian Dark */
+  --syn-keyword: #c4b5fd;
+  --syn-string: #86efac;
+  --syn-number: #fdba74;
+  --syn-property: #93c5fd;
+  --syn-function: #fcd34d;
+  --syn-type: #67e8f9;
+  --syn-bool: #fca5a5;
+  --syn-comment: #5a5a66;
+  --syn-operator: #a1a1aa;
+  --syn-punct: #6c6c78;
+  --cm-active-line: rgba(255, 255, 255, 0.028);
+  --cm-selection: rgba(147, 197, 253, 0.18);
+  --cm-match: rgba(253, 186, 116, 0.22);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--shell-bg);
+  color: var(--text-1);
+  font-family:
+    'Segoe UI Variable Text',
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei UI',
+    sans-serif;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background-color: var(--selection-bg);
+}
+
+code,
+pre,
+.font-mono {
+  font-family:
+    'Cascadia Code',
+    'JetBrains Mono',
+    'Fira Code',
+    Consolas,
+    monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.surface-panel {
+  background-color: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--card-shadow);
+}
+
+.surface-card {
+  background-color: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--card-shadow);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 180ms ease,
+    transform 150ms ease;
+}
+
+.surface-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--card-hover-shadow);
+}
+
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  background-color: var(--surface-2);
+  color: var(--text-2);
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* Precision thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 140, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 140, 0.42);
+}
+
+/* CodeMirror 6 Custom Panel & Search Styling */
+.cm-editor {
+  height: 100%;
+  outline: none !important;
+  background-color: var(--code-bg);
+  color: var(--text-1);
+}
+
+.cm-editor .cm-scroller {
+  font-family: 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.cm-editor .cm-panels {
+  background-color: var(--surface-1);
+  color: var(--text-1);
+  border-color: var(--border-hairline);
+}
+
+.cm-editor .cm-panel.cm-search {
+  padding: 6px 10px;
+  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-editor .cm-textfield {
+  background-color: var(--code-bg);
+  color: var(--text-1);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  outline: none;
+}
+
+.cm-editor .cm-textfield:focus {
+  border-color: var(--border-focus);
+}
+
+.cm-editor .cm-button {
+  background-image: none;
+  background-color: var(--surface-2);
+  color: var(--text-1);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cm-editor .cm-button:hover {
+  background-color: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.cm-editor .cm-panel.cm-search label {
+  font-size: 11px;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cm-editor .cm-panel.cm-search [name='close'] {
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.cm-editor .cm-foldPlaceholder {
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  border-radius: 4px;
+  padding: 0 5px;
+  margin: 0 3px;
+  font-size: 11px;
+}
+

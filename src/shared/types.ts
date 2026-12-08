@@ -1,0 +1,529 @@
+export type PluginRuntime = 'web' | 'node' | 'python'
+
+export type PluginCategory =
+  | 'developer'
+  | 'media'
+  | 'text'
+  | 'system'
+  | 'python'
+  | 'utility'
+
+export type PluginSource = 'builtin' | 'external'
+
+export type PluginFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'select'
+  | 'boolean'
+  | 'file'
+  | 'directory'
+
+export interface PluginFieldOption {
+  label: string
+  value: string
+}
+
+export interface PluginFormField {
+  key: string
+  label: string
+  type: PluginFieldType
+  description?: string
+  placeholder?: string
+  required?: boolean
+  defaultValue?: string | number | boolean
+  options?: PluginFieldOption[]
+  rows?: number
+  accept?: string[]
+}
+
+export interface PluginUiSchema {
+  submitLabel?: string
+  outputMode?: 'auto' | 'json' | 'text' | 'cards'
+  fields: PluginFormField[]
+}
+
+export interface PluginManifest {
+  id: string
+  name: string
+  description: string
+  version: string
+  category: PluginCategory
+  runtime: PluginRuntime
+  icon: string
+  keywords: string[]
+  author?: string
+  source?: PluginSource
+  dirPath?: string
+  entry?: string
+  pythonScript?: string
+  nodeScript?: string
+  uiSchema?: PluginUiSchema
+}
+
+export interface ExternalPluginLoadError {
+  folder: string
+  message: string
+}
+
+export interface ExternalPluginsSnapshot {
+  pluginsDir: string
+  plugins: PluginManifest[]
+  errors: ExternalPluginLoadError[]
+}
+
+export interface PluginPackagePreview {
+  ok: boolean
+  sourceKind?: 'zip' | 'json' | 'directory'
+  sourcePath?: string
+  manifest?: PluginManifest
+  files?: string[]
+  alreadyInstalled?: boolean
+  error?: string
+}
+
+export interface PluginInstallResult {
+  ok: boolean
+  pluginId?: string
+  pluginName?: string
+  installedDir?: string
+  error?: string
+}
+
+export interface PluginExportResult {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  sizeBytes?: number
+  error?: string
+}
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'error'
+
+export interface UpdateStatusSnapshot {
+  currentVersion: string
+  serverUrl: string
+  defaultServerUrl: string
+  autoDownload: boolean
+  checkIntervalSeconds: number
+  state: UpdateState
+  latestVersion?: string
+  releaseNotes?: string
+  publishedAt?: string
+  artifactKind?: 'setup' | 'portable'
+  artifactName?: string
+  totalBytes?: number
+  downloadedBytes?: number
+  downloadPercent?: number
+  downloadedPath?: string
+  requiresRestart?: boolean
+  lastCheckedAt?: number
+  error?: string
+}
+
+export interface HubUser {
+  id: string
+  username: string
+  displayName: string
+  bio: string
+  createdAt: string
+}
+
+export interface HubAuthState {
+  loggedIn: boolean
+  serverUrl: string
+  user: HubUser | null
+}
+
+export interface MarketPluginItem {
+  id: string
+  name: string
+  description: string
+  version: string
+  category: PluginCategory
+  runtime: PluginRuntime
+  icon: string
+  keywords: string[]
+  authorId: string
+  authorUsername: string
+  authorName: string
+  downloads: number
+  sizeBytes: number
+  sha256: string
+  files: string[]
+  changelog: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MarketListResult {
+  ok: boolean
+  serverUrl: string
+  plugins: MarketPluginItem[]
+  error?: string
+}
+
+export interface HubAuthResult {
+  ok: boolean
+  user?: HubUser
+  error?: string
+}
+
+export interface HubPublishResult {
+  ok: boolean
+  plugin?: MarketPluginItem
+  error?: string
+}
+
+export interface PythonEnvInfo {
+  uvAvailable: boolean
+  uvBundled?: boolean
+  uvVersion: string | null
+  uvPath: string | null
+  pythonAvailable: boolean
+  pythonVersion: string | null
+  pythonPath: string | null
+}
+
+export interface PythonRunRequest {
+  runId: string
+  scriptPath?: string
+  code?: string
+  input?: unknown
+  args?: string[]
+  cwd?: string
+  engine?: 'auto' | 'uv' | 'python'
+  timeoutMs?: number
+}
+
+export interface PythonStreamEvent {
+  runId: string
+  stream: 'stdout' | 'stderr' | 'system'
+  data: string
+  timestamp: number
+}
+
+export interface PythonRunResult {
+  runId: string
+  ok: boolean
+  exitCode: number | null
+  cancelled?: boolean
+  durationMs: number
+  engineUsed: 'uv' | 'python'
+  stdout: string
+  stderr: string
+  result?: unknown
+  error?: string
+}
+
+export interface ExternalPluginRunRequest {
+  pluginId: string
+  runId: string
+  input: Record<string, unknown>
+  engine?: 'auto' | 'uv' | 'python'
+}
+
+export interface ExternalPluginRunResult {
+  runId: string
+  ok: boolean
+  durationMs: number
+  stdout: string
+  stderr: string
+  result?: unknown
+  error?: string
+  engineUsed?: 'uv' | 'python' | 'node'
+  cancelled?: boolean
+}
+
+export interface SystemInfo {
+  platform: string
+  release: string
+  arch: string
+  hostname: string
+  cpus: number
+  cpuModel: string
+  totalMemMB: number
+  freeMemMB: number
+  uptimeSeconds: number
+  nodeVersion: string
+  electronVersion: string
+  chromeVersion: string
+  appVersion: string
+  pluginsDir: string
+  networkInterfaces: {
+    name: string
+    address: string
+    family: string
+    internal: boolean
+  }[]
+}
+
+export interface PortEntry {
+  protocol: string
+  localAddress: string
+  port: number
+  state: string
+  pid: number
+  processName: string
+}
+
+export interface FilePickOptions {
+  title?: string
+  mode?: 'file' | 'directory'
+  filters?: { name: string; extensions: string[] }[]
+}
+
+export interface SaveBinaryFileRequest {
+  dataBase64: string
+  defaultName: string
+  defaultDir?: string
+  silent?: boolean
+  filters?: { name: string; extensions: string[] }[]
+}
+
+export interface SaveBinaryFileResult {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  error?: string
+}
+
+export interface AudioTrackInfo {
+  index: number
+  codec: string
+  sampleRate: number
+  channels: number
+  channelLayout: string
+  bitrateKbps: number | null
+  language: string | null
+  title: string | null
+}
+
+export interface VideoProbeInfo {
+  available: boolean
+  filePath: string
+  fileName: string
+  fileSizeBytes: number
+  durationSeconds: number
+  width: number
+  height: number
+  fps: number
+  videoCodec: string
+  pixFmt?: string
+  hasAlpha?: boolean
+  audioCodec: string | null
+  bitrateKbps: number | null
+  hasAttachedPic: boolean
+  audioTracks: AudioTrackInfo[]
+  error?: string
+}
+
+export interface DesktopSourceInfo {
+  id: string
+  name: string
+  kind: 'screen' | 'window'
+  thumbnailDataUrl: string
+  appIconDataUrl: string | null
+}
+
+export interface MediaProgressEvent {
+  runId: string
+  percent: number
+  message?: string
+}
+
+export interface VideoToGifRequest {
+  runId: string
+  filePath: string
+  startTime: number
+  duration: number
+  fps: number
+  width: number
+  speed: number
+  quality: 'high' | 'balanced' | 'compact'
+  loopMode: 'infinite' | 'once' | 'pingpong'
+  transparent?: boolean
+}
+
+export interface VideoToGifResult {
+  ok: boolean
+  outputPath?: string
+  sizeBytes?: number
+  durationMs?: number
+  cancelled?: boolean
+  error?: string
+}
+
+export interface AudioExtractRequest {
+  runId: string
+  filePath: string
+  outputDir?: string
+  silent?: boolean
+  trackIndex?: number
+  format: 'copy' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'ogg'
+  bitrateKbps?: number
+  sampleRate?: number
+  channels?: number
+  startTime?: number
+  endTime?: number
+  normalize?: boolean
+  trimSilence?: boolean
+  fadeSeconds?: number
+}
+
+export interface AudioExtractResult {
+  ok: boolean
+  canceled?: boolean
+  cancelled?: boolean
+  outputPath?: string
+  sizeBytes?: number
+  durationMs?: number
+  error?: string
+}
+
+export interface TranscodeRecordingRequest {
+  runId: string
+  data: Uint8Array
+  inputExt: string
+  outputFormat: 'mp4' | 'webm' | 'gif' | 'wav' | 'mp3' | 'm4a' | 'flac' | 'ogg'
+  defaultName: string
+  bitrateKbps?: number
+  fps?: number
+  gifWidth?: number
+  normalize?: boolean
+  trimSilence?: boolean
+}
+
+export interface TranscodeRecordingResult {
+  ok: boolean
+  canceled?: boolean
+  cancelled?: boolean
+  filePath?: string
+  sizeBytes?: number
+  durationMs?: number
+  error?: string
+}
+
+export interface FfmpegFrameRequest {
+  filePath: string
+  timeSeconds?: number
+  attachedPic?: boolean
+  format?: 'png' | 'jpeg' | 'webp'
+  quality?: number
+  maxWidth?: number
+}
+
+export interface FfmpegFrameResult {
+  ok: boolean
+  dataUrl?: string
+  width?: number
+  height?: number
+  error?: string
+}
+
+export interface ToolboxAPI {
+  app: {
+    getSystemInfo: () => Promise<SystemInfo>
+    openPath: (targetPath: string) => Promise<string>
+    showInFolder: (targetPath: string) => Promise<void>
+    openExternal: (url: string) => Promise<void>
+    pickPath: (options?: FilePickOptions) => Promise<string | null>
+    getFilePath: (file: File) => string
+    copyText: (text: string) => Promise<void>
+    copyImageDataUrl: (dataUrl: string) => Promise<boolean>
+    readTextFile: (filePath: string) => Promise<{ ok: boolean; content?: string; error?: string }>
+    saveBinaryFile: (request: SaveBinaryFileRequest) => Promise<SaveBinaryFileResult>
+    setThemeOverlay: (theme: 'dark' | 'light') => Promise<void>
+  }
+  system: {
+    listPorts: () => Promise<PortEntry[]>
+  }
+  media: {
+    checkFfmpeg: () => Promise<{
+      available: boolean
+      bundled: boolean
+      version: string | null
+      path: string | null
+    }>
+    probeVideo: (filePath: string) => Promise<VideoProbeInfo>
+    extractFrame: (request: FfmpegFrameRequest) => Promise<FfmpegFrameResult>
+    extractFilmstrip: (
+      filePath: string,
+      count?: number
+    ) => Promise<{ ok: boolean; frames: { time: number; dataUrl: string }[]; error?: string }>
+    listDesktopSources: () => Promise<DesktopSourceInfo[]>
+    selectCaptureSource: (opts: { sourceId: string; includeSystemAudio: boolean }) => Promise<void>
+    videoToGif: (request: VideoToGifRequest) => Promise<VideoToGifResult>
+    saveFileCopy: (opts: {
+      sourcePath: string
+      defaultName: string
+      defaultDir?: string
+      silent?: boolean
+      filters?: { name: string; extensions: string[] }[]
+    }) => Promise<SaveBinaryFileResult>
+    extractAudio: (request: AudioExtractRequest) => Promise<AudioExtractResult>
+    transcodeRecording: (request: TranscodeRecordingRequest) => Promise<TranscodeRecordingResult>
+    cancelJob: (runId: string) => Promise<boolean>
+    onProgress: (listener: (event: MediaProgressEvent) => void) => () => void
+  }
+  python: {
+    getEnv: () => Promise<PythonEnvInfo>
+    run: (request: PythonRunRequest) => Promise<PythonRunResult>
+    cancel: (runId: string) => Promise<boolean>
+    onStream: (listener: (event: PythonStreamEvent) => void) => () => void
+  }
+  plugins: {
+    listExternal: () => Promise<ExternalPluginsSnapshot>
+    reloadExternal: () => Promise<ExternalPluginsSnapshot>
+    openPluginsDir: () => Promise<string>
+    runExternal: (request: ExternalPluginRunRequest) => Promise<ExternalPluginRunResult>
+    inspectPackagePath: (sourcePath: string) => Promise<PluginPackagePreview>
+    installFromPath: (sourcePath: string) => Promise<PluginInstallResult>
+    inspectBundleText: (rawText: string) => Promise<PluginPackagePreview>
+    installFromBundleText: (rawText: string) => Promise<PluginInstallResult>
+    exportPackage: (pluginId: string) => Promise<PluginExportResult>
+    uninstallExternal: (pluginId: string) => Promise<{ ok: boolean; error?: string }>
+  }
+  updater: {
+    getStatus: () => Promise<UpdateStatusSnapshot>
+    checkNow: () => Promise<UpdateStatusSnapshot>
+    downloadUpdate: () => Promise<UpdateStatusSnapshot>
+    restartAndInstall: () => Promise<{ ok: boolean; error?: string }>
+    setConfig: (config: { serverUrl?: string; autoDownload?: boolean }) => Promise<UpdateStatusSnapshot>
+    onStatus: (listener: (snapshot: UpdateStatusSnapshot) => void) => () => void
+  }
+  hub: {
+    getAuth: () => Promise<HubAuthState>
+    register: (payload: {
+      username: string
+      password: string
+      displayName?: string
+    }) => Promise<HubAuthResult>
+    login: (payload: { username: string; password: string }) => Promise<HubAuthResult>
+    logout: () => Promise<void>
+    updateProfile: (payload: { displayName: string; bio: string }) => Promise<HubAuthResult>
+    listMarketPlugins: (params?: {
+      q?: string
+      category?: string
+      sort?: 'popular' | 'newest'
+      authorId?: string
+    }) => Promise<MarketListResult>
+    publishLocalPlugin: (payload: {
+      pluginId: string
+      changelog?: string
+    }) => Promise<HubPublishResult>
+    publishPackageFile: (payload: {
+      filePath: string
+      changelog?: string
+    }) => Promise<HubPublishResult>
+    installMarketPlugin: (pluginId: string) => Promise<PluginInstallResult>
+    deleteMarketPlugin: (pluginId: string) => Promise<{ ok: boolean; error?: string }>
+  }
+}

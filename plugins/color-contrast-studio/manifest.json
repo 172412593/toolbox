@@ -1,0 +1,12 @@
+{
+  "id": "ext-color-contrast-studio",
+  "name": "色彩对比度实验室",
+  "description": "自定义 UI 示例插件：实时 WCAG AA/AAA 对比度评估、HEX/RGB/HSL 互转与 11 阶色板生成导出",
+  "version": "1.0.0",
+  "category": "developer",
+  "runtime": "web",
+  "icon": "Palette",
+  "keywords": ["color", "contrast", "wcag", "hex", "rgb", "hsl", "palette", "色彩", "配色", "对比度"],
+  "author": "ToolBox",
+  "entry": "index.html"
+}
