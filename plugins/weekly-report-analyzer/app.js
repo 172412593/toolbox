@@ -44,6 +44,9 @@ let expandedRawIds = new Set()
 let sidebarCollapsed = false
 let busy = false
 let lastError = ''
+let globalAiProfiles = []
+let globalDefaultAiId = null
+let selectedAiMode = savedCfg.aiMode || '__global_default__' // '__global_default__' | '<profileId>' | '__manual__'
 
 let toastTimer = null
 function showToast(msg) {
@@ -72,6 +75,7 @@ function persistCfg() {
     localStorage.setItem(
       CFG_KEY,
       JSON.stringify({
+        aiMode: selectedAiMode,
         baseUrl: $('apiBaseUrl').value.trim(),
         apiKey: $('apiKey').value.trim(),
         model: $('apiModel').value.trim(),
@@ -529,16 +533,113 @@ async function handleScan() {
   }
 }
 
+function renderGlobalAiSelector() {
+  const sel = $('globalAiSelect')
+  const summary = $('globalAiSummary')
+  const manualBox = $('manualAiBox')
+  if (!sel) return
+
+  const defProfile =
+    globalAiProfiles.find((p) => p.id === globalDefaultAiId) || globalAiProfiles[0] || null
+
+  const opts = []
+  if (globalAiProfiles.length > 0 && defProfile) {
+    opts.push({
+      value: '__global_default__',
+      label: `跟随全局默认（${defProfile.name} · ${defProfile.model}）`
+    })
+    for (const p of globalAiProfiles) {
+      opts.push({
+        value: p.id,
+        label: `${p.name} · ${p.model}${p.isDefault ? ' ★' : ''}`
+      })
+    }
+  }
+  opts.push({ value: '__manual__', label: '手动填写独立配置' })
+
+  if (
+    globalAiProfiles.length === 0 ||
+    (selectedAiMode !== '__global_default__' &&
+      selectedAiMode !== '__manual__' &&
+      !globalAiProfiles.some((p) => p.id === selectedAiMode))
+  ) {
+    selectedAiMode = globalAiProfiles.length > 0 ? '__global_default__' : '__manual__'
+  }
+
+  sel.innerHTML = opts
+    .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
+    .join('')
+  sel.value = selectedAiMode
+
+  if (selectedAiMode === '__manual__' || globalAiProfiles.length === 0) {
+    manualBox.style.display = 'flex'
+    summary.style.display = 'none'
+  } else {
+    manualBox.style.display = 'none'
+    const active =
+      selectedAiMode === '__global_default__'
+        ? defProfile
+        : globalAiProfiles.find((p) => p.id === selectedAiMode) || defProfile
+    if (active) {
+      summary.style.display = 'block'
+      summary.innerHTML = `<div style="font-weight:600;color:var(--tb-text);">${escapeHtml(active.name)} <span class="tag found" style="margin-left:4px;">全局共享</span></div><div class="mono" style="margin-top:3px;font-size:10.5px;color:var(--tb-text-3);word-break:break-all;">${escapeHtml(active.model)} · ${escapeHtml(active.baseUrl)}</div>`
+    } else {
+      summary.style.display = 'none'
+    }
+  }
+}
+
+async function refreshGlobalAiProfiles() {
+  if (!window.toolboxPlugin?.ai?.listProfiles) {
+    globalAiProfiles = []
+    globalDefaultAiId = null
+    renderGlobalAiSelector()
+    return
+  }
+  try {
+    const snap = await window.toolboxPlugin.ai.listProfiles()
+    globalAiProfiles = Array.isArray(snap?.profiles) ? snap.profiles : []
+    globalDefaultAiId = snap?.defaultProfileId || null
+    if (!savedCfg.aiMode && globalAiProfiles.length > 0) {
+      selectedAiMode = '__global_default__'
+    }
+  } catch {
+    globalAiProfiles = []
+    globalDefaultAiId = null
+  }
+  renderGlobalAiSelector()
+}
+
 async function handleAnalyze() {
   if (busy) return
   const chosen = scannedEntries.filter((e) => checkedEntryIds.has(e.id))
   if (chosen.length === 0) return showToast('请先扫描并勾选至少 1 条记录')
 
-  const baseUrl = $('apiBaseUrl').value.trim()
-  const apiKey = $('apiKey').value.trim()
-  const model = $('apiModel').value.trim()
-  if (!baseUrl || !model) {
-    return showToast('请先填写左侧的 OpenAI Base URL 和模型名称')
+  const useGlobal = selectedAiMode !== '__manual__' && globalAiProfiles.length > 0
+  let baseUrl = ''
+  let apiKey = ''
+  let model = ''
+  let aiProfileId = undefined
+  let activeModelLabel = ''
+
+  if (useGlobal) {
+    const target =
+      selectedAiMode === '__global_default__'
+        ? globalAiProfiles.find((p) => p.id === globalDefaultAiId) || globalAiProfiles[0]
+        : globalAiProfiles.find((p) => p.id === selectedAiMode)
+    if (!target) {
+      return showToast('未找到可用的全局 AI 配置，请先在设置中配置')
+    }
+    aiProfileId = target.id
+    activeModelLabel = `${target.name} (${target.model})`
+  } else {
+    baseUrl = $('apiBaseUrl').value.trim()
+    apiKey = $('apiKey').value.trim()
+    model = $('apiModel').value.trim()
+    if (!baseUrl || !model) {
+      return showToast('请先填写左侧的 AI Base URL 和模型名称，或在设置中添加全局 AI 配置')
+    }
+    activeModelLabel = model
   }
   persistCfg()
 
@@ -547,19 +648,26 @@ async function handleAnalyze() {
   $('scanBtn').disabled = true
   $('analyzeBtn').textContent = 'AI 分析中...'
   $('analyzeBtn').disabled = true
-  setStatus(`正在请求 ${model} 过滤非工作内容并生成周一到周五日报...`)
+  setStatus(`正在请求 ${activeModelLabel} 过滤非工作内容并生成周一到周五日报...`)
 
   try {
-    const res = await window.toolboxPlugin.runScript({
+    const payload = {
       action: 'analyze',
       entries: chosen,
       dayDates,
       weekOffset,
-      baseUrl,
-      apiKey,
-      model,
+      useGlobalAi: useGlobal,
       workContext: $('workContext').value.trim()
-    })
+    }
+    if (!useGlobal) {
+      payload.baseUrl = baseUrl
+      payload.apiKey = apiKey
+      payload.model = model
+    }
+    const res = await window.toolboxPlugin.runScript(
+      payload,
+      aiProfileId ? { aiProfileId } : {}
+    )
     if (res.ok && res.result) {
       report = res.result
       expandedEmptyDays.clear()
@@ -595,6 +703,24 @@ $('workContext').value = savedCfg.workContext || ''
 })
 
 $('toggleSideBtn').onclick = () => setSidebarCollapsed(!sidebarCollapsed)
+
+$('globalAiSelect').onchange = (e) => {
+  selectedAiMode = e.target.value
+  persistCfg()
+  renderGlobalAiSelector()
+}
+
+$('openGlobalAiBtn').onclick = () => {
+  if (window.toolboxPlugin?.ai?.openSettings) {
+    void window.toolboxPlugin.ai.openSettings()
+  } else {
+    showToast('当前 ToolBox 版本不支持全局 AI 配置，请先升级主程序')
+  }
+}
+
+window.toolboxPlugin?.ai?.onConfigChange?.(() => {
+  void refreshGlobalAiProfiles()
+})
 
 $('providerPreset').onchange = (e) => {
   const p = PRESETS[e.target.value]
@@ -691,7 +817,7 @@ $('syncDraftBtn').onclick = async () => {
   }
 }
 
-const initialEnvPromise = detectEnv()
+const initialEnvPromise = Promise.all([detectEnv(), refreshGlobalAiProfiles()])
 
 window.toolboxPlugin?.onAction?.(async (actionId) => {
   await initialEnvPromise

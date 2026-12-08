@@ -17,6 +17,7 @@ import type {
   PluginUiSchema,
   PythonStreamEvent
 } from '@shared/types'
+import { buildPluginAiEnv } from './ai-service'
 import { getBundledBinDir } from './bin-resolver'
 import {
   extractStructuredResult,
@@ -370,7 +371,8 @@ function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): Plug
     nodeScript: raw.nodeScript,
     uiSchema: raw.uiSchema,
     actions: normalizeActions(raw.actions),
-    mcpTools: normalizeMcpTools(raw.mcpTools, raw.uiSchema)
+    mcpTools: normalizeMcpTools(raw.mcpTools, raw.uiSchema),
+    usesAi: raw.usesAi === true ? true : undefined
   }
 }
 
@@ -864,7 +866,8 @@ async function runNodeScript(
   scriptPath: string,
   cwd: string,
   input: Record<string, unknown>,
-  onStream: (event: PythonStreamEvent) => void
+  onStream: (event: PythonStreamEvent) => void,
+  extraEnv?: Record<string, string>
 ): Promise<ExternalPluginRunResult> {
   const startTime = Date.now()
   onStream({
@@ -877,6 +880,7 @@ async function runNodeScript(
   return await new Promise<ExternalPluginRunResult>((resolve) => {
     const nodeEnv: NodeJS.ProcessEnv = {
       ...process.env,
+      ...(extraEnv ?? {}),
       ELECTRON_RUN_AS_NODE: '1'
     }
     const bundledBinDir = getBundledBinDir()
@@ -977,6 +981,18 @@ export async function runExternalPlugin(
     }
   }
 
+  const requestedAiProfileId =
+    request.aiProfileId ||
+    (typeof request.input?.__aiProfileId === 'string' && request.input.__aiProfileId.trim()
+      ? request.input.__aiProfileId.trim()
+      : typeof request.input?.aiProfileId === 'string' && request.input.aiProfileId.trim()
+        ? request.input.aiProfileId.trim()
+        : undefined)
+
+  // Security boundary: ONLY inject TOOLBOX_AI_* env vars (including API Key) for plugins
+  // that explicitly declare `usesAi: true` in manifest.json.
+  const aiEnv = plugin.usesAi ? buildPluginAiEnv(requestedAiProfileId) : undefined
+
   try {
     if (plugin.runtime === 'python' && (request.scriptOverride || plugin.pythonScript)) {
       const scriptPath = resolveSafeScript(
@@ -989,7 +1005,8 @@ export async function runExternalPlugin(
           scriptPath,
           cwd: plugin.dirPath,
           input: request.input,
-          engine: request.engine ?? 'auto'
+          engine: request.engine ?? 'auto',
+          extraEnv: aiEnv
         },
         onStream
       )
@@ -1016,7 +1033,8 @@ export async function runExternalPlugin(
         scriptPath,
         plugin.dirPath,
         request.input,
-        onStream
+        onStream,
+        aiEnv
       )
     }
 

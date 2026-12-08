@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen, RefreshCw, Sparkles } from 'lucide-react'
-import type { FilePickOptions, PluginManifest } from '@shared/types'
+import type { AiChatRequest, FilePickOptions, PluginManifest } from '@shared/types'
 import type { PluginActionTrigger } from '../lib/plugin-registry'
 import { Button } from './ui'
 
@@ -8,6 +8,7 @@ interface CustomUiPluginHostProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
   onFocusSelf?: () => void
+  onOpenAiSettings?: () => void
 }
 
 interface BridgeRequestMessage {
@@ -42,7 +43,8 @@ function getCurrentHostTheme(): 'dark' | 'light' {
 export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   manifest,
   actionTrigger,
-  onFocusSelf
+  onFocusSelf,
+  onOpenAiSettings
 }: CustomUiPluginHostProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -53,6 +55,8 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   const suppressDragUntilRef = useRef(0)
   const onFocusSelfRef = useRef(onFocusSelf)
   onFocusSelfRef.current = onFocusSelf
+  const onOpenAiSettingsRef = useRef(onOpenAiSettings)
+  onOpenAiSettingsRef.current = onOpenAiSettings
   const [reloadKey, setReloadKey] = useState(0)
   const [exportTip, setExportTip] = useState<string | null>(null)
   const [nativeFileDropEnabled, setNativeFileDropEnabled] = useState(false)
@@ -168,7 +172,10 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
       switch (method) {
         case 'runScript': {
           const runId = `cui_${manifest.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-          const options = (args.options ?? {}) as { engine?: 'auto' | 'uv' | 'python' }
+          const options = (args.options ?? {}) as {
+            engine?: 'auto' | 'uv' | 'python'
+            aiProfileId?: string
+          }
           const input = (args.input ?? {}) as Record<string, unknown>
           activeRunIdsRef.current.add(runId)
           try {
@@ -176,7 +183,9 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
               pluginId: manifest.id,
               runId,
               input,
-              engine: options.engine ?? 'auto'
+              engine: options.engine ?? 'auto',
+              aiProfileId:
+                typeof options.aiProfileId === 'string' ? options.aiProfileId : undefined
             })
           } finally {
             activeRunIdsRef.current.delete(runId)
@@ -244,6 +253,17 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           await window.toolbox.app.minimizeWindow()
           return true
         }
+        case 'ai.listProfiles': {
+          return await window.toolbox.ai.listPublicProfiles()
+        }
+        case 'ai.chat': {
+          return await window.toolbox.ai.chat(args as unknown as AiChatRequest)
+        }
+        case 'ai.openSettings': {
+          onOpenAiSettingsRef.current?.()
+          await window.toolbox.app.focusWindow()
+          return true
+        }
         default:
           throw new Error(`未知的 toolboxPlugin 方法: ${method}`)
       }
@@ -306,9 +326,13 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
         postToIframe({ type: 'mcpDataChanged', toolName: payload.toolName })
       }
     })
+    const offAiChanged = window.toolbox.ai.onConfigChange(() => {
+      postToIframe({ type: 'aiConfigChanged' })
+    })
     return () => {
       window.removeEventListener('message', onMessage)
       offMcpChanged()
+      offAiChanged()
     }
   }, [manifest.id])
 

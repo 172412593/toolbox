@@ -459,29 +459,46 @@
 
         <div style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--tb-border);padding-top:11px;">
           <div class="sec-title" style="margin-bottom:0;">
-            <span>OpenAI 兼容接口</span>
-            <select id="providerPreset" class="select" style="width:auto;height:22px;font-size:10.5px;padding:0 6px;">
-              <option value="">快捷预设…</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="openai">OpenAI</option>
-              <option value="dashscope">阿里云百炼</option>
-              <option value="siliconflow">硅基流动</option>
-              <option value="ollama">Ollama 本地</option>
-            </select>
+            <span>AI 模型配置</span>
+            <button id="openGlobalAiBtn" class="btn btn-sm" style="height:20px;padding:0 7px;font-size:10px;" type="button">管理全局 AI</button>
           </div>
 
           <div class="field">
-            <label>Base URL</label>
-            <input id="apiBaseUrl" class="input mono" placeholder="https://api.deepseek.com/v1" />
+            <label>选用配置</label>
+            <select id="globalAiSelect" class="select">
+              <option value="__manual__">手动填写独立接口</option>
+            </select>
           </div>
-          <div class="field">
-            <label><span>API Key</span><button id="toggleKeyBtn" type="button" style="border:none;background:none;color:var(--tb-text-3);cursor:pointer;font-size:10.5px;">显示</button></label>
-            <input id="apiKey" type="password" class="input mono" placeholder="sk-..." />
+
+          <div id="globalAiSummary" style="display:none;padding:7px 9px;border-radius:7px;border:1px solid var(--tb-border);background:var(--tb-code-bg);font-size:11px;color:var(--tb-text-2);line-height:1.5;"></div>
+
+          <div id="manualAiBox" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span style="font-size:10.5px;color:var(--tb-text-3);">手动 OpenAI 兼容配置</span>
+              <select id="providerPreset" class="select" style="width:auto;height:22px;font-size:10.5px;padding:0 6px;">
+                <option value="">快捷预设…</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="openai">OpenAI</option>
+                <option value="dashscope">阿里云百炼</option>
+                <option value="siliconflow">硅基流动</option>
+                <option value="ollama">Ollama 本地</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>Base URL</label>
+              <input id="apiBaseUrl" class="input mono" placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div class="field">
+              <label><span>API Key</span><button id="toggleKeyBtn" type="button" style="border:none;background:none;color:var(--tb-text-3);cursor:pointer;font-size:10.5px;">显示</button></label>
+              <input id="apiKey" type="password" class="input mono" placeholder="sk-..." />
+            </div>
+            <div class="field">
+              <label>模型名称 (Model)</label>
+              <input id="apiModel" class="input mono" placeholder="deepseek-chat / gpt-4o-mini" />
+            </div>
           </div>
-          <div class="field">
-            <label>模型名称 (Model)</label>
-            <input id="apiModel" class="input mono" placeholder="deepseek-chat / gpt-4o-mini" />
-          </div>
+
           <div class="field">
             <label>岗位/工作范围补充（可选）</label>
             <textarea id="workContext" class="textarea" rows="2" placeholder="例如：前端/桌面端研发，负责内部效率工具与业务需求"></textarea>

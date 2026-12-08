@@ -2,7 +2,7 @@
   "id": "ext-weekly-report-analyzer",
   "name": "AI 周报采集分析",
   "description": "多选采集本机 Antigravity / Codex / Claude Code / DeepSeek Harness / WorkBuddy / Cursor 等本周对话与 Git 记录，接入 OpenAI 接口筛选工作内容并生成周一到周五日报",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "category": "utility",
   "runtime": "python",
   "icon": "FileText",
@@ -10,6 +10,7 @@
   "author": "ToolBox",
   "entry": "index.html",
   "pythonScript": "main.py",
+  "usesAi": true,
   "actions": [
     {
       "id": "scan-this-week",

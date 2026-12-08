@@ -17,6 +17,7 @@ import {
   Zap
 } from 'lucide-react'
 import type {
+  AiConfigSnapshot,
   HotkeyBinding,
   HotkeyScope,
   HotkeysSnapshot,
@@ -34,6 +35,7 @@ import {
 } from '../lib/hotkeys'
 import { getPluginIcon } from '../lib/icons'
 import type { RegisteredPlugin } from '../lib/plugin-registry'
+import { AiSettingsPanel } from './AiSettingsPanel'
 import { McpSettingsPanel } from './McpSettingsPanel'
 import {
   Button,
@@ -45,11 +47,12 @@ import {
   ToggleSwitch
 } from './ui'
 
-export type SettingsTab = 'hotkeys' | 'mcp' | 'general'
+export type SettingsTab = 'hotkeys' | 'ai' | 'mcp' | 'general'
 
 interface SettingsViewProps {
   plugins: RegisteredPlugin[]
   hotkeysSnapshot: HotkeysSnapshot
+  aiConfig: AiConfigSnapshot | null
   mcpSnapshot: McpServerSnapshot | null
   initialTab?: SettingsTab
   theme: 'dark' | 'light'
@@ -174,6 +177,7 @@ function HotkeyRecorderInput({
 export function SettingsView({
   plugins,
   hotkeysSnapshot,
+  aiConfig,
   mcpSnapshot,
   initialTab,
   theme,
@@ -488,10 +492,10 @@ export function SettingsView({
           </div>
           <div>
             <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--text-1)]">
-              应用设置、热键与 MCP 服务
+              应用设置、AI 配置与 MCP 服务
             </h1>
             <p className="mt-0.5 text-xs text-[var(--text-3)]">
-              配置全局热键、对外开放插件 MCP 工具给外部 AI，以及调整外观与更新服务
+              统一管理多组 AI 模型 API、系统全局热键、插件 MCP 外部能力以及外观更新
             </p>
           </div>
         </div>
@@ -502,8 +506,13 @@ export function SettingsView({
           options={[
             {
               value: 'hotkeys',
-              label: '热键与插件动作',
+              label: '热键与动作',
               count: hotkeysSnapshot.bindings.length
+            },
+            {
+              value: 'ai',
+              label: 'AI 配置',
+              count: aiConfig?.profiles.filter((p) => p.enabled).length ?? 0
             },
             {
               value: 'mcp',
@@ -517,6 +526,10 @@ export function SettingsView({
           ]}
         />
       </div>
+
+      {activeTab === 'ai' && (
+        <AiSettingsPanel snapshot={aiConfig} onOpenStudio={onOpenStudio} />
+      )}
 
       {activeTab === 'mcp' && (
         <McpSettingsPanel

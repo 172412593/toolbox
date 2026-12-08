@@ -12,6 +12,9 @@ import { existsSync } from 'node:fs'
 import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  AiChatRequest,
+  AiConfigSnapshot,
+  AiProfileUpsertInput,
   AudioExtractRequest,
   ExternalPluginRunRequest,
   FfmpegFrameRequest,
@@ -28,6 +31,17 @@ import type {
   UpdateStatusSnapshot,
   VideoToGifRequest
 } from '@shared/types'
+import {
+  chatWithGlobalAi,
+  deleteAiProfile,
+  fetchAiProfileModels,
+  getAiConfigSnapshot,
+  getAiPublicSnapshot,
+  initAiService,
+  setDefaultAiProfile,
+  testAiProfile,
+  upsertAiProfile
+} from './services/ai-service'
 import {
   buildPluginZipBuffer,
   getExternalPluginsDir,
@@ -197,6 +211,14 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     }
   }
 
+  const emitAiConfigChanged = (snapshot: AiConfigSnapshot): void => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('ai:configChanged', snapshot)
+    }
+  }
+
+  initAiService(emitAiConfigChanged)
   initAutoUpdater(emitUpdateStatus)
   void initMcpService({
     onStatus: emitMcpStatus,
@@ -782,4 +804,37 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       return await testMcpTool(exposedName, args)
     }
   )
+
+  // Global Multi-Provider AI Configuration & Unified Chat Gateway
+  ipcMain.handle('ai:getConfig', () => {
+    return getAiConfigSnapshot()
+  })
+
+  ipcMain.handle('ai:listPublicProfiles', () => {
+    return getAiPublicSnapshot(true)
+  })
+
+  ipcMain.handle('ai:saveProfile', (_e, input: AiProfileUpsertInput) => {
+    return upsertAiProfile(input)
+  })
+
+  ipcMain.handle('ai:deleteProfile', (_e, profileId: string) => {
+    return deleteAiProfile(profileId)
+  })
+
+  ipcMain.handle('ai:setDefaultProfile', (_e, profileId: string | null) => {
+    return setDefaultAiProfile(profileId)
+  })
+
+  ipcMain.handle('ai:testProfile', async (_e, profileIdOrDraft: string | AiProfileUpsertInput) => {
+    return await testAiProfile(profileIdOrDraft)
+  })
+
+  ipcMain.handle('ai:fetchModels', async (_e, profileIdOrDraft: string | AiProfileUpsertInput) => {
+    return await fetchAiProfileModels(profileIdOrDraft)
+  })
+
+  ipcMain.handle('ai:chat', async (_e, request: AiChatRequest) => {
+    return await chatWithGlobalAi(request)
+  })
 }

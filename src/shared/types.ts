@@ -96,6 +96,113 @@ export interface PluginManifest {
   uiSchema?: PluginUiSchema
   actions?: PluginActionManifest[]
   mcpTools?: PluginMcpToolManifest[]
+  /** Declare true if backend python/node scripts need host TOOLBOX_AI_* env injection */
+  usesAi?: boolean
+}
+
+export type AiProviderKind = 'openai-compatible' | 'anthropic' | 'gemini'
+
+export interface AiProfile {
+  id: string
+  name: string
+  provider: AiProviderKind
+  baseUrl: string
+  apiKey: string
+  model: string
+  models?: string[]
+  temperature?: number
+  maxTokens?: number
+  headers?: Record<string, string>
+  tags?: string[]
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+/** Redacted AI profile safe to expose to plugins (never leaks raw apiKey) */
+export interface AiProfilePublic {
+  id: string
+  name: string
+  provider: AiProviderKind
+  baseUrl: string
+  model: string
+  models: string[]
+  hasApiKey: boolean
+  apiKeyMasked: string
+  temperature?: number
+  maxTokens?: number
+  tags: string[]
+  enabled: boolean
+  isDefault: boolean
+}
+
+export interface AiConfigSnapshot {
+  defaultProfileId: string | null
+  profiles: AiProfile[]
+}
+
+export interface AiPublicSnapshot {
+  defaultProfileId: string | null
+  profiles: AiProfilePublic[]
+}
+
+export interface AiProfileUpsertInput {
+  id?: string
+  name: string
+  provider: AiProviderKind
+  baseUrl: string
+  apiKey: string
+  model: string
+  models?: string[]
+  temperature?: number
+  maxTokens?: number
+  headers?: Record<string, string>
+  tags?: string[]
+  enabled?: boolean
+  setAsDefault?: boolean
+}
+
+export type AiChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string | AiChatContentPart[]
+}
+
+export interface AiChatRequest {
+  /** Target profile ID; omit to use the global default AI profile */
+  profileId?: string
+  /** Optional model override (defaults to profile.model) */
+  model?: string
+  messages: AiChatMessage[]
+  temperature?: number
+  maxTokens?: number
+  responseFormat?: 'text' | 'json'
+  timeoutMs?: number
+}
+
+export interface AiChatResponse {
+  ok: boolean
+  content?: string
+  model?: string
+  profileId?: string
+  profileName?: string
+  provider?: AiProviderKind
+  usage?: {
+    promptTokens?: number
+    completionTokens?: number
+    totalTokens?: number
+  }
+  durationMs: number
+  error?: string
+}
+
+export interface AiModelsFetchResult {
+  ok: boolean
+  models: string[]
+  error?: string
 }
 
 export interface McpServerConfig {
@@ -354,6 +461,7 @@ export interface PythonRunRequest {
   cwd?: string
   engine?: 'auto' | 'uv' | 'python'
   timeoutMs?: number
+  extraEnv?: Record<string, string>
 }
 
 export interface PythonStreamEvent {
@@ -382,6 +490,8 @@ export interface ExternalPluginRunRequest {
   input: Record<string, unknown>
   engine?: 'auto' | 'uv' | 'python'
   scriptOverride?: string
+  /** Optional global AI profile ID to inject into backend TOOLBOX_AI_* env (when plugin.usesAi is true) */
+  aiProfileId?: string
 }
 
 export interface ExternalPluginRunResult {
@@ -716,5 +826,16 @@ export interface ToolboxAPI {
     onPluginDataChanged: (
       listener: (payload: { pluginId: string; toolName: string }) => void
     ) => () => void
+  }
+  ai: {
+    getConfig: () => Promise<AiConfigSnapshot>
+    listPublicProfiles: () => Promise<AiPublicSnapshot>
+    saveProfile: (input: AiProfileUpsertInput) => Promise<AiConfigSnapshot>
+    deleteProfile: (profileId: string) => Promise<AiConfigSnapshot>
+    setDefaultProfile: (profileId: string | null) => Promise<AiConfigSnapshot>
+    testProfile: (profileIdOrDraft: string | AiProfileUpsertInput) => Promise<AiChatResponse>
+    fetchModels: (profileIdOrDraft: string | AiProfileUpsertInput) => Promise<AiModelsFetchResult>
+    chat: (request: AiChatRequest) => Promise<AiChatResponse>
+    onConfigChange: (listener: (snapshot: AiConfigSnapshot) => void) => () => void
   }
 }

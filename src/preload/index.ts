@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
+  AiChatRequest,
+  AiConfigSnapshot,
+  AiProfileUpsertInput,
   AudioExtractRequest,
   ExternalPluginRunRequest,
   FfmpegFrameRequest,
@@ -199,6 +202,28 @@ const api: ToolboxAPI = {
       ipcRenderer.on('mcp:pluginDataChanged', wrapped)
       return () => {
         ipcRenderer.removeListener('mcp:pluginDataChanged', wrapped)
+      }
+    }
+  },
+  ai: {
+    getConfig: () => ipcRenderer.invoke('ai:getConfig'),
+    listPublicProfiles: () => ipcRenderer.invoke('ai:listPublicProfiles'),
+    saveProfile: (input: AiProfileUpsertInput) => ipcRenderer.invoke('ai:saveProfile', input),
+    deleteProfile: (profileId: string) => ipcRenderer.invoke('ai:deleteProfile', profileId),
+    setDefaultProfile: (profileId: string | null) =>
+      ipcRenderer.invoke('ai:setDefaultProfile', profileId),
+    testProfile: (profileIdOrDraft: string | AiProfileUpsertInput) =>
+      ipcRenderer.invoke('ai:testProfile', profileIdOrDraft),
+    fetchModels: (profileIdOrDraft: string | AiProfileUpsertInput) =>
+      ipcRenderer.invoke('ai:fetchModels', profileIdOrDraft),
+    chat: (request: AiChatRequest) => ipcRenderer.invoke('ai:chat', request),
+    onConfigChange: (listener: (snapshot: AiConfigSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: AiConfigSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('ai:configChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('ai:configChanged', wrapped)
       }
     }
   }

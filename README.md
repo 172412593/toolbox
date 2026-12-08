@@ -4,10 +4,13 @@
 
 ## 核心特性
 
-- **现代桌面体验**：无边框集成标题栏（支持暗/亮双主题同步）、`Ctrl + K` 全局命令面板、常用工具收藏、分类过滤。
+- **现代桌面体验**：无边框集成标题栏（支持暗/亮双主题同步）、`Ctrl + K` 全局命令面板、系统全局热键（`manifest.actions`）、常用工具收藏、分类过滤。
 - **双模插件架构**：
-  - **内置 React 插件 (`src/plugins/<id>/`)**：基于 Vite `import.meta.glob` 自动发现，无需修改任何路由或注册表，适合复杂交互 UI。
-  - **外部热加载插件 (`plugins/<id>/`)**：零构建！仅需 `manifest.json`（声明表单 UI）+ `main.py` / `main.mjs`，点击右上角刷新按钮即可热加载，无需重新编译主程序。
+  - **内置 React 插件 (`src/plugins/<id>/`)**：基于 Vite `import.meta.glob` 按需懒加载自动发现，无需修改路由。
+  - **外部热加载插件 (`plugins/<id>/`)**：零构建！支持全自定义 HTML/JS UI 与声明式表单两种模式，搭配 Python (`uv` PEP 723) / Node 22 后端，拖入 `.tbplugin` 或从团队插件广场一键安装热加载。
+- **全局多 AI 配置与统一网关**：在「设置 → AI 配置」集中管理多组 OpenAI 兼容 / Anthropic / Gemini / 本地 Ollama 接口（DPAPI 加密存储），插件通过 `window.toolboxPlugin.ai.*` 托管调用或声明 `"usesAi": true` 自动注入 `TOOLBOX_AI_*` 环境变量共享使用。
+- **内置本地 MCP Server（Streamable HTTP）**：默认监听 `http://127.0.0.1:17891/mcp`，支持插件通过 `manifest.mcpTools` 向 Antigravity、Cursor、Claude Code、Codex 等外部 AI 暴露工具，在设置页按工具粒度开关放行。
+- **极速热更新与局域网中心**：内置团队插件广场、Git Smart HTTP 仓库与 `pnpm dist:patch` 1 秒级 `app.asar` 增量热更新。
 - **Python (`uv`) 原生执行引擎**：优先使用 `uv run --no-project`，原生支持 PEP 723 单文件内联依赖隔离、UTF-8 编码保护、实时流式控制台日志与进程树中止。
 
 ## 快速开始

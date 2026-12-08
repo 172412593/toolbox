@@ -74,13 +74,113 @@ def extract_json_from_llm(raw_text: str) -> dict:
     return json.loads(s)
 
 
-def call_openai_compatible(base_url: str, api_key: str, model: str, messages: list[dict], temperature: float = 0.2) -> str:
+def call_llm_unified(
+    provider: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict],
+    temperature: float = 0.2,
+    extra_headers: dict | None = None,
+) -> str:
+    clean_base = base_url.strip().rstrip("/")
+    if not clean_base:
+        die("请先配置 AI 接口 Base URL（可在 ToolBox「设置 → AI 配置」中全局添加）")
+
+    prov = (provider or "openai-compatible").strip().lower()
+    if prov == "anthropic":
+        endpoint = (
+            clean_base
+            if clean_base.endswith("/v1/messages")
+            else f"{clean_base}/messages" if clean_base.endswith("/v1") else f"{clean_base}/v1/messages"
+        )
+        system_text = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
+        chat_msgs = [{"role": m["role"], "content": m["content"]} for m in messages if m.get("role") != "system"]
+        body = {
+            "model": model.strip(),
+            "max_tokens": 4096,
+            "temperature": temperature,
+            "messages": chat_msgs,
+        }
+        if system_text:
+            body["system"] = system_text
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+            "User-Agent": "ToolBox-Weekly-Report/1.1",
+            **(extra_headers or {}),
+        }
+        if api_key.strip():
+            headers["x-api-key"] = api_key.strip()
+    elif prov == "gemini":
+        ver_base = clean_base if re.search(r"/v\d+(?:beta)?$", clean_base, re.I) else f"{clean_base}/v1beta"
+        model_path = model.strip() if model.strip().startswith("models/") else f"models/{model.strip()}"
+        endpoint = f"{ver_base}/{model_path}:generateContent"
+        system_text = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
+        contents = [
+            {"role": "model" if m.get("role") == "assistant" else "user", "parts": [{"text": m["content"]}]}
+            for m in messages
+            if m.get("role") != "system"
+        ]
+        body = {"contents": contents, "generationConfig": {"temperature": temperature}}
+        if system_text:
+            body["systemInstruction"] = {"parts": [{"text": system_text}]}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "ToolBox-Weekly-Report/1.1",
+            **(extra_headers or {}),
+        }
+        if api_key.strip():
+            headers["x-goog-api-key"] = api_key.strip()
+    else:
+        return call_openai_compatible(base_url, api_key, model, messages, temperature, extra_headers)
+
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    log(f"正在调用 AI 接口（{prov}）：{endpoint}（模型：{model}）...")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        err_body = ""
+        try:
+            err_body = err.read().decode("utf-8", errors="replace")[:800]
+        except Exception:
+            pass
+        die(f"AI 接口返回 HTTP {err.code}：{err_body or err.reason}")
+    except Exception as exc:
+        die(f"请求 AI 接口失败（{endpoint}）：{type(exc).__name__}: {exc}")
+
+    parsed = json.loads(raw)
+    if prov == "anthropic":
+        content = "".join(b.get("text", "") for b in (parsed.get("content") or []) if b.get("type") == "text")
+    else:
+        cands = parsed.get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        content = "".join(p.get("text", "") for p in parts)
+    if not content:
+        die(f"AI 接口返回内容为空：{raw[:400]}")
+    return str(content)
+
+
+def call_openai_compatible(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict],
+    temperature: float = 0.2,
+    extra_headers: dict | None = None,
+) -> str:
     clean_base = base_url.strip().rstrip("/")
     if not clean_base:
         die("请先填写 OpenAI 兼容接口的 Base URL")
     if clean_base.endswith("/chat/completions"):
         endpoint = clean_base
-    elif clean_base.endswith("/v1") or "/v1/" in clean_base:
+    elif clean_base.endswith("/v1") or "/v1/" in clean_base or re.search(r"/v\d+$", clean_base):
         endpoint = f"{clean_base}/chat/completions"
     else:
         endpoint = f"{clean_base}/v1/chat/completions"
@@ -92,7 +192,8 @@ def call_openai_compatible(base_url: str, api_key: str, model: str, messages: li
     }
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": "ToolBox-Weekly-Report/1.0",
+        "User-Agent": "ToolBox-Weekly-Report/1.1",
+        **(extra_headers or {}),
     }
     if api_key.strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
@@ -193,9 +294,17 @@ def handle_analyze(payload: dict) -> dict:
     started = time.time()
     entries = payload.get("entries") or []
     day_dates = payload.get("dayDates") or get_week_bounds(int(payload.get("weekOffset") or 0))[2]
-    base_url = str(payload.get("baseUrl") or "")
-    api_key = str(payload.get("apiKey") or "")
-    model = str(payload.get("model") or "")
+    use_global = bool(payload.get("useGlobalAi"))
+    provider = os.environ.get("TOOLBOX_AI_PROVIDER", "openai-compatible") if use_global else "openai-compatible"
+    base_url = str(payload.get("baseUrl") or "").strip() or os.environ.get("TOOLBOX_AI_BASE_URL", "")
+    api_key = str(payload.get("apiKey") or "").strip() or os.environ.get("TOOLBOX_AI_API_KEY", "")
+    model = str(payload.get("model") or "").strip() or os.environ.get("TOOLBOX_AI_MODEL", "")
+    extra_headers = None
+    if use_global and os.environ.get("TOOLBOX_AI_HEADERS_JSON"):
+        try:
+            extra_headers = json.loads(os.environ["TOOLBOX_AI_HEADERS_JSON"])
+        except Exception:
+            extra_headers = None
     work_context = str(payload.get("workContext") or "").strip()
     style_hint = str(payload.get("styleHint") or "简洁条理，每条以动词开头，直接可贴进公司日报").strip()
     include_weekend = bool(payload.get("includeWeekendToFri", False))
@@ -236,7 +345,8 @@ def handle_analyze(payload: dict) -> dict:
 
     user_prompt = f"以下是本周（{day_dates.get('mon')} 至 {day_dates.get('fri')}）采集到的本地记录，请严格筛选工作内容并输出 JSON：\n\n{digest}"
 
-    raw_reply = call_openai_compatible(
+    raw_reply = call_llm_unified(
+        provider=provider,
         base_url=base_url,
         api_key=api_key,
         model=model,
@@ -245,6 +355,7 @@ def handle_analyze(payload: dict) -> dict:
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.2,
+        extra_headers=extra_headers,
     )
 
     try:

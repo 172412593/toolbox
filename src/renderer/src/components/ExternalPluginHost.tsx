@@ -29,6 +29,7 @@ interface ExternalPluginHostProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
   onFocusSelf?: () => void
+  onOpenAiSettings?: () => void
 }
 
 function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> {
@@ -52,7 +53,8 @@ function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> 
 export const ExternalPluginHost = memo(function ExternalPluginHost({
   manifest,
   actionTrigger,
-  onFocusSelf
+  onFocusSelf,
+  onOpenAiSettings
 }: ExternalPluginHostProps) {
   if (manifest.entry) {
     return (
@@ -60,6 +62,7 @@ export const ExternalPluginHost = memo(function ExternalPluginHost({
         manifest={manifest}
         actionTrigger={actionTrigger}
         onFocusSelf={onFocusSelf}
+        onOpenAiSettings={onOpenAiSettings}
       />
     )
   }

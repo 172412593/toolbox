@@ -181,6 +181,7 @@ html, body {
   var actionListeners = new Set();
   var filesDropListeners = new Set();
   var mcpDataListeners = new Set();
+  var aiConfigListeners = new Set();
   var pendingActions = [];
   var currentTheme = 'dark';
   var seq = 0;
@@ -214,6 +215,8 @@ html, body {
       filesDropListeners.forEach(function (fn) { try { fn(msg.paths); } catch (e) {} });
     } else if (msg.type === 'mcpDataChanged') {
       mcpDataListeners.forEach(function (fn) { try { fn(msg.toolName || ''); } catch (e) {} });
+    } else if (msg.type === 'aiConfigChanged') {
+      aiConfigListeners.forEach(function (fn) { try { fn(); } catch (e) {} });
     }
   });
 
@@ -286,6 +289,15 @@ html, body {
     onMcpDataChanged: function (cb) {
       mcpDataListeners.add(cb);
       return function () { mcpDataListeners.delete(cb); };
+    },
+    ai: {
+      listProfiles: function () { return callHost('ai.listProfiles', {}); },
+      chat: function (request) { return callHost('ai.chat', request || {}); },
+      openSettings: function () { return callHost('ai.openSettings', {}); },
+      onConfigChange: function (cb) {
+        aiConfigListeners.add(cb);
+        return function () { aiConfigListeners.delete(cb); };
+      }
     }
   };
 

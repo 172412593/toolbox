@@ -50,6 +50,8 @@ ext-my-tool/
   - `getMediaUrl(localFilePath)`：生成 `toolbox-media://` URL 用于本地音视频/图片预览
   - `getTheme()` / `onThemeChange(cb)`：读取与监听主题变更
   - `onAction(cb)`：订阅用户在「应用设置 → 热键」或 `Ctrl+K` 触发的无参快捷动作（`cb(actionId, payload)`）
+  - `onMcpDataChanged(cb)`：当外部 AI 通过 MCP 修改了本插件数据后触发实时刷新
+  - `ai.listProfiles()` / `ai.chat(req)` / `ai.openSettings()` / `ai.onConfigChange(cb)`：直接复用 ToolBox「设置 → AI 配置」中的多组全局 AI 模型（API Key 永不离开主进程，自动兼容 OpenAI 兼容 / Anthropic / Gemini 协议）
 
 ### 2.5 无参外部调用与全局热键协议（`manifest.actions`）
 任意插件（内置或外部）均可在 `manifest.json` 中声明 `actions` 数组，声明后会自动出现在 ToolBox「设置 → 热键与插件动作」与 `Ctrl+K` 中：
@@ -113,7 +115,67 @@ ToolBox 内置本地 **MCP Streamable HTTP 服务**（默认 `http://127.0.0.1:1
 - **权限默认策略**：`readOnly: true` 的工具默认开启；写操作（`readOnly: false`）与破坏性工具（`destructive: true`）默认关闭，需用户在「设置 → MCP 服务」手动勾选后直接放行。
 - **实时 UI 刷新**：写操作执行成功后宿主会向该插件界面触发 `window.toolboxPlugin.onMcpDataChanged(cb)`，自定义 UI 可自动刷新最新状态。
 
-参考示例：[plugins/color-contrast-studio/](plugins/color-contrast-studio/manifest.json)。
+### 2.7 全局多 AI 配置与统一调用约定（`window.toolboxPlugin.ai` & `manifest.usesAi`）
+ToolBox 在 **「设置 → AI 配置」** 中统一管理多组 AI API 配置（支持 OpenAI 兼容、Anthropic Messages、Google Gemini 与本地 Ollama，密钥通过本机 DPAPI 加密存储）。所有需要调用大模型的插件必须优先遵守以下约定：
+
+#### 方式 1（推荐，密钥不出主进程）：前端托管调用 `window.toolboxPlugin.ai`
+适用于绝大多数翻译、摘要、润色、分类提取、视觉多模态识图插件，无需自己写 HTTP 请求、无 CORS 限制、免适配多厂商协议：
+```js
+// 1. 拉取已启用的全局 AI 配置列表（脱敏，不含明文 API Key）
+const { defaultProfileId, profiles } = await window.toolboxPlugin.ai.listProfiles()
+if (profiles.length === 0) {
+  // 引导用户一键跳转到 ToolBox 全局 AI 设置页
+  await window.toolboxPlugin.ai.openSettings()
+}
+
+// 2. 调用统一对话网关（省略 profileId 则自动使用全局默认模型）
+const res = await window.toolboxPlugin.ai.chat({
+  profileId: selectedProfileId || undefined,
+  messages: [
+    { role: 'system', content: '你是一名专业技术翻译助手。' },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '请识别并翻译这张截图中的内容：' },
+        { type: 'image_url', image_url: { url: pngDataUrl } }
+      ]
+    }
+  ],
+  temperature: 0.2,
+  responseFormat: 'text' // 可选 'json'
+})
+if (res.ok) console.log(res.content)
+
+// 3. 监听用户在设置中修改 AI 配置，实时刷新下拉框
+window.toolboxPlugin.ai.onConfigChange(() => refreshAiDropdown())
+```
+
+#### 方式 2（后端脚本直连）：`manifest.usesAi` + `TOOLBOX_AI_*` 环境变量
+当 `main.py` / `main.mjs` 需要直接调用第三方 SDK 或编排复杂多轮后端任务时，在 `manifest.json` 显式声明：
+```json
+{
+  "usesAi": true
+}
+```
+前端调用后端时可通过 `window.toolboxPlugin.runScript(payload, { aiProfileId })` 指定要使用的配置（省略则使用全局默认）。宿主会自动向子进程注入以下环境变量（**未声明 `"usesAi": true` 的插件绝不会收到 `TOOLBOX_AI_API_KEY`**）：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `TOOLBOX_AI_PROVIDER` | 协议类型：`openai-compatible` / `anthropic` / `gemini` |
+| `TOOLBOX_AI_BASE_URL` | 接口基础地址（已去除末尾斜杠） |
+| `TOOLBOX_AI_API_KEY` | 对应配置的 API Key（本地免密服务可能为空） |
+| `TOOLBOX_AI_MODEL` | 默认模型 ID |
+| `TOOLBOX_AI_PROFILE_ID` / `TOOLBOX_AI_PROFILE_NAME` | 当前生效的配置 ID 与名称 |
+| `TOOLBOX_AI_TEMPERATURE` / `TOOLBOX_AI_MAX_TOKENS` | 可选默认采样参数 |
+| `TOOLBOX_AI_HEADERS_JSON` | 可选自定义额外请求头 JSON |
+| `TOOLBOX_AI_PROFILES_JSON` | 所有已启用全局配置的脱敏元信息数组 JSON |
+
+#### 约定与安全规则
+1. **避免重复配置**：凡调用大模型的插件都应默认接入全局 AI，仅在兼容旧版或用户明确需要独立接口时提供折叠式手动配置项。
+2. **禁止泄露密钥**：后端脚本严禁把 `TOOLBOX_AI_API_KEY` 打印到 `stdout` / `stderr` 或写进 `__TOOLBOX_RESULT__`。
+3. **空状态友好**：当 `profiles.length === 0` 时，必须提供一键跳转 `window.toolboxPlugin.ai.openSettings()` 的引导按钮。
+
+参考示例：[plugins/weekly-report-analyzer/](plugins/weekly-report-analyzer/manifest.json)、[plugins/color-contrast-studio/](plugins/color-contrast-studio/manifest.json)。
 
 ### 3. 打包为 `.tbplugin`
 `.tbplugin` 是根目录包含 `manifest.json` 的标准 ZIP 压缩包。可直接用应用右上角 **「AI 插件 → 导出插件包」**，或用一行 Python 命令打包：

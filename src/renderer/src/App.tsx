@@ -17,6 +17,7 @@ import {
   X
 } from 'lucide-react'
 import type {
+  AiConfigSnapshot,
   ExternalPluginLoadError,
   HotkeyBinding,
   HotkeysSnapshot,
@@ -65,7 +66,7 @@ type ActiveView =
   | { kind: 'home' }
   | { kind: 'market'; filter?: 'all' | 'mine' }
   | { kind: 'manager' }
-  | { kind: 'settings'; tab?: 'hotkeys' | 'mcp' | 'general' }
+  | { kind: 'settings'; tab?: 'hotkeys' | 'ai' | 'mcp' | 'general' }
   | { kind: 'plugin'; id: string }
 
 const FAVORITES_KEY = 'toolbox.favorites.v1'
@@ -136,6 +137,7 @@ export default function App() {
     bindings: [],
     statuses: {}
   })
+  const [aiConfig, setAiConfig] = useState<AiConfigSnapshot | null>(null)
   const [mcpSnapshot, setMcpSnapshot] = useState<McpServerSnapshot | null>(null)
   const [pluginActionTriggers, setPluginActionTriggers] = useState<
     Record<string, PluginActionTrigger>
@@ -179,6 +181,10 @@ export default function App() {
   const openPluginTab = useCallback((pluginId: string) => {
     setOpenTabs((prev) => (prev.includes(pluginId) ? prev : [...prev, pluginId]))
     setActiveView({ kind: 'plugin', id: pluginId })
+  }, [])
+
+  const openAiSettings = useCallback(() => {
+    setActiveView({ kind: 'settings', tab: 'ai' })
   }, [])
 
   const dispatchPluginUiAction = useCallback(
@@ -318,11 +324,18 @@ export default function App() {
       .getSnapshot()
       .then((s) => setMcpSnapshot(s))
       .catch(() => undefined)
+    window.toolbox.ai
+      .getConfig()
+      .then((s) => setAiConfig(s))
+      .catch(() => undefined)
     const offUpdate = window.toolbox.updater.onStatus((next) => {
       setUpdateStatus(next)
     })
     const offMcpStatus = window.toolbox.mcp.onStatus((next) => {
       setMcpSnapshot(next)
+    })
+    const offAiConfig = window.toolbox.ai.onConfigChange((next) => {
+      setAiConfig(next)
     })
     const offHotkeyTrigger = window.toolbox.hotkeys.onTrigger((ev) => {
       if (ev.targetKind === 'system') {
@@ -345,6 +358,7 @@ export default function App() {
     return () => {
       offUpdate()
       offMcpStatus()
+      offAiConfig()
       offHotkeyTrigger()
       offHotkeyToast()
     }
@@ -940,6 +954,7 @@ export default function App() {
                   <SettingsView
                     plugins={allPlugins}
                     hotkeysSnapshot={hotkeysSnapshot}
+                    aiConfig={aiConfig}
                     mcpSnapshot={mcpSnapshot}
                     initialTab={activeView.tab}
                     theme={theme}
@@ -969,6 +984,7 @@ export default function App() {
                   isVisible={isVisible}
                   actionTrigger={actionTrigger}
                   onFocusTab={openPluginTab}
+                  onOpenAiSettings={openAiSettings}
                 />
               )
             })}
@@ -1050,6 +1066,30 @@ export default function App() {
             ) : (
               <span>MCP 已关闭</span>
             )}
+          </button>
+
+          <span className="opacity-30">|</span>
+
+          <button
+            type="button"
+            onClick={() => setActiveView({ kind: 'settings', tab: 'ai' })}
+            title="管理全局多 AI API 配置（供所有 AI 插件共享）"
+            className="flex items-center gap-1.5 transition-colors hover:text-[var(--text-1)] cursor-pointer tabular-nums"
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                aiConfig?.defaultProfileId ? 'bg-sky-500' : 'bg-[var(--text-3)]/50'
+              )}
+            />
+            <span>
+              {aiConfig?.defaultProfileId
+                ? `AI: ${
+                    aiConfig.profiles.find((p) => p.id === aiConfig.defaultProfileId)?.name ||
+                    '已配置'
+                  }`
+                : 'AI 未配置'}
+            </span>
           </button>
         </div>
 
@@ -1240,12 +1280,14 @@ const MountedPluginPane = memo(function MountedPluginPane({
   plugin,
   isVisible,
   actionTrigger,
-  onFocusTab
+  onFocusTab,
+  onOpenAiSettings
 }: {
   plugin: RegisteredPlugin
   isVisible: boolean
   actionTrigger: PluginActionTrigger | null
   onFocusTab: (pluginId: string) => void
+  onOpenAiSettings: () => void
 }) {
   const handleFocusSelf = useCallback(
     () => onFocusTab(plugin.manifest.id),
@@ -1269,6 +1311,7 @@ const MountedPluginPane = memo(function MountedPluginPane({
           manifest={plugin.manifest}
           actionTrigger={actionTrigger}
           onFocusSelf={handleFocusSelf}
+          onOpenAiSettings={onOpenAiSettings}
         />
       )}
     </div>

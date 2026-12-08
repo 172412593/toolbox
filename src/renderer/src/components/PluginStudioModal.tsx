@@ -44,10 +44,10 @@ const VALID_ICONS =
 function buildCustomUiSpec(hasBackend: boolean): string {
   const backendBridgeDoc = hasBackend
     ? `  - \`window.toolboxPlugin.runScript(input, options?)\` -> \`Promise<{ ok, result, stdout, stderr, error, durationMs, engineUsed, cancelled }>\`
-    调用本插件后端脚本（stdin 传入 JSON \`input\`，脚本输出 \`__TOOLBOX_RESULT__:{...}\` 会解析到 \`result\`）。\`options\` 可选 \`{ engine: "auto" | "uv" | "python" }\`。
+    调用本插件后端脚本（stdin 传入 JSON \`input\`，脚本输出 \`__TOOLBOX_RESULT__:{...}\` 会解析到 \`result\`）。\`options\` 可选 \`{ engine?: "auto" | "uv" | "python", aiProfileId?: string }\`（当 \`manifest.usesAi === true\` 时可通过 \`aiProfileId\` 指定注入哪套全局 AI 配置）。
   - \`window.toolboxPlugin.cancelRun()\` -> \`Promise<boolean>\` 中止当前运行中的后端脚本。
   - \`window.toolboxPlugin.onStream(cb)\` -> \`unsubscribe\` 实时监听后端日志：\`cb({ runId, stream: "stdout"|"stderr"|"system", data, timestamp })\`。`
-    : `  - 本插件为纯前端 Web 插件（无需后端脚本），所有计算与渲染直接在页面 JS / Canvas / WebAssembly 中完成。`
+    : `  - 本插件为纯前端 Web 插件（无需后端脚本），所有计算与渲染直接在页面 JS / Canvas / WebAssembly 中完成（如需调用大模型，可直接走下方宿主托管网关 \`window.toolboxPlugin.ai.chat(...)\`，无需自建后端且无 CORS 限制）。`
 
   return `## 自定义 UI 运行环境与宿主 SDK（无 UI 限制）
 宿主通过隔离协议加载 \`manifest.entry\`（默认 \`index.html\`），你可以自由构建任意复杂交互界面（分栏编辑器、拖拽画布、Canvas/SVG 图表、实时音视频预览、多步骤向导、局部状态持久化 \`localStorage\` 等），也可以拆分多个本地文件并用相对路径（\`./app.js\`、\`./style.css\`）引用。
@@ -79,13 +79,24 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.getTheme()\` -> \`"dark" | "light"\`；\`window.toolboxPlugin.onThemeChange(cb)\` -> \`unsubscribe\`。
   - \`window.toolboxPlugin.onAction(cb)\` -> \`unsubscribe\` 订阅宿主全局热键 / \`Ctrl+K\` 触发的无参动作：\`cb(actionId, payload)\`（与 \`manifest.json\` 中的 \`actions\` 对应；即使插件刚打开也会自动补发）。
   - \`window.toolboxPlugin.onMcpDataChanged(cb)\` -> \`unsubscribe\` 当外部 AI 通过 MCP 调用了本插件的非只读工具并修改数据后触发，插件界面可借此自动刷新展示。
+  - \`window.toolboxPlugin.ai.listProfiles()\` -> \`Promise<{ defaultProfileId: string | null, profiles: Array<{ id, name, provider, baseUrl, model, models, hasApiKey, apiKeyMasked, tags, enabled, isDefault }> }>\` 获取用户在「设置 → AI 配置」中启用的全局多 AI 配置清单（已脱敏，不含明文 API Key）。
+  - \`window.toolboxPlugin.ai.chat({ profileId?, model?, messages, temperature?, maxTokens?, responseFormat?: "text" | "json", timeoutMs? })\` -> \`Promise<{ ok, content?, model?, profileId?, profileName?, provider?, usage?, durationMs, error? }>\` 通过宿主主进程统一调用大模型（API Key 永不离开主进程，自动适配 \`openai-compatible\` / \`anthropic\` / \`gemini\` 三类协议，\`messages\` 支持标准 OpenAI 格式及多模态 \`{ type: "image_url", image_url: { url: "data:image/png;base64,..." } }\`）。
+  - \`window.toolboxPlugin.ai.openSettings()\` -> \`Promise<boolean>\` 直接跳转到 ToolBox「设置 → AI 配置」页面，方便用户在未配置模型时一键添加。
+  - \`window.toolboxPlugin.ai.onConfigChange(cb)\` -> \`unsubscribe\` 监听用户在设置中增删改全局 AI 配置，实时刷新插件内的模型下拉框。
 
-### 3. 可选：声明无参外部调用动作（支持系统全局热键绑定）
+### 3. 强制约定：调用大模型的插件必须优先复用 ToolBox 全局 AI 配置
+如果本插件需要调用 LLM / 视觉多模态模型（如翻译、总结、润色、结构化提取、识图等），请**严格遵守以下约定**：
+1. **禁止要求用户重复手填 API Key**：优先读取 \`window.toolboxPlugin.ai.listProfiles()\` 提供「跟随全局默认」及各已配模型的下拉选择器，并附带「管理全局 AI」按钮调用 \`window.toolboxPlugin.ai.openSettings()\`（仅在需要兼容老版本或独立配置时才提供可选的折叠式手动配置兜底）。
+2. **前端优先走托管网关**：常规对话/翻译/识图直接调用 \`window.toolboxPlugin.ai.chat(...)\`，零 CORS、免写多厂商协议适配、密钥零外泄。
+3. **后端直连必须声明 \`"usesAi": true\`**：仅当 Python/Node 后端脚本需要自己直接请求 LLM API 时，才在 \`manifest.json\` 中设置 \`"usesAi": true\`，宿主会在运行后端脚本时按 \`runScript(input, { aiProfileId })\`（或全局默认）自动注入环境变量 \`TOOLBOX_AI_BASE_URL\`、\`TOOLBOX_AI_API_KEY\`、\`TOOLBOX_AI_MODEL\`、\`TOOLBOX_AI_PROVIDER\`、\`TOOLBOX_AI_HEADERS_JSON\`、\`TOOLBOX_AI_PROFILES_JSON\`。
+4. **安全红线**：后端脚本严禁将 \`TOOLBOX_AI_API_KEY\` 打印到 \`stdout\` / \`stderr\` 或写入 \`__TOOLBOX_RESULT__\`。
+
+### 4. 可选：声明无参外部调用动作（支持系统全局热键绑定）
 若本插件存在无需手填参数即可一键触发的快捷功能，请在 \`manifest.json\` 中添加 \`actions\` 数组：
 - \`mode: "ui"\`：按热键后宿主自动挂载插件并通过 \`window.toolboxPlugin.onAction(actionId)\` 触发。若该动作需要先截屏或采集桌面画面，**强烈建议设 \`"focusWindow": false\`**（避免主窗口挡住屏幕），等拿到结果后再主动调用 \`window.toolboxPlugin.focusWindow()\` 弹出界面展示结果！
 - \`mode: "background"\`：不弹窗口，宿主直接以 \`defaultInput\` 静默运行后端脚本；若设置 \`copyResultField\`（如 \`"fullText"\`），完成后自动把 \`result[copyResultField]\` 复制到剪贴板并弹系统通知。
 
-### 4. 可选：向外部 AI 暴露 MCP 工具（\`manifest.mcpTools\`，仅 python / node 插件）
+### 5. 可选：向外部 AI 暴露 MCP 工具（\`manifest.mcpTools\`，仅 python / node 插件）
 ToolBox 内置本地 MCP Streamable HTTP 服务（\`127.0.0.1:17891/mcp\`）。若本插件有适合外部 AI（Cursor / Claude Code / Antigravity / Codex）直接调用的无头能力，可在 \`manifest.json\` 添加 \`mcpTools\` 数组：
 - 每项包含 \`name\`（英文下划线短名，宿主自动加前缀 \`<pluginSlug>__<name>\`）、\`title\`、\`description\`、\`inputSchema\`（标准 JSON Schema object；或表单插件可设 \`fromUiSchema: true\`）、可选 \`fixedInput\`（锁定如 \`{ "action": "list" }\` 防止 AI 篡改）、\`readOnly\`（\`true\` 只读默认开启，\`false\` 写操作需用户在设置勾选后放行）、可选 \`destructive\` / \`timeoutMs\`。
 - 后端脚本可直接复用现有 \`pythonScript\` / \`nodeScript\`，无需额外重写；若需返回图片给多模态 AI，可在 \`__TOOLBOX_RESULT__\` 对象中包含 \`_mcpContent: [{ type: "image", data: base64, mimeType: "image/png" }]\`。`
@@ -112,7 +123,8 @@ function buildBackendSpec(kind: 'python' | 'node'): string {
   \`\`\`
 - 实时进度日志用 \`print("正在处理 1/10...", flush=True)\` 输出；异常信息写入 \`sys.stderr\` 并 \`sys.exit(1)\`。
 - **严禁吞掉底层异常**：捕获 \`ImportError\` / \`OSError\` / 运行异常时，必须把原始异常详情（如 \`f"{type(exc).__name__}: {exc}"\`）一起打印到 \`stderr\`，不要只输出模糊提示，方便跨机排障。
-- **结构化返回值**：最后一行必须打印 \`print("__TOOLBOX_RESULT__:" + json.dumps(result_dict, ensure_ascii=False))\`，宿主会自动解析为 \`result\` 对象。`
+- **结构化返回值**：最后一行必须打印 \`print("__TOOLBOX_RESULT__:" + json.dumps(result_dict, ensure_ascii=False))\`，宿主会自动解析为 \`result\` 对象。
+- **使用全局 AI 配置（当 \`manifest.usesAi === true\` 时）**：宿主会自动注入环境变量 \`TOOLBOX_AI_BASE_URL\`、\`TOOLBOX_AI_API_KEY\`、\`TOOLBOX_AI_MODEL\`、\`TOOLBOX_AI_PROVIDER\`（\`openai-compatible\` | \`anthropic\` | \`gemini\`）、\`TOOLBOX_AI_PROFILE_ID\`、\`TOOLBOX_AI_HEADERS_JSON\`；脚本优先读取这些环境变量，严禁把 \`TOOLBOX_AI_API_KEY\` 输出到日志或返回值。`
   }
 
   return `## Node.js 后端脚本协议（\`main.mjs\`，Node 22 ESM）
@@ -124,7 +136,8 @@ function buildBackendSpec(kind: 'python' | 'node'): string {
   const payload = JSON.parse(raw || '{}')
   \`\`\`
 - 实时日志用 \`console.log(...)\` 输出；错误写 \`console.error(...)\` 并 \`process.exit(1)\`。
-- **结构化返回值**：最后一行必须打印 \`console.log("__TOOLBOX_RESULT__:" + JSON.stringify(resultObj))\`。`
+- **结构化返回值**：最后一行必须打印 \`console.log("__TOOLBOX_RESULT__:" + JSON.stringify(resultObj))\`。
+- **使用全局 AI 配置（当 \`manifest.usesAi === true\` 时）**：宿主自动注入 \`process.env.TOOLBOX_AI_BASE_URL\` / \`TOOLBOX_AI_API_KEY\` / \`TOOLBOX_AI_MODEL\` / \`TOOLBOX_AI_PROVIDER\` / \`TOOLBOX_AI_HEADERS_JSON\`，严禁在日志或结果中泄露 \`TOOLBOX_AI_API_KEY\`。`
 }
 
 function buildExampleSkeleton(arch: PromptArchMode): string {
@@ -381,9 +394,10 @@ function buildAiPluginPrompt(
 
   sections.push(buildExampleSkeleton(arch))
   sections.push(buildDeliverySpec(delivery, arch))
-  sections.push(`## 质量底线
+  sections.push(`## 质量底线与安全规范
 - 完整实现所有交互、参数校验、加载态、错误提示与空状态，严禁留 TODO、伪数据或未绑定事件。
-- 界面布局适配 \`100vh\` 桌面工作区（无多余外层滚动条，左右分栏或顶部操作栏清晰克制），支持离线无外网运行，正确处理 Windows 路径与中文 UTF-8。`)
+- 界面布局适配 \`100vh\` 桌面工作区（无多余外层滚动条，左右分栏或顶部操作栏清晰克制），支持离线无外网运行，正确处理 Windows 路径与中文 UTF-8。
+- 若插件依赖大模型能力：优先接入 ToolBox 全局 AI 配置（\`window.toolboxPlugin.ai.*\` 托管调用，或 \`"usesAi": true\` 读取 \`TOOLBOX_AI_*\` 环境变量），提供全局模型下拉选择与 \`openSettings()\` 快捷引导，绝不在日志/界面/返回值中明文暴露 API Key。`)
 
   return sections.join('\n\n---\n\n')
 }

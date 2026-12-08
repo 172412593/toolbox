@@ -350,7 +350,10 @@ export async function runPython(
     })
 
     const bootstrapDir = await ensurePythonBootstrapDir()
-    const childEnv = buildPythonChildEnv(bootstrapDir)
+    const childEnv: NodeJS.ProcessEnv = {
+      ...buildPythonChildEnv(bootstrapDir),
+      ...(request.extraEnv ?? {})
+    }
 
     return await new Promise<PythonRunResult>((resolve) => {
       const child = spawn(command, args, {
