@@ -178,9 +178,11 @@ html, body {
   var streamListeners = new Set();
   var themeListeners = new Set();
   var actionListeners = new Set();
+  var filesDropListeners = new Set();
   var pendingActions = [];
   var currentTheme = 'dark';
   var seq = 0;
+  var suppressNextFileDragUntil = 0;
 
   function applyTheme(theme) {
     currentTheme = theme === 'light' ? 'light' : 'dark';
@@ -206,8 +208,19 @@ html, body {
       } else {
         pendingActions.push({ actionId: msg.actionId, payload: msg.payload || {} });
       }
+    } else if (msg.type === 'filesDrop' && Array.isArray(msg.paths)) {
+      filesDropListeners.forEach(function (fn) { try { fn(msg.paths); } catch (e) {} });
     }
   });
+
+  window.addEventListener('dragenter', function (e) {
+    if (filesDropListeners.size === 0) return;
+    if (Date.now() < suppressNextFileDragUntil) return;
+    var types = e.dataTransfer && e.dataTransfer.types;
+    if (types && Array.prototype.indexOf.call(types, 'Files') !== -1) {
+      window.parent.postMessage({ __tb: true, type: 'nativeFileDragEnter' }, '*');
+    }
+  }, true);
 
   function callHost(method, args) {
     return new Promise(function (resolve, reject) {
@@ -221,6 +234,12 @@ html, body {
     runScript: function (input, options) { return callHost('runScript', { input: input || {}, options: options || {} }); },
     cancelRun: function () { return callHost('cancelRun', {}); },
     pickPath: function (options) { return callHost('pickPath', options || {}); },
+    pickPaths: function (options) { return callHost('pickPaths', options || {}); },
+    startDrag: function (filePaths) {
+      suppressNextFileDragUntil = Date.now() + 800;
+      var paths = Array.isArray(filePaths) ? filePaths : [filePaths];
+      window.parent.postMessage({ __tb: true, type: 'startDrag', paths: paths }, '*');
+    },
     readTextFile: function (filePath) { return callHost('readTextFile', { filePath: filePath }); },
     saveFile: function (options) { return callHost('saveFile', options || {}); },
     copyText: function (text) { return callHost('copyText', { text: String(text || '') }); },
@@ -228,6 +247,8 @@ html, body {
     readClipboardImage: function () { return callHost('readClipboardImage', {}); },
     openPath: function (targetPath) { return callHost('openPath', { targetPath: targetPath }); },
     showInFolder: function (targetPath) { return callHost('showInFolder', { targetPath: targetPath }); },
+    focusWindow: function () { return callHost('focusWindow', {}); },
+    minimizeWindow: function () { return callHost('minimizeWindow', {}); },
     getMediaUrl: function (localFilePath) { return 'toolbox-media://local?path=' + encodeURIComponent(localFilePath); },
     getTheme: function () { return currentTheme; },
     onStream: function (cb) {
@@ -237,6 +258,16 @@ html, body {
     onThemeChange: function (cb) {
       themeListeners.add(cb);
       return function () { themeListeners.delete(cb); };
+    },
+    onFilesDrop: function (cb) {
+      filesDropListeners.add(cb);
+      window.parent.postMessage({ __tb: true, type: 'enableNativeFileDrop', enabled: true }, '*');
+      return function () {
+        filesDropListeners.delete(cb);
+        if (filesDropListeners.size === 0) {
+          window.parent.postMessage({ __tb: true, type: 'enableNativeFileDrop', enabled: false }, '*');
+        }
+      };
     },
     onAction: function (cb) {
       actionListeners.add(cb);

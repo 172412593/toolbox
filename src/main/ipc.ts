@@ -1,4 +1,5 @@
 import {
+  app,
   BrowserWindow,
   ClipboardItem,
   clipboard,
@@ -92,6 +93,46 @@ function resolveNonCollidingPath(dir: string, fileName: string): string {
   return candidate
 }
 
+const dragIconCache = new Map<string, Electron.NativeImage>()
+let cachedFallbackDragIcon: Electron.NativeImage | null = null
+
+function getFallbackDragIcon(): Electron.NativeImage {
+  if (cachedFallbackDragIcon && !cachedFallbackDragIcon.isEmpty()) {
+    return cachedFallbackDragIcon
+  }
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.png')
+    : path.join(process.cwd(), 'resources', 'icon.png')
+  if (existsSync(iconPath)) {
+    const img = nativeImage.createFromPath(iconPath)
+    if (!img.isEmpty()) {
+      cachedFallbackDragIcon = img.resize({ width: 32, height: 32 })
+      return cachedFallbackDragIcon
+    }
+  }
+  // 1x1 dark PNG fallback so startDrag always receives a valid non-empty NativeImage
+  cachedFallbackDragIcon = nativeImage.createFromDataURL(
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAOElEQVRYhe3OMQ0AIAwDMe5fGi/wEIoS0u7r2jMzAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgF8c3w4BA2Q7eWQAAAAASUVORK5CYII='
+  )
+  return cachedFallbackDragIcon
+}
+
+function getCachedDragIconForPath(filePath: string): Electron.NativeImage {
+  const ext = path.extname(filePath).toLowerCase() || '__dir__'
+  const hit = dragIconCache.get(ext)
+  if (hit && !hit.isEmpty()) return hit
+  // Warm OS shell icon cache asynchronously for subsequent drags without blocking DoDragDrop
+  void app
+    .getFileIcon(filePath, { size: 'normal' })
+    .then((img) => {
+      if (img && !img.isEmpty()) {
+        dragIconCache.set(ext, img.resize({ width: 32, height: 32 }))
+      }
+    })
+    .catch(() => undefined)
+  return getFallbackDragIcon()
+}
+
 export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): void {
   const emitStream = (event: PythonStreamEvent): void => {
     const win = getMainWindow()
@@ -168,6 +209,57 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths[0]
+  })
+
+  ipcMain.handle('app:pickPaths', async (_e, options?: FilePickOptions) => {
+    const win = getMainWindow()
+    const properties: ('openFile' | 'openDirectory' | 'multiSelections')[] = [
+      options?.mode === 'directory' ? 'openDirectory' : 'openFile',
+      'multiSelections'
+    ]
+    const dialogOpts = {
+      title: options?.title || (options?.mode === 'directory' ? '选择文件夹' : '选择文件（可多选）'),
+      properties,
+      filters: options?.filters
+    }
+    const result = win
+      ? await dialog.showOpenDialog(win, dialogOpts)
+      : await dialog.showOpenDialog(dialogOpts)
+    if (result.canceled || result.filePaths.length === 0) return []
+    return result.filePaths
+  })
+
+  ipcMain.on('app:startDrag', (event, rawPaths: unknown) => {
+    const list = Array.isArray(rawPaths)
+      ? rawPaths
+          .map((p) => String(p || '').trim())
+          .filter((p) => Boolean(p) && existsSync(p))
+      : []
+    if (list.length === 0) return
+    try {
+      const icon = getCachedDragIconForPath(list[0])
+      event.sender.startDrag({
+        file: list[0],
+        files: list,
+        icon
+      })
+    } catch {
+      // Ignore drag cancellation / OS rejection
+    }
+  })
+
+  ipcMain.handle('app:focusWindow', () => {
+    const win = getMainWindow()
+    if (!win || win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+  })
+
+  ipcMain.handle('app:minimizeWindow', () => {
+    const win = getMainWindow()
+    if (!win || win.isDestroyed()) return
+    win.minimize()
   })
 
   ipcMain.handle('app:copyText', async (_e, text: string) => {

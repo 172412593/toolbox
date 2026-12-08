@@ -63,6 +63,9 @@ HTML 加载时宿主会自动注入 \`<style id="toolbox-host-theme">\` 并在�
 （注意：请勿访问 \`window.parent\`，所有原生能力均通过 \`window.toolboxPlugin\` 异步调用）
 ${backendBridgeDoc}
   - \`window.toolboxPlugin.pickPath({ title?, mode?: "file" | "directory", filters?: [{ name, extensions }] })\` -> \`Promise<string | null>\` 打开原生文件/目录选择器（\`extensions\` 不含点，如 \`["png", "jpg"]\`）。
+  - \`window.toolboxPlugin.pickPaths({ title?, mode?: "file" | "directory", filters? })\` -> \`Promise<string[]>\` 多选本地文件或目录。
+  - \`window.toolboxPlugin.onFilesDrop(cb)\` -> \`unsubscribe\` 订阅从系统资源管理器拖入插件窗口的真实本地绝对路径数组 \`cb(paths: string[])\`（零复制直接拿到路径）。
+  - \`window.toolboxPlugin.startDrag(filePaths: string | string[])\` -> 发起系统原生 OLE 文件向外拖拽（用户可直接从插件卡片将本地文件拖进微信、浏览器或桌面）。
   - \`window.toolboxPlugin.readTextFile(filePath)\` -> \`Promise<{ ok, content?, error? }>\` 读取本地 UTF-8 文本文件。
   - \`window.toolboxPlugin.saveFile({ text? | dataBase64? | dataUrl?, defaultName, defaultDir?, silent?, filters? })\` -> \`Promise<{ ok, canceled?, filePath?, error? }>\` 弹出系统保存框并写入文本或二进制文件（支持直接传 \`text\`、纯 Base64 或 Canvas \`dataUrl\`）。
   - \`window.toolboxPlugin.copyText(text)\` -> \`Promise<boolean>\` 复制文本到系统剪贴板。
@@ -70,13 +73,15 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.readClipboardImage()\` -> \`Promise<string | null>\` 读取系统剪贴板中的图片并返回 PNG DataURL（无图片时返回 \`null\`）。
   - \`window.toolboxPlugin.openPath(targetPath)\` -> \`Promise<string>\` 用系统默认程序打开文件或目录。
   - \`window.toolboxPlugin.showInFolder(targetPath)\` -> \`Promise<boolean>\` 在资源管理器中定位文件。
+  - \`window.toolboxPlugin.focusWindow()\` -> \`Promise<boolean>\` 主动将 ToolBox 主窗口恢复置顶并切到本插件 Tab（非常适合“热键触发时 \`focusWindow: false\` 不挡屏幕直接截屏/采集，完成后再调用 \`focusWindow()\` 弹出结果，取消则全程不打扰”的场景）。
+  - \`window.toolboxPlugin.minimizeWindow()\` -> \`Promise<boolean>\` 将 ToolBox 主窗口最小化。
   - \`window.toolboxPlugin.getMediaUrl(localFilePath)\` -> \`string\` 将本地图片/视频/音频绝对路径转为可直接在 \`<img>\` / \`<video>\` / \`<audio>\` 中播放的 \`toolbox-media://\` URL。
   - \`window.toolboxPlugin.getTheme()\` -> \`"dark" | "light"\`；\`window.toolboxPlugin.onThemeChange(cb)\` -> \`unsubscribe\`。
   - \`window.toolboxPlugin.onAction(cb)\` -> \`unsubscribe\` 订阅宿主全局热键 / \`Ctrl+K\` 触发的无参动作：\`cb(actionId, payload)\`（与 \`manifest.json\` 中的 \`actions\` 对应；即使插件刚打开也会自动补发）。
 
 ### 3. 可选：声明无参外部调用动作（支持系统全局热键绑定）
 若本插件存在无需手填参数即可一键触发的快捷功能，请在 \`manifest.json\` 中添加 \`actions\` 数组：
-- \`mode: "ui"\`：按热键后宿主自动打开插件界面并通过 \`window.toolboxPlugin.onAction(actionId)\` 触发。
+- \`mode: "ui"\`：按热键后宿主自动挂载插件并通过 \`window.toolboxPlugin.onAction(actionId)\` 触发。若该动作需要先截屏或采集桌面画面，**强烈建议设 \`"focusWindow": false\`**（避免主窗口挡住屏幕），等拿到结果后再主动调用 \`window.toolboxPlugin.focusWindow()\` 弹出界面展示结果！
 - \`mode: "background"\`：不弹窗口，宿主直接以 \`defaultInput\` 静默运行后端脚本；若设置 \`copyResultField\`（如 \`"fullText"\`），完成后自动把 \`result[copyResultField]\` 复制到剪贴板并弹系统通知。`
 }
 

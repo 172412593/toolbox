@@ -1,0 +1,44 @@
+{
+  "id": "ext-file-transfer-hub",
+  "name": "文件中转站",
+  "description": "轻量桌面文件暂存架（仅存本地路径引用、零空间占用）：支持任意文件/文件夹拖入暂存、随时直接拖出到微信/网页/其他软件、一键复制文件 Ctrl+V 发送、智能分类与自定义分组、多选打包 ZIP 与实时预览",
+  "version": "1.0.0",
+  "category": "utility",
+  "runtime": "node",
+  "icon": "Layers",
+  "keywords": [
+    "file",
+    "shelf",
+    "drop",
+    "drag",
+    "yoink",
+    "transfer",
+    "staging",
+    "clipboard",
+    "文件中转站",
+    "暂存架",
+    "拖拽",
+    "文件收藏",
+    "中转",
+    "快捷文件"
+  ],
+  "author": "ToolBox",
+  "entry": "index.html",
+  "nodeScript": "main.mjs",
+  "actions": [
+    {
+      "id": "paste-clipboard",
+      "name": "粘贴剪贴板截图到中转站",
+      "description": "打开文件中转站并自动将剪贴板截图保存为可随时拖出的图片项",
+      "mode": "ui",
+      "focusWindow": true
+    },
+    {
+      "id": "quick-add-file",
+      "name": "快速选择文件加入中转站",
+      "description": "打开文件中转站并立即弹出文件多选框加入路径引用",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ]
+}

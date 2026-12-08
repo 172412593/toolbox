@@ -40,11 +40,13 @@ ext-my-tool/
   `--tb-bg`、`--tb-surface`、`--tb-surface-2`、`--tb-code-bg`、`--tb-border`、`--tb-border-strong`、`--tb-text`、`--tb-text-2`、`--tb-text-3`、`--tb-btn-bg`、`--tb-btn-fg`、`--tb-accent`。
 - **原生 Bridge SDK `window.toolboxPlugin`**：
   - `runScript(input, options?)` / `cancelRun()` / `onStream(cb)`：调用本插件 Python / Node 后端脚本并订阅流式日志
-  - `pickPath({ title?, mode?: 'file' | 'directory', filters? })`：原生文件/目录选择框
+  - `pickPath({ title?, mode?: 'file' | 'directory', filters? })` / `pickPaths(...)`：原生单选/多选文件与目录选择框
+  - `onFilesDrop(cb)` / `startDrag(filePaths)`：双向系统原生文件拖拽（拖入直接拿到真实绝对路径，拖出可直接拖进微信/浏览器/桌面）
   - `readTextFile(filePath)`：读取 UTF-8 文本文件
   - `saveFile({ text? | dataBase64? | dataUrl?, defaultName, filters? })`：系统保存文件对话框
   - `copyText(text)` / `copyImage(dataUrl)` / `readClipboardImage()`：读写系统剪贴板文本与图片
   - `openPath(path)` / `showInFolder(path)`：打开或定位本地文件
+  - `focusWindow()` / `minimizeWindow()`：按需唤起并切到本插件 Tab 或最小化主窗口（配合 `actions` 中的 `"focusWindow": false`，可实现“先静默截屏/采集，出结果后再弹窗，取消不打扰”）
   - `getMediaUrl(localFilePath)`：生成 `toolbox-media://` URL 用于本地音视频/图片预览
   - `getTheme()` / `onThemeChange(cb)`：读取与监听主题变更
   - `onAction(cb)`：订阅用户在「应用设置 → 热键」或 `Ctrl+K` 触发的无参快捷动作（`cb(actionId, payload)`）

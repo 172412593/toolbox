@@ -192,7 +192,7 @@ export interface UpdateStatusSnapshot {
   latestVersion?: string
   releaseNotes?: string
   publishedAt?: string
-  artifactKind?: 'setup' | 'portable'
+  artifactKind?: 'setup' | 'portable' | 'patch'
   artifactName?: string
   totalBytes?: number
   downloadedBytes?: number
@@ -352,6 +352,7 @@ export interface PortEntry {
 export interface FilePickOptions {
   title?: string
   mode?: 'file' | 'directory'
+  multi?: boolean
   filters?: { name: string; extensions: string[] }[]
 }
 
@@ -510,6 +511,10 @@ export interface ToolboxAPI {
     showInFolder: (targetPath: string) => Promise<void>
     openExternal: (url: string) => Promise<void>
     pickPath: (options?: FilePickOptions) => Promise<string | null>
+    pickPaths: (options?: FilePickOptions) => Promise<string[]>
+    startDrag: (filePaths: string[]) => void
+    focusWindow: () => Promise<void>
+    minimizeWindow: () => Promise<void>
     getFilePath: (file: File) => string
     copyText: (text: string) => Promise<void>
     copyImageDataUrl: (dataUrl: string) => Promise<boolean>

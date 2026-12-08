@@ -25,6 +25,7 @@ import {
 interface ExternalPluginHostProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
+  onFocusSelf?: () => void
 }
 
 function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> {
@@ -45,9 +46,19 @@ function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> 
   return initial
 }
 
-export function ExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHostProps) {
+export function ExternalPluginHost({
+  manifest,
+  actionTrigger,
+  onFocusSelf
+}: ExternalPluginHostProps) {
   if (manifest.entry) {
-    return <CustomUiPluginHost manifest={manifest} actionTrigger={actionTrigger} />
+    return (
+      <CustomUiPluginHost
+        manifest={manifest}
+        actionTrigger={actionTrigger}
+        onFocusSelf={onFocusSelf}
+      />
+    )
   }
 
   return <SchemaExternalPluginHost manifest={manifest} actionTrigger={actionTrigger} />

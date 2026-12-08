@@ -24,6 +24,10 @@ const api: ToolboxAPI = {
     showInFolder: (targetPath: string) => ipcRenderer.invoke('app:showInFolder', targetPath),
     openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
     pickPath: (options?: FilePickOptions) => ipcRenderer.invoke('app:pickPath', options),
+    pickPaths: (options?: FilePickOptions) => ipcRenderer.invoke('app:pickPaths', options),
+    startDrag: (filePaths: string[]) => ipcRenderer.send('app:startDrag', filePaths),
+    focusWindow: () => ipcRenderer.invoke('app:focusWindow'),
+    minimizeWindow: () => ipcRenderer.invoke('app:minimizeWindow'),
     getFilePath: (file: File) => {
       try {
         return webUtils.getPathForFile(file)

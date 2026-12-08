@@ -7,14 +7,17 @@ import { Button } from './ui'
 interface CustomUiPluginHostProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
+  onFocusSelf?: () => void
 }
 
 interface BridgeRequestMessage {
   __tb: true
-  type: 'ready' | 'request'
+  type: 'ready' | 'request' | 'startDrag' | 'enableNativeFileDrop' | 'nativeFileDragEnter'
   reqId?: string
   method?: string
   args?: Record<string, unknown>
+  paths?: string[]
+  enabled?: boolean
 }
 
 function utf8ToBase64(text: string): string {
@@ -36,18 +39,55 @@ function getCurrentHostTheme(): 'dark' | 'light' {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
 }
 
-export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHostProps) {
+export function CustomUiPluginHost({
+  manifest,
+  actionTrigger,
+  onFocusSelf
+}: CustomUiPluginHostProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const activeRunIdsRef = useRef<Set<string>>(new Set())
   const iframeReadyRef = useRef(false)
   const pendingActionRef = useRef<string | null>(null)
   const lastActionSeqRef = useRef(0)
+  const suppressDragUntilRef = useRef(0)
+  const onFocusSelfRef = useRef(onFocusSelf)
+  onFocusSelfRef.current = onFocusSelf
   const [reloadKey, setReloadKey] = useState(0)
   const [exportTip, setExportTip] = useState<string | null>(null)
+  const [nativeFileDropEnabled, setNativeFileDropEnabled] = useState(false)
+  const [nativeFileDragActive, setNativeFileDragActive] = useState(false)
 
   useEffect(() => {
     iframeReadyRef.current = false
+    setNativeFileDropEnabled(false)
+    setNativeFileDragActive(false)
   }, [manifest.id, reloadKey])
+
+  // Activate drop catcher if OS file drag enters parent window while this plugin is visible
+  useEffect(() => {
+    if (!nativeFileDropEnabled) return
+    const onWinDragEnter = (e: DragEvent) => {
+      if (Date.now() < suppressDragUntilRef.current) return
+      if (!containerRef.current || containerRef.current.offsetParent === null) return
+      if (e.dataTransfer?.types?.includes('Files')) {
+        setNativeFileDragActive(true)
+      }
+    }
+    const onWinDragEndOrDrop = () => {
+      setNativeFileDragActive(false)
+    }
+    window.addEventListener('dragenter', onWinDragEnter)
+    window.addEventListener('dragend', onWinDragEndOrDrop)
+    window.addEventListener('drop', onWinDragEndOrDrop)
+    window.addEventListener('blur', onWinDragEndOrDrop)
+    return () => {
+      window.removeEventListener('dragenter', onWinDragEnter)
+      window.removeEventListener('dragend', onWinDragEndOrDrop)
+      window.removeEventListener('drop', onWinDragEndOrDrop)
+      window.removeEventListener('blur', onWinDragEndOrDrop)
+    }
+  }, [nativeFileDropEnabled])
 
   useEffect(() => {
     if (!actionTrigger || actionTrigger.seq === lastActionSeqRef.current) return
@@ -150,6 +190,9 @@ export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHo
         case 'pickPath': {
           return await window.toolbox.app.pickPath(args as FilePickOptions)
         }
+        case 'pickPaths': {
+          return await window.toolbox.app.pickPaths(args as FilePickOptions)
+        }
         case 'readTextFile': {
           return await window.toolbox.app.readTextFile(String(args.filePath ?? ''))
         }
@@ -192,6 +235,15 @@ export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHo
           await window.toolbox.app.showInFolder(String(args.targetPath ?? ''))
           return true
         }
+        case 'focusWindow': {
+          onFocusSelfRef.current?.()
+          await window.toolbox.app.focusWindow()
+          return true
+        }
+        case 'minimizeWindow': {
+          await window.toolbox.app.minimizeWindow()
+          return true
+        }
         default:
           throw new Error(`未知的 toolboxPlugin 方法: ${method}`)
       }
@@ -210,6 +262,24 @@ export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHo
           pendingActionRef.current = null
           postToIframe({ type: 'action', actionId: queuedActionId, payload: {} })
         }
+        return
+      }
+
+      if (data.type === 'startDrag' && Array.isArray(data.paths)) {
+        suppressDragUntilRef.current = Date.now() + 1000
+        setNativeFileDragActive(false)
+        window.toolbox.app.startDrag(data.paths.map((p) => String(p)))
+        return
+      }
+
+      if (data.type === 'enableNativeFileDrop') {
+        setNativeFileDropEnabled(Boolean(data.enabled))
+        return
+      }
+
+      if (data.type === 'nativeFileDragEnter') {
+        if (Date.now() < suppressDragUntilRef.current) return
+        setNativeFileDragActive(true)
         return
       }
 
@@ -243,7 +313,11 @@ export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHo
   }
 
   return (
-    <div className="surface-panel flex h-full min-h-0 flex-col overflow-hidden rounded-xl">
+    <div
+      ref={containerRef}
+      data-plugin-file-drop={nativeFileDropEnabled ? 'true' : undefined}
+      className="surface-panel relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl"
+    >
       {/* Compact Custom UI Utility Strip */}
       <div className="flex h-8.5 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--code-bg)] px-3">
         <div className="flex min-w-0 items-center gap-2 font-mono text-[11px] text-[var(--text-3)]">
@@ -296,20 +370,63 @@ export function CustomUiPluginHost({ manifest, actionTrigger }: CustomUiPluginHo
       </div>
 
       {/* Sandboxed Full Custom HTML/JS Canvas */}
-      <iframe
-        key={`${manifest.id}_${reloadKey}`}
-        ref={iframeRef}
-        src={entryUrl}
-        title={manifest.name}
-        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
-        onLoad={() => {
-          iframeRef.current?.contentWindow?.postMessage(
-            { __tb: true, type: 'theme', theme: getCurrentHostTheme() },
-            '*'
-          )
-        }}
-        className="min-h-0 w-full flex-1 border-0 bg-[var(--canvas-bg)]"
-      />
+      <div className="relative min-h-0 flex-1">
+        <iframe
+          key={`${manifest.id}_${reloadKey}`}
+          ref={iframeRef}
+          src={entryUrl}
+          title={manifest.name}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
+          onLoad={() => {
+            iframeRef.current?.contentWindow?.postMessage(
+              { __tb: true, type: 'theme', theme: getCurrentHostTheme() },
+              '*'
+            )
+          }}
+          className="h-full w-full border-0 bg-[var(--canvas-bg)]"
+        />
+
+        {/* Native File Drop Catcher Overlay (resolves real OS file paths via preload webUtils) */}
+        {nativeFileDropEnabled && nativeFileDragActive && (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setNativeFileDragActive(false)
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              setNativeFileDragActive(false)
+              const files = Array.from(e.dataTransfer?.files ?? [])
+              const paths = files
+                .map((file) => window.toolbox.app.getFilePath(file))
+                .filter((p): p is string => Boolean(p))
+              if (paths.length > 0) {
+                iframeRef.current?.contentWindow?.postMessage(
+                  { __tb: true, type: 'filesDrop', paths },
+                  '*'
+                )
+              }
+            }}
+            className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 p-6 backdrop-blur-[2px]"
+          >
+            <div className="pointer-events-none flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--text-1)] bg-[var(--surface-1)]/95 px-9 py-6 text-center shadow-2xl">
+              <div className="text-sm font-semibold text-[var(--text-1)]">
+                松开鼠标添加到「{manifest.name}」
+              </div>
+              <div className="font-mono text-[11px] text-[var(--text-3)]">
+                直接捕获原文件本地路径（支持多文件与文件夹 · 零复制秒级加入）
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

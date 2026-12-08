@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>文件中转站</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- Left Category & Group Sidebar -->
+    <aside class="sidebar">
+      <div class="side-actions">
+        <button id="addFilesBtn" class="btn btn-primary" type="button">+ 添加文件引用</button>
+        <div class="side-actions-row">
+          <button id="addFolderBtn" class="btn btn-sm" type="button">+ 文件夹</button>
+          <button id="addNoteBtn" class="btn btn-sm" type="button">+ 文本便签</button>
+        </div>
+      </div>
+
+      <div class="side-nav">
+        <div>
+          <div class="nav-section-head"><span>视图</span></div>
+          <div id="navCore" class="nav-list"></div>
+        </div>
+
+        <div>
+          <div class="nav-section-head">
+            <span>自定义分类</span>
+            <button id="newGroupBtn" class="nav-section-add" type="button" title="新建自定义分类">＋</button>
+          </div>
+          <div id="navGroups" class="nav-list"></div>
+        </div>
+
+        <div>
+          <div class="nav-section-head"><span>自动类型</span></div>
+          <div id="navTypes" class="nav-list"></div>
+        </div>
+      </div>
+
+      <div class="side-footer">
+        <span id="sideStats">0 项 · 0 B</span>
+        <button id="refreshBtn" class="btn btn-ghost btn-xs" type="button" title="重新检测原文件状态">刷新</button>
+      </div>
+    </aside>
+
+    <!-- Center Main Stage -->
+    <section class="main-col">
+      <header class="toolbar">
+        <div class="toolbar-left">
+          <button id="toggleSidebarBtn" class="btn btn-ghost btn-icon" type="button" title="收起/展开侧边栏">◧</button>
+          <span id="viewTitle" class="view-title">全部文件</span>
+          <span id="viewCount" class="count-pill">0</span>
+        </div>
+
+        <div class="toolbar-right">
+          <input id="searchInput" class="input search-input" placeholder="搜索文件名、路径、备注..." />
+          <select id="sortSelect" class="select" title="排序方式">
+            <option value="added">最近加入</option>
+            <option value="used">最近使用</option>
+            <option value="name">名称排序</option>
+            <option value="size">文件体积</option>
+          </select>
+          <div class="seg" role="group" aria-label="视图切换">
+            <button id="viewGridBtn" class="active" type="button">网格</button>
+            <button id="viewListBtn" type="button">列表</button>
+          </div>
+          <button id="selectModeBtn" class="btn btn-sm" type="button" title="批量多选模式">多选</button>
+        </div>
+      </header>
+
+      <div class="hint-rail">
+        <div class="hint-rail-text">
+          <span class="badge-ref">纯引用 · 零拷贝</span>
+          <span>把文件/文件夹拖进窗口即暂存；按住任意卡片可直接拖到微信、浏览器或桌面，移出绝不删原文件</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button id="clearMissingBtn" class="btn btn-xs" type="button" style="display:none;color:#f59e0b;">清理失效</button>
+          <button id="pasteClipBtn" class="btn btn-xs" type="button" title="或直接按 Ctrl+V">粘贴截图</button>
+        </div>
+      </div>
+
+      <!-- Batch Action Bar (visible when ≥1 item selected) -->
+      <div id="batchBar" class="batch-bar" style="display:none;">
+        <div class="batch-left">
+          <span id="batchCountText">已选 0 项</span>
+          <div id="batchDragPill" class="batch-drag-pill" draggable="true" title="按住此处直接把已选文件拖到微信/网页/其他软件">
+            ⠿ 拖出全部已选文件
+          </div>
+        </div>
+        <div class="batch-right">
+          <button id="batchCopyBtn" class="btn btn-sm" type="button" title="复制到系统剪贴板，去微信直接 Ctrl+V 发送">复制文件 (Ctrl+V)</button>
+          <select id="batchMoveSelect" class="select" style="height:26px;" title="批量移动到分类"></select>
+          <button id="batchZipBtn" class="btn btn-sm" type="button">打包 ZIP</button>
+          <button id="batchSelectAllBtn" class="btn btn-sm btn-ghost" type="button">全选</button>
+          <button id="batchRemoveBtn" class="btn btn-sm btn-danger" type="button">移出引用</button>
+          <button id="batchCancelBtn" class="btn btn-sm btn-ghost" type="button">取消</button>
+        </div>
+      </div>
+
+      <div id="stage" class="stage"></div>
+    </section>
+
+    <!-- Right Collapsible Preview & Details Drawer -->
+    <aside id="inspector" class="inspector hidden">
+      <div class="insp-head">
+        <span style="font-size:12.5px;font-weight:600;">预览与详情</span>
+        <button id="closeInspBtn" class="btn btn-ghost btn-icon" type="button" title="收起详情面板">✕</button>
+      </div>
+      <div id="inspBody" class="insp-body"></div>
+    </aside>
+  </div>
+
+  <!-- Create / Edit Custom Group Modal -->
+  <div id="groupModal" class="modal-mask">
+    <div class="modal-card">
+      <div id="groupModalTitle" class="modal-title">新建自定义分类</div>
+      <div class="modal-sub">将常用或待发送的文件归类管理，删除分类不会移除文件引用</div>
+      <div class="insp-field">
+        <label class="insp-label">分类名称</label>
+        <input id="groupNameInput" class="input" maxlength="24" placeholder="例如：本周汇报 / 设计素材 / 发给客户" />
+      </div>
+      <div class="insp-field">
+        <label class="insp-label">标识颜色</label>
+        <div id="groupColorDots" class="color-dots"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="groupCancelBtn" class="btn btn-sm" type="button">取消</button>
+        <button id="groupSaveBtn" class="btn btn-sm btn-primary" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Quick Text Note Modal -->
+  <div id="noteModal" class="modal-mask">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-title">新建文本便签</div>
+      <div class="modal-sub">保存为轻量文本文件，既能一键复制内容，也能直接拖出作为 .txt 文件发送</div>
+      <div class="insp-field">
+        <label class="insp-label">文件名（选填）</label>
+        <input id="noteTitleInput" class="input" placeholder="留空自动按时间命名，如 便签_20261208.txt" />
+      </div>
+      <div class="insp-field">
+        <label class="insp-label">文本内容</label>
+        <textarea id="noteContentInput" class="textarea" rows="6" placeholder="粘贴临时文案、JSON、命令或待发给同事的说明..."></textarea>
+      </div>
+      <div class="modal-foot">
+        <button id="noteCancelBtn" class="btn btn-sm" type="button">取消</button>
+        <button id="noteSaveBtn" class="btn btn-sm btn-primary" type="button">存入中转站</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Modal (replaces window.confirm) -->
+  <div id="confirmModal" class="modal-mask">
+    <div class="modal-card" style="max-width:370px;">
+      <div id="confirmTitle" class="modal-title">确认操作</div>
+      <div id="confirmDesc" class="modal-sub"></div>
+      <div class="modal-foot">
+        <button id="confirmCancelBtn" class="btn btn-sm" type="button">取消</button>
+        <button id="confirmOkBtn" class="btn btn-sm btn-danger" type="button">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

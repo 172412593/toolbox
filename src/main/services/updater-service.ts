@@ -1,7 +1,15 @@
 import { app } from 'electron'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants as fsConstants,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  readFileSync,
+  writeFileSync
+} from 'node:fs'
 import { mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
@@ -17,6 +25,8 @@ interface RemoteArtifact {
   url: string
   sizeBytes: number
   sha256?: string
+  electronMajor?: number
+  electronVersion?: string
 }
 
 interface RemoteReleaseManifest {
@@ -26,6 +36,7 @@ interface RemoteReleaseManifest {
   artifacts?: {
     setup?: RemoteArtifact
     portable?: RemoteArtifact
+    patch?: RemoteArtifact
   }
 }
 
@@ -165,12 +176,37 @@ function fetchJson<T>(urlStr: string, timeoutMs = 8000): Promise<T> {
   })
 }
 
+function canApplyAsarPatch(patch: RemoteArtifact): boolean {
+  if (!app.isPackaged) return false
+  if (process.env.PORTABLE_EXECUTABLE_FILE) return false
+  const asarPath = path.join(process.resourcesPath, 'app.asar')
+  if (!existsSync(asarPath)) return false
+
+  const localMajor =
+    Number.parseInt(String(process.versions.electron || '0').split('.')[0], 10) || 0
+  if (patch.electronMajor && localMajor && patch.electronMajor !== localMajor) {
+    return false
+  }
+
+  try {
+    accessSync(process.resourcesPath, fsConstants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function pickPreferredArtifact(
   manifest: RemoteReleaseManifest
-): { kind: 'setup' | 'portable'; artifact: RemoteArtifact } | null {
+): { kind: 'setup' | 'portable' | 'patch'; artifact: RemoteArtifact } | null {
   const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE)
+  const patch = manifest.artifacts?.patch
   const setup = manifest.artifacts?.setup
   const portable = manifest.artifacts?.portable
+
+  if (patch && canApplyAsarPatch(patch)) {
+    return { kind: 'patch', artifact: patch }
+  }
 
   if (isPortable) {
     if (portable) return { kind: 'portable', artifact: portable }
@@ -421,14 +457,25 @@ export async function checkForUpdates(opts?: {
     }
 
     const picked = pickPreferredArtifact(remote)
+    if (!picked) {
+      // Patch-only release when current runtime requires a full installer (e.g. Portable or Electron major upgrade)
+      return emitStatus({
+        state: 'up-to-date',
+        latestVersion: currentVersion,
+        lastCheckedAt: now,
+        requiresRestart: false,
+        error: undefined
+      })
+    }
+
     emitStatus({
       state: 'available',
       latestVersion: remote.version,
       releaseNotes: remote.notes,
       publishedAt: remote.publishedAt,
-      artifactKind: picked?.kind,
-      artifactName: picked?.artifact.fileName,
-      totalBytes: picked?.artifact.sizeBytes,
+      artifactKind: picked.kind,
+      artifactName: picked.artifact.fileName,
+      totalBytes: picked.artifact.sizeBytes,
       lastCheckedAt: now,
       requiresRestart: false,
       error: undefined
@@ -508,7 +555,61 @@ const WINDOWS_UPDATER_PS1 = [
   '      Start-Sleep -Milliseconds 600',
   '    }',
   '  }',
-  '  if ($cfg.mode -eq "portable" -and $cfg.portableTarget) {',
+  '  if ($cfg.mode -eq "patch" -and $cfg.resourcesDir -and $cfg.appExe) {',
+  '    $extractDir = Join-Path $env:TEMP ("toolbox_patch_ext_" + [guid]::NewGuid().ToString("N"))',
+  '    $asarTarget = Join-Path $cfg.resourcesDir "app.asar"',
+  '    $asarBak = Join-Path $cfg.resourcesDir "app.asar.bak"',
+  '    try {',
+  '      Add-Type -AssemblyName System.IO.Compression.FileSystem',
+  '      [System.IO.Compression.ZipFile]::ExtractToDirectory($cfg.pkgPath, $extractDir)',
+  '      $newAsar = Join-Path $extractDir "app.asar"',
+  '      if (-not (Test-Path -LiteralPath $newAsar)) { throw "Patch zip missing app.asar" }',
+  '      if (Test-Path -LiteralPath $asarTarget) {',
+  '        Copy-Item -LiteralPath $asarTarget -Destination $asarBak -Force -ErrorAction SilentlyContinue',
+  '      }',
+  '      $swapped = $false',
+  '      for ($i = 0; $i -lt 30; $i++) {',
+  '        try {',
+  '          Copy-Item -LiteralPath $newAsar -Destination $asarTarget -Force -ErrorAction Stop',
+  '          $swapped = $true',
+  '          break',
+  '        } catch {',
+  '          Start-Sleep -Milliseconds 300',
+  '        }',
+  '      }',
+  '      if (-not $swapped) { throw "Failed to replace resources/app.asar" }',
+  '      $newPlugins = Join-Path $extractDir "default-plugins"',
+  '      $dstPlugins = Join-Path $cfg.resourcesDir "default-plugins"',
+  '      if (Test-Path -LiteralPath $newPlugins) {',
+  '        if (-not (Test-Path -LiteralPath $dstPlugins)) {',
+  '          New-Item -ItemType Directory -Path $dstPlugins -Force | Out-Null',
+  '        }',
+  '        Get-ChildItem -LiteralPath $newPlugins -Directory | ForEach-Object {',
+  '          $dstSub = Join-Path $dstPlugins $_.Name',
+  '          if (Test-Path -LiteralPath $dstSub) {',
+  '            Remove-Item -LiteralPath $dstSub -Recurse -Force -ErrorAction SilentlyContinue',
+  '          }',
+  '          Copy-Item -LiteralPath $_.FullName -Destination $dstSub -Recurse -Force -ErrorAction SilentlyContinue',
+  '        }',
+  '      }',
+  '      Remove-Item -LiteralPath $asarBak -Force -ErrorAction SilentlyContinue',
+  '      Remove-Item -LiteralPath $cfg.pkgPath -Force -ErrorAction SilentlyContinue',
+  '      Write-Log "Patch applied successfully"',
+  '    } catch {',
+  '      Write-Log ("Patch failed, rolling back: " + $_.Exception.Message)',
+  '      if (Test-Path -LiteralPath $asarBak) {',
+  '        Copy-Item -LiteralPath $asarBak -Destination $asarTarget -Force -ErrorAction SilentlyContinue',
+  '      }',
+  '    } finally {',
+  '      if (Test-Path -LiteralPath $extractDir) {',
+  '        Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue',
+  '      }',
+  '    }',
+  '    Start-Sleep -Milliseconds 300',
+  '    if (Test-Path -LiteralPath $cfg.appExe) {',
+  '      Start-Process -FilePath $cfg.appExe',
+  '    }',
+  '  } elseif ($cfg.mode -eq "portable" -and $cfg.portableTarget) {',
   '    $copied = $false',
   '    for ($i = 0; $i -lt 25; $i++) {',
   '      try {',
@@ -564,18 +665,21 @@ export async function restartAndInstallUpdate(): Promise<{ ok: boolean; error?: 
     const tempPs1 = path.join(os.tmpdir(), `toolbox_upd_${stamp}.ps1`)
     const tempVbs = path.join(os.tmpdir(), `toolbox_upd_${stamp}.vbs`)
 
-    const mode: 'portable' | 'setup' | 'launch' =
-      portableTarget && snapshot.artifactKind === 'portable'
-        ? 'portable'
-        : app.isPackaged && snapshot.artifactKind === 'setup'
-          ? 'setup'
-          : 'launch'
+    const mode: 'patch' | 'portable' | 'setup' | 'launch' =
+      app.isPackaged && snapshot.artifactKind === 'patch'
+        ? 'patch'
+        : portableTarget && snapshot.artifactKind === 'portable'
+          ? 'portable'
+          : app.isPackaged && snapshot.artifactKind === 'setup'
+            ? 'setup'
+            : 'launch'
 
     const payload = {
       mode,
       oldPid: pid,
       pkgPath,
       portableTarget,
+      resourcesDir: process.resourcesPath,
       installDir: path.dirname(process.execPath),
       appExe: process.execPath
     }

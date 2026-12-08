@@ -23,7 +23,7 @@ extraResources:
       - "**/*"
 
 asar: true
-compression: normal
+compression: store
 
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/

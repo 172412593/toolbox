@@ -371,17 +371,49 @@ function computeFileSha256(filePath, size, mtimeMs) {
   })
 }
 
+function readPatchMeta(distDir, version, zipPath) {
+  const sidecar = path.join(distDir, `ToolBox-${version}-Patch.json`)
+  if (existsSync(sidecar)) {
+    try {
+      const parsed = JSON.parse(readFileSync(sidecar, 'utf-8'))
+      return {
+        electronMajor: Number(parsed.electronMajor) || undefined,
+        electronVersion: parsed.electronVersion ? String(parsed.electronVersion) : undefined
+      }
+    } catch {
+      // fallback to reading zip
+    }
+  }
+  try {
+    const entries = unzipSync(new Uint8Array(readFileSync(zipPath)))
+    const mf = entries['patch-manifest.json']
+    if (mf) {
+      const parsed = JSON.parse(strFromU8(mf))
+      return {
+        electronMajor: Number(parsed.electronMajor) || undefined,
+        electronVersion: parsed.electronVersion ? String(parsed.electronVersion) : undefined
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {}
+}
+
 async function scanLatestRelease() {
   if (!existsSync(DIST_DIR)) return null
   const files = readdirSync(DIST_DIR)
   const releases = new Map()
-  const pattern = /^ToolBox-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(Setup|Portable)\.exe$/i
+  const exePattern = /^ToolBox-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(Setup|Portable)\.exe$/i
+  const patchPattern = /^ToolBox-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-Patch\.zip$/i
 
   for (const fileName of files) {
-    const match = fileName.match(pattern)
-    if (!match) continue
-    const version = match[1]
-    const kind = match[2].toLowerCase()
+    const exeMatch = fileName.match(exePattern)
+    const patchMatch = exeMatch ? null : fileName.match(patchPattern)
+    if (!exeMatch && !patchMatch) continue
+
+    const version = exeMatch ? exeMatch[1] : patchMatch[1]
+    const kind = exeMatch ? exeMatch[2].toLowerCase() : 'patch'
     const fullPath = path.join(DIST_DIR, fileName)
     const st = statSync(fullPath)
     if (!st.isFile()) continue
@@ -409,14 +441,36 @@ async function scanLatestRelease() {
     }
   }
 
-  const artifacts = {}
-  for (const [kind, info] of Object.entries(latest.artifacts)) {
-    const sha256 = await computeFileSha256(info.fullPath, info.sizeBytes, info.mtimeMs)
-    artifacts[kind] = {
-      fileName: info.fileName,
-      url: `/downloads/${encodeURIComponent(info.fileName)}`,
-      sizeBytes: info.sizeBytes,
-      sha256
+  const buildArtifactsMap = async (relEntry) => {
+    const out = {}
+    for (const [kind, info] of Object.entries(relEntry.artifacts)) {
+      const sha256 = await computeFileSha256(info.fullPath, info.sizeBytes, info.mtimeMs)
+      const extra = kind === 'patch' ? readPatchMeta(DIST_DIR, relEntry.version, info.fullPath) : {}
+      out[kind] = {
+        fileName: info.fileName,
+        url: `/downloads/${encodeURIComponent(info.fileName)}`,
+        sizeBytes: info.sizeBytes,
+        sha256,
+        ...extra
+      }
+    }
+    return out
+  }
+
+  const artifacts = await buildArtifactsMap(latest)
+
+  // If latest release is patch-only, also expose the newest full installer for brand-new users on /
+  let latestFull = null
+  if (!artifacts.setup && !artifacts.portable) {
+    for (const ver of sortedVersions) {
+      const candidate = releases.get(ver)
+      if (candidate?.artifacts?.setup || candidate?.artifacts?.portable) {
+        latestFull = {
+          version: candidate.version,
+          artifacts: await buildArtifactsMap(candidate)
+        }
+        break
+      }
     }
   }
 
@@ -424,7 +478,8 @@ async function scanLatestRelease() {
     version: latest.version,
     publishedAt: new Date(latest.publishedAtMs).toISOString(),
     notes,
-    artifacts
+    artifacts,
+    latestFull
   }
 }
 
@@ -471,21 +526,34 @@ function formatMB(bytes) {
 
 function renderHtmlPage(release, hostHeader, gitRepos = []) {
   const baseUrl = `http://${hostHeader}`
-  const rows = release
-    ? Object.entries(release.artifacts)
-        .map(
-          ([kind, item]) => `
+  const kindLabel = (kind) =>
+    kind === 'setup'
+      ? 'Windows 标准安装包 (Setup)'
+      : kind === 'portable'
+        ? 'Windows 单文件便携版 (Portable)'
+        : '极速热更新差量包 (Patch · 自动更新专用)'
+
+  const renderArtifactCards = (arts) =>
+    Object.entries(arts)
+      .map(
+        ([kind, item]) => `
         <div class="card">
           <div>
-            <div class="title">${kind === 'setup' ? 'Windows 标准安装包 (Setup)' : 'Windows 单文件便携版 (Portable)'}</div>
-            <div class="meta">${item.fileName} · ${formatMB(item.sizeBytes)}</div>
+            <div class="title">${kindLabel(kind)}</div>
+            <div class="meta">${item.fileName} · ${formatMB(item.sizeBytes)}${item.electronVersion ? ` · Electron v${item.electronVersion}` : ''}</div>
             <div class="hash">SHA-256: ${item.sha256}</div>
           </div>
           <a class="btn" href="${item.url}">下载</a>
         </div>`
-        )
-        .join('')
-    : '<div class="empty">dist/ 目录中暂未发现打包好的安装包，请先执行 pnpm dist:win。</div>'
+      )
+      .join('')
+
+  const rows = release
+    ? renderArtifactCards(release.artifacts) +
+      (release.latestFull
+        ? `<div class="notes" style="margin-top:12px;">新电脑首次安装可下载基础安装包 v${release.latestFull.version}（安装启动后将自动 2 秒热更新至 v${release.version}）：</div>${renderArtifactCards(release.latestFull.artifacts)}`
+        : '')
+    : '<div class="empty">dist/ 目录中暂未发现打包好的安装包，请先执行 pnpm dist:win 或 pnpm dist:patch。</div>'
 
   const gitHtml =
     gitRepos.length > 0

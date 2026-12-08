@@ -373,13 +373,18 @@ export default function App() {
     const isMediaDropView =
       activeView.kind === 'plugin' && MEDIA_DROP_PLUGINS.has(activeView.id)
 
+    const hasVisibleFileDropPlugin = () =>
+      Array.from(document.querySelectorAll('[data-plugin-file-drop="true"]')).some(
+        (el) => (el as HTMLElement).offsetParent !== null
+      )
+
     let depth = 0
 
     const onDragEnter = (e: DragEvent) => {
       e.preventDefault()
       if (!e.dataTransfer?.types?.includes('Files')) return
       depth += 1
-      if (!isMediaDropView && !studioOpen) {
+      if (!isMediaDropView && !studioOpen && !hasVisibleFileDropPlugin()) {
         setGlobalPluginDrag(true)
       }
     }
@@ -406,12 +411,11 @@ export default function App() {
       if (!filePath) return
 
       const lower = filePath.toLowerCase()
-      const isExplicitPackage =
-        lower.endsWith('.tbplugin') ||
-        lower.endsWith('.tbplugin.json') ||
-        lower.endsWith('.zip')
+      const pluginHandlesDrop = hasVisibleFileDropPlugin()
+      const isPluginExt = lower.endsWith('.tbplugin') || lower.endsWith('.tbplugin.json')
+      const isExplicitPackage = isPluginExt || (!pluginHandlesDrop && lower.endsWith('.zip'))
 
-      if (!isExplicitPackage && isMediaDropView) {
+      if (!isExplicitPackage && (isMediaDropView || pluginHandlesDrop)) {
         return
       }
 
@@ -937,7 +941,11 @@ export default function App() {
                   {plugin.component ? (
                     <plugin.component manifest={plugin.manifest} actionTrigger={actionTrigger} />
                   ) : (
-                    <ExternalPluginHost manifest={plugin.manifest} actionTrigger={actionTrigger} />
+                    <ExternalPluginHost
+                      manifest={plugin.manifest}
+                      actionTrigger={actionTrigger}
+                      onFocusSelf={() => openPluginTab(tabId)}
+                    />
                   )}
                 </div>
               )
@@ -1119,8 +1127,15 @@ export default function App() {
             <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-2)]">
               {updateStatus.releaseNotes || '更新包已下载并校验完成，需要重启应用以完成安装。'}
             </p>
-            <div className="mt-1 font-mono text-[10.5px] text-[var(--text-3)]">
-              当前 v{updateStatus.currentVersion} → v{updateStatus.latestVersion}
+            <div className="mt-1 flex items-center gap-2 font-mono text-[10.5px] text-[var(--text-3)]">
+              <span>
+                当前 v{updateStatus.currentVersion} → v{updateStatus.latestVersion}
+              </span>
+              {updateStatus.artifactKind === 'patch' && (
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] text-emerald-500">
+                  极速热更新 · {((updateStatus.totalBytes ?? 0) / 1024 / 1024).toFixed(1)} MB
+                </span>
+              )}
             </div>
 
             <div className="mt-3.5 flex items-center justify-end gap-2">

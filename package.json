@@ -1,6 +1,6 @@
 {
   "name": "tool-box",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Developer All-in-One Toolbox built with Electron, React, TypeScript, and Python (uv) plugins",
   "main": "./out/main/index.js",
@@ -15,6 +15,7 @@
     "dist:portable": "node scripts/build-release.mjs portable",
     "dist:setup": "node scripts/build-release.mjs nsis",
     "dist:win": "node scripts/build-release.mjs all",
+    "dist:patch": "node scripts/build-patch.mjs",
     "update-server": "node scripts/update-server.mjs"
   },
   "dependencies": {

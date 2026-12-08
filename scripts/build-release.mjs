@@ -74,3 +74,7 @@ if (stagingOutDir) {
     // Keep staging dir if locked
   }
 }
+
+if (mode === 'all' || mode === 'nsis') {
+  run('node', ['scripts/build-patch.mjs', '--skip-build'])
+}
