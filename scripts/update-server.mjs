@@ -241,12 +241,31 @@ function collectLocalDirForZip(dir, prefix = '', out = {}) {
   return out
 }
 
+function compareSemverSimple(a, b) {
+  const parse = (v) =>
+    String(v || '0.0.0')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0)
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
 function seedSampleMarketplacePlugins() {
-  if (marketStore.length > 0) return
   const samplePluginsDir = path.resolve('plugins')
   if (!existsSync(samplePluginsDir)) return
 
+  const isEmptyInitialSeed = marketStore.length === 0
   const now = new Date().toISOString()
+  let changed = false
+
   for (const entry of readdirSync(samplePluginsDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const folder = path.join(samplePluginsDir, entry.name)
@@ -256,29 +275,66 @@ function seedSampleMarketplacePlugins() {
       const zipFiles = collectLocalDirForZip(folder)
       const zipBuf = Buffer.from(zipSync(zipFiles, { level: 6 }))
       const inspected = inspectZipPackageBuffer(zipBuf)
-      const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex')
-      const pkgFile = `${inspected.manifest.id}-v${inspected.manifest.version}.tbplugin`
-      writeFileSync(path.join(PACKAGES_DIR, pkgFile), zipBuf)
+      const existingIdx = marketStore.findIndex((p) => p.id === inspected.manifest.id)
 
-      marketStore.push({
-        ...inspected.manifest,
-        authorId: 'official',
-        authorUsername: 'toolbox',
-        authorName: 'ToolBox 官方',
-        downloads: 0,
-        sizeBytes: zipBuf.length,
-        sha256,
-        packageFile: pkgFile,
-        files: inspected.files,
-        changelog: '内置示例插件，支持直接安装体验',
-        createdAt: now,
-        updatedAt: now
-      })
+      if (existingIdx !== -1) {
+        const existing = marketStore[existingIdx]
+        // Auto-upgrade existing marketplace plugin when local plugins/ has a strictly newer semver
+        if (compareSemverSimple(inspected.manifest.version, existing.version) <= 0) {
+          continue
+        }
+        const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex')
+        const safeVer = inspected.manifest.version.replace(/[^a-zA-Z0-9._-]/g, '') || '1.0.0'
+        const pkgFile = `${inspected.manifest.id}-v${safeVer}.tbplugin`
+        if (existing.packageFile && existing.packageFile !== pkgFile) {
+          const oldPath = path.join(PACKAGES_DIR, existing.packageFile)
+          if (existsSync(oldPath)) {
+            try {
+              unlinkSync(oldPath)
+            } catch {
+              // Ignore cleanup failure
+            }
+          }
+        }
+        writeFileSync(path.join(PACKAGES_DIR, pkgFile), zipBuf)
+        marketStore[existingIdx] = {
+          ...existing,
+          ...inspected.manifest,
+          sizeBytes: zipBuf.length,
+          sha256,
+          packageFile: pkgFile,
+          files: inspected.files,
+          changelog: `同步更新至 v${inspected.manifest.version}（支持全局热键无参外部调用）`,
+          updatedAt: now
+        }
+        changed = true
+      } else if (isEmptyInitialSeed) {
+        const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex')
+        const safeVer = inspected.manifest.version.replace(/[^a-zA-Z0-9._-]/g, '') || '1.0.0'
+        const pkgFile = `${inspected.manifest.id}-v${safeVer}.tbplugin`
+        writeFileSync(path.join(PACKAGES_DIR, pkgFile), zipBuf)
+
+        marketStore.push({
+          ...inspected.manifest,
+          authorId: 'official',
+          authorUsername: 'toolbox',
+          authorName: 'ToolBox 官方',
+          downloads: 0,
+          sizeBytes: zipBuf.length,
+          sha256,
+          packageFile: pkgFile,
+          files: inspected.files,
+          changelog: '内置示例插件，支持直接安装体验',
+          createdAt: now,
+          updatedAt: now
+        })
+        changed = true
+      }
     } catch {
       // Skip invalid seed folder
     }
   }
-  if (marketStore.length > 0) saveMarket()
+  if (changed) saveMarket()
 }
 
 seedSampleMarketplacePlugins()

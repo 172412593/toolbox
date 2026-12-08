@@ -151,6 +151,11 @@ const res = await window.toolboxPlugin.runScript({ action: 'process', filePath }
 off()
 if (res.ok) renderResult(res.result)
 else showError(res.error)
+
+// 响应全局热键 / Ctrl+K 触发的无参快捷动作
+window.toolboxPlugin.onAction((actionId) => {
+  if (actionId === 'quick-run') handleQuickRun()
+})
 \`\`\``
   }
 
@@ -217,7 +222,8 @@ else showError(res.error)
 }
 \`\`\`
 - \`uiSchema.outputMode\`：仅允许 \`"cards"\`（扁平指标卡 + 嵌套 JSON） | \`"json"\` | \`"text"\` | \`"auto"\`。
-- \`uiSchema.fields[].type\`：仅允许 \`"text"\` | \`"textarea"\` | \`"number"\` | \`"select"\` | \`"boolean"\` | \`"file"\` | \`"directory"\`。`
+- \`uiSchema.fields[].type\`：仅允许 \`"text"\` | \`"textarea"\` | \`"number"\` | \`"select"\` | \`"boolean"\` | \`"file"\` | \`"directory"\`。
+- **可选全局热键无参动作（\`actions\`）**：若插件支持无需手填参数的快捷调用，可在 \`manifest.json\` 中增加 \`actions\` 数组（如 \`{ "id": "quick-run", "name": "后台快捷执行", "mode": "background", "defaultInput": { ... }, "copyResultField": "text", "focusWindow": false }\`），用户即可在 ToolBox「设置 → 热键」中绑定系统全局热键。`
 }
 
 function buildDeliverySpec(delivery: PromptDeliveryMode, arch: PromptArchMode): string {

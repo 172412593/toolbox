@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
@@ -26,25 +26,143 @@ import {
 let cachedPlugins: PluginManifest[] = []
 let seededDefaultPlugins = false
 
+function compareSemver(a: string, b: string): number {
+  const parse = (raw: string): number[] =>
+    String(raw || '0.0.0')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0)
+  const pa = parse(a)
+  const pb = parse(b)
+  const len = Math.max(pa.length, pb.length, 3)
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function readManifestBrief(folderPath: string): { id: string; version: string } | null {
+  const manifestPath = path.join(folderPath, 'manifest.json')
+  if (!existsSync(manifestPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Partial<PluginManifest>
+    const id = typeof parsed.id === 'string' ? parsed.id.trim() : ''
+    if (!id) return null
+    const version = typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '1.0.0'
+    return { id, version }
+  } catch {
+    return null
+  }
+}
+
+function loadSeededState(statePath: string): Record<string, string> {
+  if (!existsSync(statePath)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(statePath, 'utf-8')) as unknown
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      return raw as Record<string, string>
+    }
+  } catch {
+    // Ignore corrupt state file
+  }
+  return {}
+}
+
+function copyPluginDirClean(srcDir: string, dstDir: string): void {
+  const ignored = new Set(['__pycache__', '.venv', 'node_modules', '.DS_Store'])
+  cpSync(srcDir, dstDir, {
+    recursive: true,
+    filter: (src) => {
+      const base = path.basename(src)
+      return !ignored.has(base) && !base.endsWith('.pyc')
+    }
+  })
+}
+
+export function syncBundledPluginsToDir(
+  defaultDir: string,
+  targetDir: string,
+  stateFilePath: string
+): { installed: string[]; upgraded: string[] } {
+  const result = { installed: [] as string[], upgraded: [] as string[] }
+  if (!existsSync(defaultDir)) return result
+  mkdirSync(targetDir, { recursive: true })
+
+  // Index currently installed user plugins by manifest.id (handles folder-name differences cleanly)
+  const installedById = new Map<string, { folderPath: string; version: string }>()
+  for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const folderPath = path.join(targetDir, entry.name)
+    const brief = readManifestBrief(folderPath)
+    if (brief) {
+      installedById.set(brief.id, { folderPath, version: brief.version })
+    }
+  }
+
+  const seededState = loadSeededState(stateFilePath)
+  let stateChanged = false
+
+  for (const entry of readdirSync(defaultDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const srcFolder = path.join(defaultDir, entry.name)
+    const bundled = readManifestBrief(srcFolder)
+    if (!bundled) continue
+
+    const existing = installedById.get(bundled.id)
+    if (existing) {
+      // Upgrade in-place only when bundled version is strictly newer than user's installed version
+      if (compareSemver(bundled.version, existing.version) > 0) {
+        rmSync(existing.folderPath, { recursive: true, force: true })
+        copyPluginDirClean(srcFolder, existing.folderPath)
+        result.upgraded.push(`${bundled.id}@${bundled.version}`)
+      }
+      if (seededState[bundled.id] !== bundled.version) {
+        seededState[bundled.id] = bundled.version
+        stateChanged = true
+      }
+    } else {
+      // Do not resurrect a plugin version the user explicitly uninstalled after it was previously seeded
+      const prevSeededVer = seededState[bundled.id]
+      if (prevSeededVer && compareSemver(bundled.version, prevSeededVer) <= 0) {
+        continue
+      }
+      const safeFolderName = bundled.id.replace(/[^a-zA-Z0-9._-]/g, '_')
+      const dstFolder = path.join(targetDir, safeFolderName)
+      if (existsSync(dstFolder)) {
+        rmSync(dstFolder, { recursive: true, force: true })
+      }
+      copyPluginDirClean(srcFolder, dstFolder)
+      seededState[bundled.id] = bundled.version
+      stateChanged = true
+      result.installed.push(`${bundled.id}@${bundled.version}`)
+    }
+  }
+
+  if (stateChanged) {
+    try {
+      mkdirSync(path.dirname(stateFilePath), { recursive: true })
+      writeFileSync(stateFilePath, JSON.stringify(seededState, null, 2), 'utf-8')
+    } catch {
+      // Ignore state persistence failure
+    }
+  }
+
+  return result
+}
+
 function seedDefaultPluginsIfNeeded(targetDir: string): void {
   if (seededDefaultPlugins || !app.isPackaged) return
   seededDefaultPlugins = true
 
   const defaultDir = path.join(process.resourcesPath, 'default-plugins')
-  if (!existsSync(defaultDir)) return
-
+  const statePath = path.join(app.getPath('userData'), 'seeded-plugins.json')
   try {
-    const existing = readdirSync(targetDir)
-    if (existing.length > 0) return
-
-    for (const entry of readdirSync(defaultDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-      cpSync(path.join(defaultDir, entry.name), path.join(targetDir, entry.name), {
-        recursive: true
-      })
-    }
+    syncBundledPluginsToDir(defaultDir, targetDir, statePath)
   } catch {
-    // Ignore seed failures gracefully
+    // Ignore seed/upgrade failures gracefully
   }
 }
 
