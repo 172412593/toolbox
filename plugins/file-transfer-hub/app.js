@@ -905,9 +905,11 @@ $('toggleSidebarBtn').onclick = () => {
   $('appShell').classList.toggle('sidebar-collapsed')
 }
 
+let searchTimer = null
 $('searchInput').oninput = (e) => {
   state.search = e.target.value
-  renderStage()
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => renderStage(), 80)
 }
 
 $('sortSelect').value = state.sort

@@ -24,28 +24,40 @@ export function SplitPane({
   const [ratio, setRatio] = useState(initialRatio)
   const [dragging, setDragging] = useState(false)
 
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      e.preventDefault()
-      setDragging(true)
-    },
-    []
-  )
+  const handlePointerDown = useCallback((e: React.PointerEvent) => {
+    e.preventDefault()
+    setDragging(true)
+  }, [])
 
   useEffect(() => {
     if (!dragging) return
 
-    const onPointerMove = (e: PointerEvent) => {
-      const rect = containerRef.current?.getBoundingClientRect()
-      if (!rect) return
+    const cachedRect = containerRef.current?.getBoundingClientRect()
+    if (!cachedRect) return
 
-      const total = direction === 'horizontal' ? rect.width : rect.height
+    let rafId: number | null = null
+    let latestClientX = 0
+    let latestClientY = 0
+
+    const flush = () => {
+      rafId = null
+      const total = direction === 'horizontal' ? cachedRect.width : cachedRect.height
       if (total <= 0) return
 
       const offset =
-        direction === 'horizontal' ? e.clientX - rect.left : e.clientY - rect.top
+        direction === 'horizontal'
+          ? latestClientX - cachedRect.left
+          : latestClientY - cachedRect.top
       const clampedPx = Math.min(Math.max(offset, minFirstPx), total - minSecondPx)
       setRatio(clampedPx / total)
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      latestClientX = e.clientX
+      latestClientY = e.clientY
+      if (rafId === null) {
+        rafId = requestAnimationFrame(flush)
+      }
     }
 
     const onPointerUp = () => {
@@ -54,10 +66,11 @@ export function SplitPane({
 
     document.body.style.userSelect = 'none'
     document.body.style.cursor = direction === 'horizontal' ? 'col-resize' : 'row-resize'
-    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointermove', onPointerMove, { passive: true })
     window.addEventListener('pointerup', onPointerUp)
 
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
       document.body.style.userSelect = ''
       document.body.style.cursor = ''
       window.removeEventListener('pointermove', onPointerMove)
@@ -79,7 +92,10 @@ export function SplitPane({
     >
       <div
         style={{ flexBasis: firstPct }}
-        className="flex min-h-0 min-w-0 shrink-0 grow-0 flex-col"
+        className={cn(
+          'flex min-h-0 min-w-0 shrink-0 grow-0 flex-col',
+          dragging && 'pointer-events-none'
+        )}
       >
         {first}
       </div>
@@ -98,7 +114,7 @@ export function SplitPane({
       >
         <div
           className={cn(
-            'rounded-full transition-all duration-150',
+            'rounded-full transition-colors duration-150',
             isHorizontal ? 'h-8 w-[3px]' : 'h-[3px] w-8',
             dragging
               ? 'bg-[var(--text-1)]'
@@ -107,7 +123,9 @@ export function SplitPane({
         />
       </div>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{second}</div>
+      <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', dragging && 'pointer-events-none')}>
+        {second}
+      </div>
     </div>
   )
 }

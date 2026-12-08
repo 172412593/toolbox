@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, LayoutGrid, List, Search, Star } from 'lucide-react'
 import type { PluginCategory } from '@shared/types'
 import { cn } from '../lib/cn'
@@ -15,13 +15,14 @@ interface HomeViewProps {
 
 const VIEW_MODE_KEY = 'toolbox.home.viewmode.v1'
 
-export function HomeView({
+export const HomeView = memo(function HomeView({
   plugins,
   favorites,
   onSelectPlugin,
   onToggleFavorite
 }: HomeViewProps) {
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [category, setCategory] = useState<PluginCategory | 'all'>('all')
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     return localStorage.getItem(VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'
@@ -73,7 +74,7 @@ export function HomeView({
   }, [plugins])
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = deferredQuery.trim().toLowerCase()
     return plugins.filter((item) => {
       if (category !== 'all' && item.manifest.category !== category) return false
       if (!q) return true
@@ -88,7 +89,7 @@ export function HomeView({
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [plugins, query, category])
+  }, [plugins, deferredQuery, category])
 
   const favoritePlugins = useMemo(
     () => plugins.filter((p) => favoriteSet.has(p.manifest.id)),
@@ -249,7 +250,7 @@ export function HomeView({
       </section>
     </div>
   )
-}
+})
 
 function ToolGridCard({
   plugin,
@@ -292,7 +293,7 @@ function ToolGridCard({
             }}
             title={isFavorite ? '取消收藏' : '加入收藏'}
             className={cn(
-              'flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-3)] transition-all hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] cursor-pointer',
+              'flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-3)] transition-[color,background-color,opacity] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] cursor-pointer',
               isFavorite ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
             )}
           >
@@ -323,7 +324,7 @@ function ToolGridCard({
           )}
         </div>
 
-        <ArrowUpRight className="h-3.5 w-3.5 -translate-x-0.5 text-[var(--text-3)] opacity-0 transition-all duration-150 group-hover:translate-x-0 group-hover:text-[var(--text-1)] group-hover:opacity-100" />
+        <ArrowUpRight className="h-3.5 w-3.5 -translate-x-0.5 text-[var(--text-3)] opacity-0 transition-[transform,opacity,color] duration-150 group-hover:translate-x-0 group-hover:text-[var(--text-1)] group-hover:opacity-100" />
       </div>
     </div>
   )

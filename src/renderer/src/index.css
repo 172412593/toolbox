@@ -157,11 +157,10 @@ pre,
   background-color: var(--surface-1);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--card-shadow);
+  contain: layout style;
   transition:
-    border-color 150ms ease,
-    background-color 150ms ease,
-    box-shadow 180ms ease,
-    transform 150ms ease;
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .surface-card:hover {

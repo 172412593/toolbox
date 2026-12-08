@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Cpu,
   FolderOpen,
@@ -65,6 +65,7 @@ export function CommandPalette({
   onOpenPluginsDir
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -241,10 +242,10 @@ export function CommandPalette({
   ])
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = deferredQuery.trim().toLowerCase()
     if (!q) return items
     return items.filter((item) => item.searchText.includes(q))
-  }, [items, query])
+  }, [items, deferredQuery])
 
   useEffect(() => {
     if (open) {
@@ -285,7 +286,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 pt-[14vh] backdrop-blur-[3px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/58 pt-[14vh]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}

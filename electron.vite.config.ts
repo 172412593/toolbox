@@ -26,6 +26,20 @@ export default defineConfig({
         '@shared': resolve('src/shared')
       }
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('@codemirror') || id.includes('@lezer')) return 'vendor-codemirror'
+            if (id.includes('lucide-react')) return 'vendor-icons'
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('\\react\\')) {
+              return 'vendor-react'
+            }
+          }
+        }
+      }
+    },
     plugins: [react(), tailwindcss()]
   }
 })

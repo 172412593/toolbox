@@ -304,7 +304,7 @@ function seedSampleMarketplacePlugins() {
           sha256,
           packageFile: pkgFile,
           files: inspected.files,
-          changelog: `同步更新至 v${inspected.manifest.version}（支持全局热键无参外部调用）`,
+          changelog: `同步更新至 v${inspected.manifest.version}`,
           updatedAt: now
         }
         changed = true

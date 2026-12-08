@@ -560,7 +560,10 @@ button, input, select, textarea {
   background: var(--tb-surface);
   overflow: hidden;
   cursor: grab;
-  transition: border-color 0.14s, transform 0.12s, box-shadow 0.14s;
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: 212px 180px;
+  transition: border-color 0.14s;
 }
 .file-card:hover {
   border-color: var(--tb-border-strong);
@@ -786,6 +789,9 @@ button, input, select, textarea {
   padding: 8px 12px;
   border-bottom: 1px solid var(--tb-border);
   cursor: grab;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
   transition: background 0.1s;
 }
 .list-row:last-child {
@@ -1039,8 +1045,7 @@ button, input, select, textarea {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(2px);
+  background: rgba(0, 0, 0, 0.6);
   display: none;
   align-items: center;
   justify-content: center;

@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import type { PluginCategory, PluginManifest } from '@shared/types'
 
 export interface PluginActionTrigger {
@@ -13,7 +13,9 @@ export interface BuiltinPluginComponentProps {
 
 export interface RegisteredPlugin {
   manifest: PluginManifest
-  component?: ComponentType<BuiltinPluginComponentProps>
+  component?:
+    | ComponentType<BuiltinPluginComponentProps>
+    | LazyExoticComponent<ComponentType<BuiltinPluginComponentProps>>
 }
 
 export const CATEGORY_META: Record<
@@ -40,9 +42,7 @@ const manifestModules = import.meta.glob<ManifestModule>('@plugins/*/manifest.ts
   eager: true
 })
 
-const componentModules = import.meta.glob<ComponentModule>('@plugins/*/index.tsx', {
-  eager: true
-})
+const componentLoaders = import.meta.glob<ComponentModule>('@plugins/*/index.tsx')
 
 function extractFolderKey(modulePath: string): string {
   const parts = modulePath.split('/')
@@ -50,11 +50,14 @@ function extractFolderKey(modulePath: string): string {
 }
 
 export function loadBuiltinPlugins(): RegisteredPlugin[] {
-  const componentByFolder = new Map<string, ComponentType<BuiltinPluginComponentProps>>()
+  const componentByFolder = new Map<
+    string,
+    LazyExoticComponent<ComponentType<BuiltinPluginComponentProps>>
+  >()
 
-  for (const [modPath, mod] of Object.entries(componentModules)) {
-    if (mod?.default) {
-      componentByFolder.set(extractFolderKey(modPath), mod.default)
+  for (const [modPath, loader] of Object.entries(componentLoaders)) {
+    if (loader) {
+      componentByFolder.set(extractFolderKey(modPath), lazy(loader))
     }
   }
 

@@ -541,7 +541,7 @@ export function PluginStudioModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[3px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -563,7 +563,7 @@ export function PluginStudioModal({
       <div className="relative flex h-[84vh] max-h-[740px] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-1)] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.7),var(--specular-top)]">
         {/* Drop Overlay inside modal */}
         {dragActive && (
-          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-[var(--canvas-bg)]/90 backdrop-blur-xs">
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-[var(--canvas-bg)]/94">
             <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--text-1)] px-10 py-8">
               <FileArchive className="h-7 w-7 text-[var(--text-1)]" />
               <div className="text-sm font-semibold text-[var(--text-1)]">

@@ -27,7 +27,7 @@ export function Button({
   return (
     <button
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed select-none whitespace-nowrap',
+        'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed select-none whitespace-nowrap',
         variant === 'primary' &&
           'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]',
         variant === 'secondary' &&
@@ -343,7 +343,7 @@ export function SegmentedControl<T extends string>({
             type="button"
             onClick={() => onChange(opt.value)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 cursor-pointer select-none',
+              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150 cursor-pointer select-none',
               active
                 ? 'bg-[var(--surface-1)] text-[var(--text-1)] shadow-xs border border-[var(--border-hairline)]'
                 : 'border border-transparent text-[var(--text-2)] hover:text-[var(--text-1)]'

@@ -94,11 +94,30 @@ export default function PythonLabPlugin() {
   const runIdRef = useRef<string | null>(null)
 
   useEffect(() => {
+    const queue: PythonStreamEvent[] = []
+    let rafId: number | null = null
+
+    const flush = () => {
+      rafId = null
+      if (queue.length === 0) return
+      const batch = queue.splice(0, queue.length)
+      setLogs((prev) => {
+        const merged = prev.concat(batch)
+        return merged.length > 1500 ? merged.slice(-1500) : merged
+      })
+    }
+
     const off = window.toolbox.python.onStream((event) => {
       if (event.runId !== runIdRef.current) return
-      setLogs((prev) => [...prev, event])
+      queue.push(event)
+      if (rafId === null) {
+        rafId = requestAnimationFrame(flush)
+      }
     })
-    return off
+    return () => {
+      off()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
   }, [])
 
   const selectPreset = (next: PresetId) => {

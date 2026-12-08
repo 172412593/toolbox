@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen, RefreshCw, Sparkles } from 'lucide-react'
 import type { FilePickOptions, PluginManifest } from '@shared/types'
 import type { PluginActionTrigger } from '../lib/plugin-registry'
@@ -39,7 +39,7 @@ function getCurrentHostTheme(): 'dark' | 'light' {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
 }
 
-export function CustomUiPluginHost({
+export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   manifest,
   actionTrigger,
   onFocusSelf
@@ -414,7 +414,7 @@ export function CustomUiPluginHost({
                 )
               }
             }}
-            className="absolute inset-0 z-30 flex items-center justify-center bg-black/35 p-6 backdrop-blur-[2px]"
+            className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-6"
           >
             <div className="pointer-events-none flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--text-1)] bg-[var(--surface-1)]/95 px-9 py-6 text-center shadow-2xl">
               <div className="text-sm font-semibold text-[var(--text-1)]">
@@ -429,4 +429,4 @@ export function CustomUiPluginHost({
       </div>
     </div>
   )
-}
+})

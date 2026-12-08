@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderOpen, Play, Square, Terminal } from 'lucide-react'
 import type {
   ExternalPluginRunResult,
@@ -8,10 +8,12 @@ import type {
 } from '@shared/types'
 import { cn } from '../lib/cn'
 import type { PluginActionTrigger } from '../lib/plugin-registry'
-import { CodeEditor } from './CodeEditor'
 import { CustomUiPluginHost } from './CustomUiPluginHost'
 import { SplitPane } from './SplitPane'
 import { TerminalConsole } from './TerminalConsole'
+
+const CodeEditor = lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })))
+const MAX_STREAM_EVENTS = 1500
 import {
   Button,
   Card,
@@ -46,7 +48,7 @@ function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> 
   return initial
 }
 
-export function ExternalPluginHost({
+export const ExternalPluginHost = memo(function ExternalPluginHost({
   manifest,
   actionTrigger,
   onFocusSelf
@@ -62,7 +64,7 @@ export function ExternalPluginHost({
   }
 
   return <SchemaExternalPluginHost manifest={manifest} actionTrigger={actionTrigger} />
-}
+})
 
 function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHostProps) {
   const fields = useMemo(() => manifest.uiSchema?.fields ?? [], [manifest])
@@ -111,11 +113,30 @@ function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHos
   }, [actionTrigger])
 
   useEffect(() => {
+    const queue: PythonStreamEvent[] = []
+    let rafId: number | null = null
+
+    const flush = () => {
+      rafId = null
+      if (queue.length === 0) return
+      const batch = queue.splice(0, queue.length)
+      setLogs((prev) => {
+        const merged = prev.concat(batch)
+        return merged.length > MAX_STREAM_EVENTS ? merged.slice(-MAX_STREAM_EVENTS) : merged
+      })
+    }
+
     const off = window.toolbox.python.onStream((event) => {
       if (event.runId !== activeRunIdRef.current) return
-      setLogs((prev) => [...prev, event])
+      queue.push(event)
+      if (rafId === null) {
+        rafId = requestAnimationFrame(flush)
+      }
     })
-    return off
+    return () => {
+      off()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
   }, [])
 
   const setFieldValue = (key: string, val: unknown) => {
@@ -387,16 +408,32 @@ function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHos
                       </div>
                       {nestedJson && (
                         <div className="min-h-[160px] flex-1 overflow-hidden rounded-lg border border-[var(--border-hairline)]">
-                          <CodeEditor value={nestedJson} language="json" readOnly />
+                          <Suspense
+                            fallback={
+                              <div className="flex h-full items-center justify-center bg-[var(--code-bg)] text-xs text-[var(--text-3)]">
+                                加载编辑器...
+                              </div>
+                            }
+                          >
+                            <CodeEditor value={nestedJson} language="json" readOnly />
+                          </Suspense>
                         </div>
                       )}
                     </div>
                   ) : (
-                    <CodeEditor
-                      value={formattedResultText || ''}
-                      language={runResult.result !== undefined ? 'json' : 'plain'}
-                      readOnly
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="flex h-full items-center justify-center bg-[var(--code-bg)] text-xs text-[var(--text-3)]">
+                          加载编辑器...
+                        </div>
+                      }
+                    >
+                      <CodeEditor
+                        value={formattedResultText || ''}
+                        language={runResult.result !== undefined ? 'json' : 'plain'}
+                        readOnly
+                      />
+                    </Suspense>
                   )}
                 </div>
               </Card>

@@ -2,7 +2,7 @@
   "id": "ext-file-transfer-hub",
   "name": "文件中转站",
   "description": "轻量桌面文件暂存架（仅存本地路径引用、零空间占用）：支持任意文件/文件夹拖入暂存、随时直接拖出到微信/网页/其他软件、一键复制文件 Ctrl+V 发送、智能分类与自定义分组、多选打包 ZIP 与实时预览",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "utility",
   "runtime": "node",
   "icon": "Layers",

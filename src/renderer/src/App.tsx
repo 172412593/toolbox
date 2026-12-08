@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Cpu,
   Download,
@@ -31,11 +31,29 @@ import { AuthModal } from './components/AuthModal'
 import { CommandPalette } from './components/CommandPalette'
 import { ExternalPluginHost } from './components/ExternalPluginHost'
 import { HomeView } from './components/HomeView'
-import { MarketplaceView } from './components/MarketplaceView'
-import { PluginManagerView } from './components/PluginManagerView'
-import { PluginStudioModal, type StudioTab } from './components/PluginStudioModal'
-import { SettingsView } from './components/SettingsView'
+import type { StudioTab } from './components/PluginStudioModal'
 import { Button, Kbd, RuntimeBadge } from './components/ui'
+
+const MarketplaceView = lazy(() =>
+  import('./components/MarketplaceView').then((m) => ({ default: m.MarketplaceView }))
+)
+const PluginManagerView = lazy(() =>
+  import('./components/PluginManagerView').then((m) => ({ default: m.PluginManagerView }))
+)
+const PluginStudioModal = lazy(() =>
+  import('./components/PluginStudioModal').then((m) => ({ default: m.PluginStudioModal }))
+)
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+)
+
+function ViewLoadingFallback() {
+  return (
+    <div className="flex h-full items-center justify-center text-xs text-[var(--text-3)]">
+      加载视图中...
+    </div>
+  )
+}
 import { cn } from './lib/cn'
 import { matchesAcceleratorEvent } from './lib/hotkeys'
 import { getPluginIcon } from './lib/icons'
@@ -869,59 +887,65 @@ export default function App() {
 
             {activeView.kind === 'market' && (
               <div className="h-full overflow-y-auto px-6 py-5">
-                <MarketplaceView
-                  auth={hubAuth}
-                  installedExternal={externalPlugins.map((p) => p.manifest)}
-                  initialAuthorFilter={activeView.filter}
-                  onRequireAuth={() => setAuthModalOpen(true)}
-                  onPluginInstalled={async (pluginId, pluginName) => {
-                    await loadExternal(false)
-                    showToast(`已从插件广场安装「${pluginName}」`)
-                    openPluginTab(pluginId)
-                  }}
-                  onOpenPlugin={openPluginTab}
-                />
+                <Suspense fallback={<ViewLoadingFallback />}>
+                  <MarketplaceView
+                    auth={hubAuth}
+                    installedExternal={externalPlugins.map((p) => p.manifest)}
+                    initialAuthorFilter={activeView.filter}
+                    onRequireAuth={() => setAuthModalOpen(true)}
+                    onPluginInstalled={async (pluginId, pluginName) => {
+                      await loadExternal(false)
+                      showToast(`已从插件广场安装「${pluginName}」`)
+                      openPluginTab(pluginId)
+                    }}
+                    onOpenPlugin={openPluginTab}
+                  />
+                </Suspense>
               </div>
             )}
 
             {activeView.kind === 'manager' && (
               <div className="h-full overflow-y-auto px-6 py-5">
-                <PluginManagerView
-                  plugins={allPlugins}
-                  pluginsDir={pluginsDir}
-                  externalErrors={externalErrors}
-                  pythonEnv={pythonEnv}
-                  updateStatus={updateStatus}
-                  reloading={reloading}
-                  onReloadPlugins={() => loadExternal(true)}
-                  onRefreshEnv={refreshPythonEnv}
-                  onCheckUpdate={handleManualCheckUpdate}
-                  onRestartUpdate={handleRestartToUpdate}
-                  onOpenPluginsDir={async () => {
-                    await window.toolbox.plugins.openPluginsDir()
-                  }}
-                  onOpenStudio={(tab) => openPluginStudio(tab)}
-                  onSelectPlugin={openPluginTab}
-                />
+                <Suspense fallback={<ViewLoadingFallback />}>
+                  <PluginManagerView
+                    plugins={allPlugins}
+                    pluginsDir={pluginsDir}
+                    externalErrors={externalErrors}
+                    pythonEnv={pythonEnv}
+                    updateStatus={updateStatus}
+                    reloading={reloading}
+                    onReloadPlugins={() => loadExternal(true)}
+                    onRefreshEnv={refreshPythonEnv}
+                    onCheckUpdate={handleManualCheckUpdate}
+                    onRestartUpdate={handleRestartToUpdate}
+                    onOpenPluginsDir={async () => {
+                      await window.toolbox.plugins.openPluginsDir()
+                    }}
+                    onOpenStudio={(tab) => openPluginStudio(tab)}
+                    onSelectPlugin={openPluginTab}
+                  />
+                </Suspense>
               </div>
             )}
 
             {activeView.kind === 'settings' && (
               <div className="h-full overflow-y-auto px-6 py-5">
-                <SettingsView
-                  plugins={allPlugins}
-                  hotkeysSnapshot={hotkeysSnapshot}
-                  theme={theme}
-                  updateStatus={updateStatus}
-                  onSaveHotkeys={handleSaveHotkeys}
-                  onTriggerHotkeyBinding={handleTriggerHotkeyBinding}
-                  onRunPluginAction={handleRunPluginAction}
-                  onChangeTheme={setTheme}
-                  onUpdateServerConfig={handleUpdateServerConfig}
-                  onCheckUpdate={handleManualCheckUpdate}
-                  onOpenPlugin={openPluginTab}
-                  onOpenStudio={() => openPluginStudio('prompt')}
-                />
+                <Suspense fallback={<ViewLoadingFallback />}>
+                  <SettingsView
+                    plugins={allPlugins}
+                    hotkeysSnapshot={hotkeysSnapshot}
+                    theme={theme}
+                    updateStatus={updateStatus}
+                    onSaveHotkeys={handleSaveHotkeys}
+                    onTriggerHotkeyBinding={handleTriggerHotkeyBinding}
+                    onRunPluginAction={handleRunPluginAction}
+                    onChangeTheme={setTheme}
+                    onUpdateServerConfig={handleUpdateServerConfig}
+                    onCheckUpdate={handleManualCheckUpdate}
+                    onOpenPlugin={openPluginTab}
+                    onOpenStudio={() => openPluginStudio('prompt')}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -931,23 +955,13 @@ export default function App() {
               const isVisible = activeView.kind === 'plugin' && activeView.id === tabId
               const actionTrigger = pluginActionTriggers[tabId] ?? null
               return (
-                <div
+                <MountedPluginPane
                   key={tabId}
-                  className={cn(
-                    'h-full w-full overflow-y-auto px-5 py-4',
-                    isVisible ? 'block' : 'hidden'
-                  )}
-                >
-                  {plugin.component ? (
-                    <plugin.component manifest={plugin.manifest} actionTrigger={actionTrigger} />
-                  ) : (
-                    <ExternalPluginHost
-                      manifest={plugin.manifest}
-                      actionTrigger={actionTrigger}
-                      onFocusSelf={() => openPluginTab(tabId)}
-                    />
-                  )}
-                </div>
+                  plugin={plugin}
+                  isVisible={isVisible}
+                  actionTrigger={actionTrigger}
+                  onFocusTab={openPluginTab}
+                />
               )
             })}
           </div>
@@ -1067,30 +1081,34 @@ export default function App() {
         onOpenMyPlugins={() => setActiveView({ kind: 'market', filter: 'mine' })}
       />
 
-      {/* AI Plugin Prompt / Drag Install / Export Modal */}
-      <PluginStudioModal
-        open={studioOpen}
-        initialTab={studioTab}
-        pendingDropPreview={dropPreview}
-        externalPlugins={externalPlugins.map((p) => p.manifest)}
-        onClose={() => {
-          setStudioOpen(false)
-          setDropPreview(null)
-        }}
-        onInstalled={async (pluginId, pluginName) => {
-          await loadExternal(false)
-          openPluginTab(pluginId)
-          showToast(`已安装并打开插件「${pluginName}」`)
-        }}
-        onUninstalled={async (pluginId) => {
-          closePluginTab(pluginId)
-          await loadExternal(false)
-        }}
-      />
+      {/* AI Plugin Prompt / Drag Install / Export Modal (Lazy-loaded so CodeMirror stays off startup chunk) */}
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <PluginStudioModal
+            open={studioOpen}
+            initialTab={studioTab}
+            pendingDropPreview={dropPreview}
+            externalPlugins={externalPlugins.map((p) => p.manifest)}
+            onClose={() => {
+              setStudioOpen(false)
+              setDropPreview(null)
+            }}
+            onInstalled={async (pluginId, pluginName) => {
+              await loadExternal(false)
+              openPluginTab(pluginId)
+              showToast(`已安装并打开插件「${pluginName}」`)
+            }}
+            onUninstalled={async (pluginId) => {
+              closePluginTab(pluginId)
+              await loadExternal(false)
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Global Plugin Drop Overlay (for non-media views) */}
       {globalPluginDrag && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/50">
           <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--text-1)] bg-[var(--surface-1)] px-10 py-7 shadow-2xl">
             <FileArchive className="h-7 w-7 text-[var(--text-1)]" />
             <div className="text-sm font-semibold text-[var(--text-1)]">
@@ -1169,7 +1187,46 @@ export default function App() {
   )
 }
 
-function SidebarPluginRow({
+const MountedPluginPane = memo(function MountedPluginPane({
+  plugin,
+  isVisible,
+  actionTrigger,
+  onFocusTab
+}: {
+  plugin: RegisteredPlugin
+  isVisible: boolean
+  actionTrigger: PluginActionTrigger | null
+  onFocusTab: (pluginId: string) => void
+}) {
+  const handleFocusSelf = useCallback(
+    () => onFocusTab(plugin.manifest.id),
+    [onFocusTab, plugin.manifest.id]
+  )
+  const BuiltinComp = plugin.component
+
+  return (
+    <div
+      className={cn(
+        'h-full w-full overflow-y-auto px-5 py-4 [contain:layout_style]',
+        isVisible ? 'block' : 'hidden'
+      )}
+    >
+      {BuiltinComp ? (
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <BuiltinComp manifest={plugin.manifest} actionTrigger={actionTrigger} />
+        </Suspense>
+      ) : (
+        <ExternalPluginHost
+          manifest={plugin.manifest}
+          actionTrigger={actionTrigger}
+          onFocusSelf={handleFocusSelf}
+        />
+      )}
+    </div>
+  )
+})
+
+const SidebarPluginRow = memo(function SidebarPluginRow({
   plugin,
   active,
   isOpen,
@@ -1213,4 +1270,4 @@ function SidebarPluginRow({
       )}
     </button>
   )
-}
+})

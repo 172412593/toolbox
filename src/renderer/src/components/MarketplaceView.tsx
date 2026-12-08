@@ -465,7 +465,7 @@ export function MarketplaceView({
       {/* Publish Plugin Modal */}
       {publishOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[3px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/62 p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setPublishOpen(false)
           }}
