@@ -55,6 +55,29 @@ export interface PluginActionManifest {
   focusWindow?: boolean
 }
 
+export interface PluginMcpToolManifest {
+  /** Plugin-local tool identifier (1-48 chars: letters, digits, _ or -) */
+  name: string
+  /** Optional display title in Settings & MCP tool annotations */
+  title?: string
+  /** Natural language description telling AI when & how to call this tool */
+  description: string
+  /** JSON Schema (type: "object") for arguments; optional if fromUiSchema is true */
+  inputSchema?: Record<string, unknown>
+  /** Derive inputSchema automatically from manifest.uiSchema.fields */
+  fromUiSchema?: boolean
+  /** Fixed fields merged with highest priority over AI arguments (e.g. { action: "list" }) */
+  fixedInput?: Record<string, unknown>
+  /** Optional dedicated script path relative to plugin dir (defaults to pythonScript / nodeScript) */
+  script?: string
+  /** Hint: tool does not modify files or external state (enabled by default once MCP is on) */
+  readOnly?: boolean
+  /** Hint: tool may delete/overwrite data */
+  destructive?: boolean
+  /** Optional execution timeout in ms (default 60000, max 600000) */
+  timeoutMs?: number
+}
+
 export interface PluginManifest {
   id: string
   name: string
@@ -72,6 +95,61 @@ export interface PluginManifest {
   nodeScript?: string
   uiSchema?: PluginUiSchema
   actions?: PluginActionManifest[]
+  mcpTools?: PluginMcpToolManifest[]
+}
+
+export interface McpServerConfig {
+  enabled: boolean
+  port: number
+  requireAuth: boolean
+  authToken: string
+  /** Exposed tool name -> explicit enabled/disabled override */
+  toolOverrides: Record<string, boolean>
+}
+
+export interface McpExposedToolInfo {
+  exposedName: string
+  toolName: string
+  pluginId: string
+  pluginName: string
+  pluginIcon: string
+  pluginRuntime: PluginRuntime
+  title: string
+  description: string
+  inputSchema: Record<string, unknown>
+  readOnly: boolean
+  destructive: boolean
+  timeoutMs: number
+  enabled: boolean
+  defaultEnabled: boolean
+}
+
+export interface McpCallLogEntry {
+  id: string
+  timestamp: number
+  exposedName: string
+  pluginId: string
+  pluginName: string
+  ok: boolean
+  durationMs: number
+  argsSummary: string
+  resultSummary?: string
+  error?: string
+  clientName?: string
+}
+
+export interface McpServerSnapshot {
+  config: McpServerConfig
+  running: boolean
+  endpointUrl: string
+  error?: string | null
+  activeCalls: number
+  lastActiveTool?: string | null
+  connectedClients: number
+  tools: McpExposedToolInfo[]
+  enabledToolsCount: number
+  totalToolsCount: number
+  recentLogs: McpCallLogEntry[]
 }
 
 export type HotkeyScope = 'global' | 'app'
@@ -303,6 +381,7 @@ export interface ExternalPluginRunRequest {
   runId: string
   input: Record<string, unknown>
   engine?: 'auto' | 'uv' | 'python'
+  scriptOverride?: string
 }
 
 export interface ExternalPluginRunResult {
@@ -617,5 +696,25 @@ export interface ToolboxAPI {
     }) => Promise<HubPublishResult>
     installMarketPlugin: (pluginId: string) => Promise<PluginInstallResult>
     deleteMarketPlugin: (pluginId: string) => Promise<{ ok: boolean; error?: string }>
+  }
+  mcp: {
+    getSnapshot: () => Promise<McpServerSnapshot>
+    updateConfig: (patch: {
+      enabled?: boolean
+      port?: number
+      requireAuth?: boolean
+      regenerateToken?: boolean
+    }) => Promise<McpServerSnapshot>
+    setToolEnabled: (exposedName: string, enabled: boolean) => Promise<McpServerSnapshot>
+    setPluginToolsEnabled: (pluginId: string, enabled: boolean) => Promise<McpServerSnapshot>
+    clearLogs: () => Promise<McpServerSnapshot>
+    testTool: (
+      exposedName: string,
+      args?: Record<string, unknown>
+    ) => Promise<{ ok: boolean; durationMs: number; content?: unknown[]; error?: string }>
+    onStatus: (listener: (snapshot: McpServerSnapshot) => void) => () => void
+    onPluginDataChanged: (
+      listener: (payload: { pluginId: string; toolName: string }) => void
+    ) => () => void
   }
 }

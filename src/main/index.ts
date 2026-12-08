@@ -5,6 +5,7 @@ import { Readable } from 'node:stream'
 import { registerIpcHandlers } from './ipc'
 import { getExternalPluginDirById } from './services/external-plugins'
 import { disposeHotkeyService } from './services/hotkey-service'
+import { disposeMcpService } from './services/mcp-server'
 import { consumePendingCaptureSource } from './services/media-service'
 import { stopAutoUpdater } from './services/updater-service'
 
@@ -179,6 +180,7 @@ html, body {
   var themeListeners = new Set();
   var actionListeners = new Set();
   var filesDropListeners = new Set();
+  var mcpDataListeners = new Set();
   var pendingActions = [];
   var currentTheme = 'dark';
   var seq = 0;
@@ -210,6 +212,8 @@ html, body {
       }
     } else if (msg.type === 'filesDrop' && Array.isArray(msg.paths)) {
       filesDropListeners.forEach(function (fn) { try { fn(msg.paths); } catch (e) {} });
+    } else if (msg.type === 'mcpDataChanged') {
+      mcpDataListeners.forEach(function (fn) { try { fn(msg.toolName || ''); } catch (e) {} });
     }
   });
 
@@ -278,6 +282,10 @@ html, body {
         });
       }
       return function () { actionListeners.delete(cb); };
+    },
+    onMcpDataChanged: function (cb) {
+      mcpDataListeners.add(cb);
+      return function () { mcpDataListeners.delete(cb); };
     }
   };
 
@@ -448,10 +456,12 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   disposeHotkeyService()
+  void disposeMcpService()
 })
 
 app.on('window-all-closed', () => {
   disposeHotkeyService()
+  void disposeMcpService()
   stopAutoUpdater()
   if (process.platform !== 'darwin') {
     app.quit()

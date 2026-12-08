@@ -12,7 +12,9 @@ import type {
   PluginActionManifest,
   PluginInstallResult,
   PluginManifest,
+  PluginMcpToolManifest,
   PluginPackagePreview,
+  PluginUiSchema,
   PythonStreamEvent
 } from '@shared/types'
 import { getBundledBinDir } from './bin-resolver'
@@ -237,6 +239,99 @@ function normalizeActions(rawActions: unknown): PluginActionManifest[] | undefin
   return out.length > 0 ? out : undefined
 }
 
+function deriveSchemaFromUiSchema(uiSchema?: PluginUiSchema): Record<string, unknown> {
+  const properties: Record<string, Record<string, unknown>> = {}
+  const required: string[] = []
+  for (const field of uiSchema?.fields ?? []) {
+    const descParts = [field.label, field.description, field.placeholder].filter(Boolean)
+    const prop: Record<string, unknown> = {
+      description: descParts.join(' — ')
+    }
+    if (field.type === 'number') {
+      prop.type = 'number'
+    } else if (field.type === 'boolean') {
+      prop.type = 'boolean'
+    } else {
+      prop.type = 'string'
+      if (field.type === 'select' && Array.isArray(field.options) && field.options.length > 0) {
+        prop.enum = field.options.map((o) => o.value)
+      }
+    }
+    if (field.defaultValue !== undefined) {
+      prop.default = field.defaultValue
+    }
+    properties[field.key] = prop
+    if (field.required) {
+      required.push(field.key)
+    }
+  }
+  const schema: Record<string, unknown> = {
+    type: 'object',
+    properties
+  }
+  if (required.length > 0) {
+    schema.required = required
+  }
+  return schema
+}
+
+function normalizeMcpTools(
+  rawTools: unknown,
+  uiSchema?: PluginUiSchema
+): PluginMcpToolManifest[] | undefined {
+  if (!Array.isArray(rawTools) || rawTools.length === 0) return undefined
+  const seen = new Set<string>()
+  const out: PluginMcpToolManifest[] = []
+  for (const item of rawTools) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const name = String(rec.name || '').trim()
+    const description = String(rec.description || '').trim()
+    if (!name || !description || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(name) || seen.has(name)) {
+      continue
+    }
+    seen.add(name)
+    const fromUiSchema = Boolean(rec.fromUiSchema)
+    let inputSchema: Record<string, unknown>
+    if (rec.inputSchema && typeof rec.inputSchema === 'object' && !Array.isArray(rec.inputSchema)) {
+      inputSchema = {
+        type: 'object',
+        ...(rec.inputSchema as Record<string, unknown>)
+      }
+    } else if (fromUiSchema || uiSchema?.fields?.length) {
+      inputSchema = deriveSchemaFromUiSchema(uiSchema)
+    } else {
+      inputSchema = { type: 'object', properties: {} }
+    }
+
+    const fixedInput =
+      rec.fixedInput && typeof rec.fixedInput === 'object' && !Array.isArray(rec.fixedInput)
+        ? (rec.fixedInput as Record<string, unknown>)
+        : undefined
+    const script =
+      typeof rec.script === 'string' && rec.script.trim() ? rec.script.trim() : undefined
+    const rawTimeout = typeof rec.timeoutMs === 'number' ? rec.timeoutMs : undefined
+    const timeoutMs =
+      rawTimeout && Number.isFinite(rawTimeout)
+        ? Math.min(Math.max(Math.round(rawTimeout), 3000), 600_000)
+        : undefined
+
+    out.push({
+      name,
+      title: typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : undefined,
+      description,
+      inputSchema,
+      fromUiSchema: fromUiSchema || undefined,
+      fixedInput,
+      script,
+      readOnly: typeof rec.readOnly === 'boolean' ? rec.readOnly : false,
+      destructive: typeof rec.destructive === 'boolean' ? rec.destructive : false,
+      timeoutMs
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
 function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): PluginManifest {
   if (!raw.id || !raw.name || !raw.description) {
     throw new Error('manifest.json 缺少必填字段 (id / name / description)')
@@ -274,7 +369,8 @@ function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): Plug
     pythonScript: raw.pythonScript,
     nodeScript: raw.nodeScript,
     uiSchema: raw.uiSchema,
-    actions: normalizeActions(raw.actions)
+    actions: normalizeActions(raw.actions),
+    mcpTools: normalizeMcpTools(raw.mcpTools, raw.uiSchema)
   }
 }
 
@@ -370,6 +466,14 @@ function validateRequiredFiles(manifest: PluginManifest, files: Map<string, Uint
     const cleanScript = assertSafeRelativeFile(manifest.nodeScript)
     if (!files.has(cleanScript)) {
       throw new Error(`插件包缺少 Node 入口脚本: ${cleanScript}`)
+    }
+  }
+  for (const tool of manifest.mcpTools ?? []) {
+    if (tool.script) {
+      const cleanScript = assertSafeRelativeFile(tool.script)
+      if (!files.has(cleanScript)) {
+        throw new Error(`插件包缺少 MCP 工具脚本: ${cleanScript}`)
+      }
     }
   }
 }
@@ -849,6 +953,10 @@ export function getCachedExternalPluginById(pluginId: string): PluginManifest | 
   return cachedPlugins.find((item) => item.id === pluginId) ?? null
 }
 
+export function getCachedExternalPlugins(): PluginManifest[] {
+  return cachedPlugins
+}
+
 export async function runExternalPlugin(
   request: ExternalPluginRunRequest,
   onStream: (event: PythonStreamEvent) => void
@@ -870,8 +978,11 @@ export async function runExternalPlugin(
   }
 
   try {
-    if (plugin.runtime === 'python' && plugin.pythonScript) {
-      const scriptPath = resolveSafeScript(plugin.dirPath, plugin.pythonScript)
+    if (plugin.runtime === 'python' && (request.scriptOverride || plugin.pythonScript)) {
+      const scriptPath = resolveSafeScript(
+        plugin.dirPath,
+        request.scriptOverride || plugin.pythonScript!
+      )
       const res = await runPython(
         {
           runId: request.runId,
@@ -895,8 +1006,11 @@ export async function runExternalPlugin(
       }
     }
 
-    if (plugin.runtime === 'node' && plugin.nodeScript) {
-      const scriptPath = resolveSafeScript(plugin.dirPath, plugin.nodeScript)
+    if (plugin.runtime === 'node' && (request.scriptOverride || plugin.nodeScript)) {
+      const scriptPath = resolveSafeScript(
+        plugin.dirPath,
+        request.scriptOverride || plugin.nodeScript!
+      )
       return await runNodeScript(
         request.runId,
         scriptPath,

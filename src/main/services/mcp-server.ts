@@ -1,0 +1,1055 @@
+import { app } from 'electron'
+import crypto from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import path from 'node:path'
+import type {
+  McpCallLogEntry,
+  McpExposedToolInfo,
+  McpServerConfig,
+  McpServerSnapshot,
+  PluginManifest,
+  PluginMcpToolManifest
+} from '@shared/types'
+import { getCachedExternalPlugins, runExternalPlugin, scanExternalPlugins } from './external-plugins'
+import { cancelRun } from './python-runner'
+
+const DEFAULT_PORT = 17891
+const DEFAULT_TIMEOUT_MS = 60_000
+const MAX_BODY_BYTES = 8 * 1024 * 1024
+const MAX_LOGS = 60
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
+const DEFAULT_PROTOCOL_VERSION = '2025-03-26'
+
+interface ResolvedToolEntry {
+  info: McpExposedToolInfo
+  plugin: PluginManifest
+  tool: PluginMcpToolManifest
+}
+
+interface McpSession {
+  id: string
+  clientName: string
+  protocolVersion: string
+  createdAt: number
+  sseRes?: ServerResponse
+  keepAliveTimer?: ReturnType<typeof setInterval>
+}
+
+interface JsonRpcRequest {
+  jsonrpc?: string
+  id?: string | number | null
+  method?: string
+  params?: Record<string, unknown>
+}
+
+type StatusEmitter = (snapshot: McpServerSnapshot) => void
+type PluginDataChangedEmitter = (payload: { pluginId: string; toolName: string }) => void
+
+let statusEmitter: StatusEmitter = () => undefined
+let pluginDataChangedEmitter: PluginDataChangedEmitter = () => undefined
+
+let config: McpServerConfig | null = null
+let server: http.Server | null = null
+let serverRunning = false
+let serverError: string | null = null
+let activeCalls = 0
+let lastActiveTool: string | null = null
+let recentLogs: McpCallLogEntry[] = []
+const sessions = new Map<string, McpSession>()
+let initialized = false
+
+function getConfigPath(): string {
+  return path.join(app.getPath('userData'), 'mcp-config.json')
+}
+
+function generateAuthToken(): string {
+  return `tb_mcp_${crypto.randomBytes(18).toString('base64url')}`
+}
+
+function createDefaultConfig(): McpServerConfig {
+  return {
+    enabled: true,
+    port: DEFAULT_PORT,
+    requireAuth: false,
+    authToken: generateAuthToken(),
+    toolOverrides: {}
+  }
+}
+
+function loadConfig(): McpServerConfig {
+  if (config) return config
+  const defaults = createDefaultConfig()
+  const filePath = getConfigPath()
+  if (!existsSync(filePath)) {
+    config = defaults
+    saveConfig(config)
+    return config
+  }
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf-8')) as Partial<McpServerConfig>
+    const port =
+      typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 1024 && raw.port <= 65535
+        ? raw.port
+        : DEFAULT_PORT
+    const toolOverrides: Record<string, boolean> = {}
+    if (raw.toolOverrides && typeof raw.toolOverrides === 'object' && !Array.isArray(raw.toolOverrides)) {
+      for (const [k, v] of Object.entries(raw.toolOverrides)) {
+        if (typeof v === 'boolean') toolOverrides[k] = v
+      }
+    }
+    config = {
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+      port,
+      requireAuth: typeof raw.requireAuth === 'boolean' ? raw.requireAuth : false,
+      authToken:
+        typeof raw.authToken === 'string' && raw.authToken.trim().length >= 8
+          ? raw.authToken.trim()
+          : defaults.authToken,
+      toolOverrides
+    }
+  } catch {
+    config = defaults
+  }
+  return config
+}
+
+function saveConfig(next: McpServerConfig): void {
+  const filePath = getConfigPath()
+  try {
+    mkdirSync(path.dirname(filePath), { recursive: true })
+    writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf-8')
+  } catch {
+    // Ignore disk persistence errors
+  }
+}
+
+function toPluginSlug(pluginId: string): string {
+  const stripped = pluginId.replace(/^ext[-_]/i, '')
+  const normalized = stripped
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase()
+  return normalized || 'plugin'
+}
+
+function buildExposedToolName(pluginId: string, toolName: string, used: Set<string>): string {
+  const slug = toPluginSlug(pluginId)
+  const cleanTool = toolName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'tool'
+  let candidate = `${slug}__${cleanTool}`.slice(0, 64)
+  if (!used.has(candidate)) {
+    used.add(candidate)
+    return candidate
+  }
+  let idx = 2
+  while (used.has(`${candidate.slice(0, 60)}_${idx}`)) idx++
+  candidate = `${candidate.slice(0, 60)}_${idx}`
+  used.add(candidate)
+  return candidate
+}
+
+function resolveAllDeclaredTools(): ResolvedToolEntry[] {
+  const cfg = loadConfig()
+  const plugins = getCachedExternalPlugins()
+  const usedNames = new Set<string>()
+  const entries: ResolvedToolEntry[] = []
+
+  for (const plugin of plugins) {
+    if (!plugin.mcpTools || plugin.mcpTools.length === 0) continue
+    if (plugin.runtime !== 'python' && plugin.runtime !== 'node') continue
+
+    for (const tool of plugin.mcpTools) {
+      const exposedName = buildExposedToolName(plugin.id, tool.name, usedNames)
+      const readOnly = Boolean(tool.readOnly)
+      const destructive = Boolean(tool.destructive)
+      // Safe-by-default: read-only tools default ON, write/destructive tools require explicit opt-in
+      const defaultEnabled = readOnly && !destructive
+      const override = cfg.toolOverrides[exposedName]
+      const enabled = typeof override === 'boolean' ? override : defaultEnabled
+
+      entries.push({
+        plugin,
+        tool,
+        info: {
+          exposedName,
+          toolName: tool.name,
+          pluginId: plugin.id,
+          pluginName: plugin.name,
+          pluginIcon: plugin.icon,
+          pluginRuntime: plugin.runtime,
+          title: tool.title || tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
+          readOnly,
+          destructive,
+          timeoutMs: tool.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          enabled,
+          defaultEnabled
+        }
+      })
+    }
+  }
+
+  return entries
+}
+
+function getEndpointUrl(port: number): string {
+  return `http://127.0.0.1:${port}/mcp`
+}
+
+export function getMcpSnapshot(): McpServerSnapshot {
+  const cfg = loadConfig()
+  const resolved = resolveAllDeclaredTools()
+  const tools = resolved.map((r) => r.info)
+  const enabledToolsCount = tools.filter((t) => t.enabled).length
+
+  return {
+    config: { ...cfg, toolOverrides: { ...cfg.toolOverrides } },
+    running: serverRunning,
+    endpointUrl: getEndpointUrl(cfg.port),
+    error: serverError,
+    activeCalls,
+    lastActiveTool,
+    connectedClients: sessions.size,
+    tools,
+    enabledToolsCount,
+    totalToolsCount: tools.length,
+    recentLogs: recentLogs.slice(0, MAX_LOGS)
+  }
+}
+
+function emitStatus(): void {
+  statusEmitter(getMcpSnapshot())
+}
+
+function pushLog(entry: McpCallLogEntry): void {
+  recentLogs = [entry, ...recentLogs].slice(0, MAX_LOGS)
+}
+
+function summarizeValue(val: unknown, maxLen = 140): string {
+  if (val === undefined || val === null) return ''
+  let text = ''
+  if (typeof val === 'string') {
+    text = val
+  } else {
+    try {
+      text = JSON.stringify(val)
+    } catch {
+      text = String(val)
+    }
+  }
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen)}…` : singleLine
+}
+
+function broadcastToolsListChanged(): void {
+  const payload = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'notifications/tools/list_changed'
+  })
+  for (const sess of sessions.values()) {
+    if (sess.sseRes && !sess.sseRes.writableEnded) {
+      try {
+        sess.sseRes.write(`event: message\ndata: ${payload}\n\n`)
+      } catch {
+        // Ignore broken SSE stream
+      }
+    }
+  }
+}
+
+function isSafeHostHeader(hostHeader: string | undefined, expectedPort: number): boolean {
+  if (!hostHeader) return true
+  const normalized = hostHeader.trim().toLowerCase()
+  return (
+    normalized === `127.0.0.1:${expectedPort}` ||
+    normalized === `localhost:${expectedPort}` ||
+    normalized === `[::1]:${expectedPort}` ||
+    normalized === '127.0.0.1' ||
+    normalized === 'localhost'
+  )
+}
+
+function isSafeOriginHeader(originHeader: string | undefined): boolean {
+  // Native MCP clients (Antigravity, Claude Code, Cursor, Codex, CLI) normally omit Origin
+  if (!originHeader || originHeader === 'null') return true
+  try {
+    const u = new URL(originHeader)
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1'
+  } catch {
+    return false
+  }
+}
+
+function verifyBearerAuth(req: IncomingMessage, cfg: McpServerConfig): boolean {
+  if (!cfg.requireAuth) return true
+  const authHeader = String(req.headers.authorization || '').trim()
+  const altToken = String(req.headers['x-mcp-token'] || '').trim()
+  const provided = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : altToken
+  if (!provided || !cfg.authToken) return false
+  const a = Buffer.from(provided, 'utf-8')
+  const b = Buffer.from(cfg.authToken, 'utf-8')
+  if (a.length !== b.length) return false
+  return crypto.timingSafeEqual(a, b)
+}
+
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders?: Record<string, string>
+): void {
+  const json = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...(extraHeaders ?? {})
+  })
+  res.end(json)
+}
+
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error('Request payload too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf-8').trim()
+      if (!raw) {
+        resolve({})
+        return
+      }
+      try {
+        resolve(JSON.parse(raw))
+      } catch {
+        reject(new Error('Invalid JSON body'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function formatResultAsMcpContent(
+  result: unknown,
+  stdout: string
+): Array<{ type: string; [key: string]: unknown }> {
+  if (result && typeof result === 'object' && !Array.isArray(result)) {
+    const rec = result as Record<string, unknown>
+    if (Array.isArray(rec._mcpContent) && rec._mcpContent.length > 0) {
+      const valid = rec._mcpContent.filter(
+        (item): item is { type: string; [key: string]: unknown } =>
+          Boolean(item) && typeof item === 'object' && typeof (item as { type?: unknown }).type === 'string'
+      )
+      if (valid.length > 0) return valid
+    }
+  }
+
+  if (result !== undefined) {
+    return [
+      {
+        type: 'text',
+        text: typeof result === 'string' ? result : JSON.stringify(result, null, 2)
+      }
+    ]
+  }
+
+  const trimmedStdout = stdout.trim()
+  return [{ type: 'text', text: trimmedStdout || 'OK' }]
+}
+
+async function executeResolvedTool(
+  entry: ResolvedToolEntry,
+  args: Record<string, unknown>,
+  clientName?: string
+): Promise<{
+  ok: boolean
+  durationMs: number
+  content: Array<{ type: string; [key: string]: unknown }>
+  error?: string
+}> {
+  const startTime = Date.now()
+  const runId = `mcp_${entry.plugin.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`
+  const mergedInput: Record<string, unknown> = {
+    ...args,
+    ...(entry.tool.fixedInput ?? {}),
+    __mcp: {
+      exposedName: entry.info.exposedName,
+      toolName: entry.tool.name,
+      clientName: clientName || 'external-ai'
+    }
+  }
+
+  activeCalls++
+  lastActiveTool = entry.info.exposedName
+  emitStatus()
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+  let timedOut = false
+  const timeoutMs = entry.info.timeoutMs
+
+  try {
+    const runPromise = runExternalPlugin(
+      {
+        pluginId: entry.plugin.id,
+        runId,
+        input: mergedInput,
+        engine: 'auto',
+        scriptOverride: entry.tool.script
+      },
+      () => undefined
+    )
+
+    const res = await new Promise<Awaited<typeof runPromise>>((resolve) => {
+      timeoutHandle = setTimeout(() => {
+        timedOut = true
+        cancelRun(runId)
+      }, timeoutMs)
+      runPromise.then(resolve).catch((err) => {
+        resolve({
+          runId,
+          ok: false,
+          durationMs: Date.now() - startTime,
+          stdout: '',
+          stderr: '',
+          error: err instanceof Error ? err.message : String(err)
+        })
+      })
+    })
+
+    if (timeoutHandle) clearTimeout(timeoutHandle)
+    const durationMs = Date.now() - startTime
+
+    if (timedOut) {
+      const error = `工具执行超时（超过 ${Math.round(timeoutMs / 1000)}s 已中止）`
+      pushLog({
+        id: runId,
+        timestamp: Date.now(),
+        exposedName: entry.info.exposedName,
+        pluginId: entry.plugin.id,
+        pluginName: entry.plugin.name,
+        ok: false,
+        durationMs,
+        argsSummary: summarizeValue(args),
+        error,
+        clientName
+      })
+      return {
+        ok: false,
+        durationMs,
+        content: [{ type: 'text', text: error }],
+        error
+      }
+    }
+
+    if (!res.ok) {
+      const error = res.error || res.stderr.trim() || '插件脚本执行失败'
+      pushLog({
+        id: runId,
+        timestamp: Date.now(),
+        exposedName: entry.info.exposedName,
+        pluginId: entry.plugin.id,
+        pluginName: entry.plugin.name,
+        ok: false,
+        durationMs,
+        argsSummary: summarizeValue(args),
+        error,
+        clientName
+      })
+      return {
+        ok: false,
+        durationMs,
+        content: [{ type: 'text', text: error }],
+        error
+      }
+    }
+
+    const content = formatResultAsMcpContent(res.result, res.stdout)
+    const firstText = content.find((c) => c.type === 'text' && typeof c.text === 'string')?.text
+    pushLog({
+      id: runId,
+      timestamp: Date.now(),
+      exposedName: entry.info.exposedName,
+      pluginId: entry.plugin.id,
+      pluginName: entry.plugin.name,
+      ok: true,
+      durationMs,
+      argsSummary: summarizeValue(args),
+      resultSummary: summarizeValue(firstText ?? res.result ?? 'OK'),
+      clientName
+    })
+
+    // Notify open plugin UI to refresh when a non-readOnly MCP tool mutates plugin state
+    if (!entry.info.readOnly) {
+      pluginDataChangedEmitter({
+        pluginId: entry.plugin.id,
+        toolName: entry.tool.name
+      })
+    }
+
+    return { ok: true, durationMs, content }
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle)
+    activeCalls = Math.max(0, activeCalls - 1)
+    if (activeCalls === 0) lastActiveTool = null
+    emitStatus()
+  }
+}
+
+async function handleJsonRpcMessage(
+  msg: JsonRpcRequest,
+  session: McpSession | undefined
+): Promise<{ response: Record<string, unknown> | null; newSession?: McpSession }> {
+  const id = msg.id ?? null
+  const method = String(msg.method || '')
+  const params =
+    msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {}
+
+  // Notifications have no id and expect HTTP 202 with no JSON-RPC response body
+  if (msg.id === undefined && method.startsWith('notifications/')) {
+    return { response: null }
+  }
+
+  if (method === 'initialize') {
+    const requestedVersion =
+      typeof params.protocolVersion === 'string' ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION
+    const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
+      ? requestedVersion
+      : DEFAULT_PROTOCOL_VERSION
+    const clientInfo =
+      params.clientInfo && typeof params.clientInfo === 'object'
+        ? (params.clientInfo as Record<string, unknown>)
+        : {}
+    const clientName =
+      typeof clientInfo.name === 'string' && clientInfo.name.trim()
+        ? clientInfo.name.trim()
+        : 'MCP Client'
+
+    const sessId = crypto.randomUUID()
+    const newSession: McpSession = {
+      id: sessId,
+      clientName,
+      protocolVersion: negotiatedVersion,
+      createdAt: Date.now()
+    }
+    sessions.set(sessId, newSession)
+    emitStatus()
+
+    return {
+      newSession,
+      response: {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: negotiatedVersion,
+          capabilities: {
+            tools: { listChanged: true }
+          },
+          serverInfo: {
+            name: 'ToolBox',
+            version: app.getVersion()
+          },
+          instructions:
+            'ToolBox local desktop plugin MCP hub. Only tools enabled by the user in ToolBox Settings are exposed here.'
+        }
+      }
+    }
+  }
+
+  if (method === 'ping') {
+    return {
+      response: { jsonrpc: '2.0', id, result: {} }
+    }
+  }
+
+  if (method === 'tools/list') {
+    if (getCachedExternalPlugins().length === 0) {
+      await scanExternalPlugins()
+    }
+    const enabledEntries = resolveAllDeclaredTools().filter((e) => e.info.enabled)
+    const tools = enabledEntries.map(({ info }) => ({
+      name: info.exposedName,
+      description: `[${info.pluginName}] ${info.description}`,
+      inputSchema: info.inputSchema,
+      annotations: {
+        title: `${info.pluginName}: ${info.title}`,
+        readOnlyHint: info.readOnly,
+        destructiveHint: info.destructive,
+        openWorldHint: false
+      }
+    }))
+    return {
+      response: {
+        jsonrpc: '2.0',
+        id,
+        result: { tools }
+      }
+    }
+  }
+
+  if (method === 'tools/call') {
+    const requestedName = typeof params.name === 'string' ? params.name.trim() : ''
+    const rawArgs = params.arguments
+    const args =
+      rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : {}
+
+    if (!requestedName) {
+      return {
+        response: {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Missing required parameter: name' }
+        }
+      }
+    }
+
+    if (getCachedExternalPlugins().length === 0) {
+      await scanExternalPlugins()
+    }
+    const entry = resolveAllDeclaredTools().find((e) => e.info.exposedName === requestedName)
+    if (!entry) {
+      return {
+        response: {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: `Unknown tool: ${requestedName}` }
+        }
+      }
+    }
+    if (!entry.info.enabled) {
+      return {
+        response: {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32602,
+            message: `Tool "${requestedName}" is disabled in ToolBox Settings. Ask the user to enable it first.`
+          }
+        }
+      }
+    }
+
+    const exec = await executeResolvedTool(entry, args, session?.clientName)
+    return {
+      response: {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: exec.content,
+          isError: !exec.ok
+        }
+      }
+    }
+  }
+
+  if (method === 'resources/list') {
+    return { response: { jsonrpc: '2.0', id, result: { resources: [] } } }
+  }
+
+  if (method === 'prompts/list') {
+    return { response: { jsonrpc: '2.0', id, result: { prompts: [] } } }
+  }
+
+  return {
+    response: {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` }
+    }
+  }
+}
+
+async function handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const cfg = loadConfig()
+
+  // Strict loopback Host & Origin validation (anti DNS rebinding / cross-site probing)
+  if (!isSafeHostHeader(req.headers.host, cfg.port)) {
+    sendJson(res, 403, { error: 'Forbidden Host header' })
+    return
+  }
+  if (!isSafeOriginHeader(req.headers.origin)) {
+    sendJson(res, 403, { error: 'Forbidden Origin header' })
+    return
+  }
+
+  const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${cfg.port}`)
+  const pathname = reqUrl.pathname
+
+  // Unauthenticated lightweight health endpoint
+  if ((pathname === '/health' || pathname === '/') && req.method === 'GET') {
+    const snap = getMcpSnapshot()
+    sendJson(res, 200, {
+      ok: true,
+      server: 'ToolBox MCP Server',
+      version: app.getVersion(),
+      endpoint: snap.endpointUrl,
+      requireAuth: snap.config.requireAuth,
+      enabledToolsCount: snap.enabledToolsCount,
+      totalToolsCount: snap.totalToolsCount
+    })
+    return
+  }
+
+  if (pathname !== '/mcp') {
+    sendJson(res, 404, { error: 'Not Found. Use /mcp for MCP Streamable HTTP.' })
+    return
+  }
+
+  if (!verifyBearerAuth(req, cfg)) {
+    sendJson(
+      res,
+      401,
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32001, message: 'Unauthorized: invalid or missing Bearer token' }
+      },
+      { 'WWW-Authenticate': 'Bearer realm="ToolBox MCP"' }
+    )
+    return
+  }
+
+  const sessionIdHeader = String(req.headers['mcp-session-id'] || '').trim()
+  const existingSession = sessionIdHeader ? sessions.get(sessionIdHeader) : undefined
+
+  if (req.method === 'DELETE') {
+    if (existingSession) {
+      if (existingSession.keepAliveTimer) clearInterval(existingSession.keepAliveTimer)
+      if (existingSession.sseRes && !existingSession.sseRes.writableEnded) {
+        existingSession.sseRes.end()
+      }
+      sessions.delete(existingSession.id)
+      emitStatus()
+    }
+    res.writeHead(204)
+    res.end()
+    return
+  }
+
+  if (req.method === 'GET') {
+    const accept = String(req.headers.accept || '')
+    if (!accept.includes('text/event-stream')) {
+      const snap = getMcpSnapshot()
+      sendJson(res, 200, {
+        ok: true,
+        protocol: 'MCP Streamable HTTP',
+        endpoint: snap.endpointUrl,
+        enabledToolsCount: snap.enabledToolsCount
+      })
+      return
+    }
+
+    // Streamable HTTP SSE channel for server-initiated notifications (e.g. tools/list_changed)
+    const sseSession: McpSession = existingSession ?? {
+      id: sessionIdHeader || crypto.randomUUID(),
+      clientName: 'MCP Stream Client',
+      protocolVersion: DEFAULT_PROTOCOL_VERSION,
+      createdAt: Date.now()
+    }
+    sessions.set(sseSession.id, sseSession)
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Mcp-Session-Id': sseSession.id
+    })
+    res.write(': connected\n\n')
+    sseSession.sseRes = res
+    if (sseSession.keepAliveTimer) clearInterval(sseSession.keepAliveTimer)
+    sseSession.keepAliveTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        try {
+          res.write(': ping\n\n')
+        } catch {
+          // Ignore
+        }
+      }
+    }, 25_000)
+
+    req.on('close', () => {
+      if (sseSession.keepAliveTimer) clearInterval(sseSession.keepAliveTimer)
+      sseSession.keepAliveTimer = undefined
+      if (sseSession.sseRes === res) sseSession.sseRes = undefined
+      sessions.delete(sseSession.id)
+      emitStatus()
+    })
+    emitStatus()
+    return
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method Not Allowed' }, { Allow: 'GET, POST, DELETE' })
+    return
+  }
+
+  let parsedBody: unknown
+  try {
+    parsedBody = await readJsonBody(req)
+  } catch (err) {
+    sendJson(res, 400, {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' }
+    })
+    return
+  }
+
+  // Handle JSON-RPC batch or single message
+  if (Array.isArray(parsedBody)) {
+    const responses: Record<string, unknown>[] = []
+    let createdSessionId: string | undefined
+    for (const item of parsedBody) {
+      if (!item || typeof item !== 'object') continue
+      const out = await handleJsonRpcMessage(item as JsonRpcRequest, existingSession)
+      if (out.newSession) createdSessionId = out.newSession.id
+      if (out.response) responses.push(out.response)
+    }
+    if (responses.length === 0) {
+      res.writeHead(202)
+      res.end()
+      return
+    }
+    sendJson(
+      res,
+      200,
+      responses,
+      createdSessionId
+        ? { 'Mcp-Session-Id': createdSessionId }
+        : existingSession
+          ? { 'Mcp-Session-Id': existingSession.id }
+          : undefined
+    )
+    return
+  }
+
+  if (!parsedBody || typeof parsedBody !== 'object') {
+    sendJson(res, 400, {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid JSON-RPC request' }
+    })
+    return
+  }
+
+  const out = await handleJsonRpcMessage(parsedBody as JsonRpcRequest, existingSession)
+  if (!out.response) {
+    res.writeHead(202)
+    res.end()
+    return
+  }
+
+  const respHeaders: Record<string, string> = {}
+  if (out.newSession) respHeaders['Mcp-Session-Id'] = out.newSession.id
+  else if (existingSession) respHeaders['Mcp-Session-Id'] = existingSession.id
+
+  sendJson(res, 200, out.response, respHeaders)
+}
+
+async function stopHttpServer(): Promise<void> {
+  for (const sess of sessions.values()) {
+    if (sess.keepAliveTimer) clearInterval(sess.keepAliveTimer)
+    if (sess.sseRes && !sess.sseRes.writableEnded) {
+      try {
+        sess.sseRes.end()
+      } catch {
+        // Ignore
+      }
+    }
+  }
+  sessions.clear()
+
+  if (!server) {
+    serverRunning = false
+    return
+  }
+
+  const closing = server
+  server = null
+  serverRunning = false
+  await new Promise<void>((resolve) => {
+    closing.close(() => resolve())
+  })
+}
+
+async function startHttpServer(port: number): Promise<void> {
+  await stopHttpServer()
+  serverError = null
+
+  await new Promise<void>((resolve) => {
+    const srv = http.createServer((req, res) => {
+      void handleHttpRequest(req, res).catch((err) => {
+        if (!res.headersSent) {
+          sendJson(res, 500, {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32603,
+              message: err instanceof Error ? err.message : 'Internal MCP server error'
+            }
+          })
+        }
+      })
+    })
+
+    srv.once('error', (err: NodeJS.ErrnoException) => {
+      server = null
+      serverRunning = false
+      serverError =
+        err.code === 'EADDRINUSE'
+          ? `端口 ${port} 已被占用，请在设置中更换其他端口`
+          : err.message || 'MCP 服务启动失败'
+      resolve()
+    })
+
+    srv.listen(port, '127.0.0.1', () => {
+      server = srv
+      serverRunning = true
+      serverError = null
+      resolve()
+    })
+  })
+}
+
+export async function initMcpService(opts: {
+  onStatus: StatusEmitter
+  onPluginDataChanged: PluginDataChangedEmitter
+}): Promise<McpServerSnapshot> {
+  statusEmitter = opts.onStatus
+  pluginDataChangedEmitter = opts.onPluginDataChanged
+
+  if (!initialized) {
+    initialized = true
+    if (getCachedExternalPlugins().length === 0) {
+      await scanExternalPlugins()
+    }
+    const cfg = loadConfig()
+    if (cfg.enabled) {
+      await startHttpServer(cfg.port)
+    }
+  }
+
+  const snap = getMcpSnapshot()
+  emitStatus()
+  return snap
+}
+
+export async function updateMcpConfig(patch: {
+  enabled?: boolean
+  port?: number
+  requireAuth?: boolean
+  regenerateToken?: boolean
+}): Promise<McpServerSnapshot> {
+  const prev = loadConfig()
+  const nextPort =
+    typeof patch.port === 'number' && Number.isInteger(patch.port) && patch.port >= 1024 && patch.port <= 65535
+      ? patch.port
+      : prev.port
+  const next: McpServerConfig = {
+    ...prev,
+    enabled: typeof patch.enabled === 'boolean' ? patch.enabled : prev.enabled,
+    port: nextPort,
+    requireAuth: typeof patch.requireAuth === 'boolean' ? patch.requireAuth : prev.requireAuth,
+    authToken: patch.regenerateToken ? generateAuthToken() : prev.authToken
+  }
+  config = next
+  saveConfig(next)
+
+  const needsRestart = next.enabled && (!serverRunning || prev.port !== next.port)
+  if (!next.enabled) {
+    await stopHttpServer()
+    serverError = null
+  } else if (needsRestart) {
+    await startHttpServer(next.port)
+  }
+
+  const snap = getMcpSnapshot()
+  emitStatus()
+  return snap
+}
+
+export function setMcpToolEnabled(exposedName: string, enabled: boolean): McpServerSnapshot {
+  const cfg = loadConfig()
+  const next: McpServerConfig = {
+    ...cfg,
+    toolOverrides: {
+      ...cfg.toolOverrides,
+      [exposedName]: enabled
+    }
+  }
+  config = next
+  saveConfig(next)
+  broadcastToolsListChanged()
+  const snap = getMcpSnapshot()
+  emitStatus()
+  return snap
+}
+
+export function setMcpPluginToolsEnabled(pluginId: string, enabled: boolean): McpServerSnapshot {
+  const cfg = loadConfig()
+  const nextOverrides = { ...cfg.toolOverrides }
+  for (const entry of resolveAllDeclaredTools()) {
+    if (entry.plugin.id === pluginId) {
+      nextOverrides[entry.info.exposedName] = enabled
+    }
+  }
+  const next: McpServerConfig = {
+    ...cfg,
+    toolOverrides: nextOverrides
+  }
+  config = next
+  saveConfig(next)
+  broadcastToolsListChanged()
+  const snap = getMcpSnapshot()
+  emitStatus()
+  return snap
+}
+
+export function clearMcpLogs(): McpServerSnapshot {
+  recentLogs = []
+  const snap = getMcpSnapshot()
+  emitStatus()
+  return snap
+}
+
+export async function testMcpTool(
+  exposedName: string,
+  args: Record<string, unknown> = {}
+): Promise<{ ok: boolean; durationMs: number; content?: unknown[]; error?: string }> {
+  if (getCachedExternalPlugins().length === 0) {
+    await scanExternalPlugins()
+  }
+  const entry = resolveAllDeclaredTools().find((e) => e.info.exposedName === exposedName)
+  if (!entry) {
+    return { ok: false, durationMs: 0, error: `未找到 MCP 工具: ${exposedName}` }
+  }
+  const res = await executeResolvedTool(entry, args, 'ToolBox 设置调试')
+  return {
+    ok: res.ok,
+    durationMs: res.durationMs,
+    content: res.content,
+    error: res.error
+  }
+}
+
+export function notifyMcpPluginsChanged(): void {
+  if (!initialized) return
+  broadcastToolsListChanged()
+  emitStatus()
+}
+
+export async function disposeMcpService(): Promise<void> {
+  await stopHttpServer()
+  initialized = false
+}

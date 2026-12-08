@@ -2,7 +2,7 @@
   "id": "ext-file-transfer-hub",
   "name": "文件中转站",
   "description": "轻量桌面文件暂存架（仅存本地路径引用、零空间占用）：支持任意文件/文件夹拖入暂存、随时直接拖出到微信/网页/其他软件、一键复制文件 Ctrl+V 发送、智能分类与自定义分组、多选打包 ZIP 与实时预览",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "category": "utility",
   "runtime": "node",
   "icon": "Layers",
@@ -39,6 +39,80 @@
       "description": "打开文件中转站并立即弹出文件多选框加入路径引用",
       "mode": "ui",
       "focusWindow": true
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "list_files",
+      "title": "查看中转站暂存文件",
+      "description": "列出用户当前存放在 ToolBox 文件中转站中的所有本地文件/文件夹路径引用、自定义分组与状态",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "fixedInput": { "action": "list" },
+      "readOnly": true
+    },
+    {
+      "name": "add_files",
+      "title": "添加本地文件到中转站",
+      "description": "将一个或多个本地文件/文件夹绝对路径加入用户的文件中转站（仅存路径引用、不复制原文件），方便用户直接拖出发送",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "本地文件或目录的绝对路径数组"
+          },
+          "groupId": {
+            "type": "string",
+            "description": "目标分组 ID（可选，可先通过 list_files 查看现有分组）"
+          }
+        },
+        "required": ["paths"]
+      },
+      "fixedInput": { "action": "add_paths" },
+      "readOnly": false
+    },
+    {
+      "name": "add_text_note",
+      "title": "写入文本便签到中转站",
+      "description": "将一段整理好的文本/Markdown 内容保存为文件并放入文件中转站，便于用户直接拖拽或发送给同事",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "文件名或标题（支持 .md / .txt / .json 后缀）" },
+          "text": { "type": "string", "description": "要保存的文本内容" },
+          "note": { "type": "string", "description": "卡片备注说明（可选）" },
+          "groupId": { "type": "string", "description": "目标分组 ID（可选）" }
+        },
+        "required": ["text"]
+      },
+      "fixedInput": { "action": "add_text_note" },
+      "readOnly": false
+    },
+    {
+      "name": "pack_zip",
+      "title": "打包本地文件为 ZIP",
+      "description": "将指定的多个本地文件或目录打包为一个 ZIP 压缩包（默认输出到桌面）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "要打包的本地文件/目录绝对路径数组"
+          },
+          "outputPath": {
+            "type": "string",
+            "description": "输出 ZIP 文件路径（可选，默认输出到桌面）"
+          }
+        },
+        "required": ["paths"]
+      },
+      "fixedInput": { "action": "pack_zip" },
+      "readOnly": false
     }
   ]
 }

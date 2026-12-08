@@ -2,7 +2,7 @@
   "id": "ext-image-ocr",
   "name": "图片OCR识别",
   "description": "离线高精度图片与 PDF 文字识别：默认直出可编辑纯文本、支持 Ctrl+V 粘贴截图即识、逐行一键复制与 JSON 坐标详情",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "category": "text",
   "runtime": "python",
   "icon": "Image",
@@ -30,6 +30,54 @@
       "description": "唤起 ToolBox 切换到图片 OCR 并自动读取剪贴板截图开始识别",
       "mode": "ui",
       "focusWindow": true
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "recognize_file",
+      "title": "离线 OCR 识别图片或 PDF",
+      "description": "对本地图片（png/jpg/webp/bmp/tiff）或 PDF 文件执行离线中文/英文 OCR 文字识别，返回纯文本与置信度",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string",
+            "description": "本地图片或 PDF 文件的绝对路径"
+          },
+          "pageRange": {
+            "type": "string",
+            "description": "PDF 页码范围（如 \"all\" 或 \"1-3,5\"，仅 PDF 有效）"
+          },
+          "minConfidence": {
+            "type": "number",
+            "description": "最低识别置信度阈值 0~0.99（默认 0.5）"
+          },
+          "mergeLines": {
+            "type": "boolean",
+            "description": "是否按行合并相近文字块（默认 true）"
+          }
+        },
+        "required": ["inputPath"]
+      },
+      "readOnly": true,
+      "timeoutMs": 120000
+    },
+    {
+      "name": "recognize_clipboard",
+      "title": "离线 OCR 识别剪贴板截图",
+      "description": "直接读取用户系统剪贴板中的当前截图并执行离线文字识别",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "minConfidence": {
+            "type": "number",
+            "description": "最低识别置信度阈值 0~0.99（默认 0.5）"
+          }
+        }
+      },
+      "fixedInput": { "source": "clipboard", "mergeLines": true },
+      "readOnly": true,
+      "timeoutMs": 90000
     }
   ]
 }

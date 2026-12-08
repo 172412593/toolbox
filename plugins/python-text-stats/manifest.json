@@ -2,12 +2,21 @@
   "id": "ext-python-text-stats",
   "name": "文本词频与统计分析 (Python)",
   "description": "外部热加载 Python 插件示例：统计文本或文件的字符、行数、词数与高频词分布",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "python",
   "runtime": "python",
   "icon": "FileText",
   "keywords": ["python", "text", "word", "stats", "frequency", "external"],
   "pythonScript": "main.py",
+  "mcpTools": [
+    {
+      "name": "analyze_text",
+      "title": "文本词频与统计分析",
+      "description": "统计一段文本或本地文本文件的字符数、行数、词数以及 Top N 高频词分布",
+      "fromUiSchema": true,
+      "readOnly": true
+    }
+  ],
   "uiSchema": {
     "submitLabel": "开始 Python 分析",
     "outputMode": "cards",

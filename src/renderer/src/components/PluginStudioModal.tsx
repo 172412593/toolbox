@@ -78,11 +78,17 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.getMediaUrl(localFilePath)\` -> \`string\` 将本地图片/视频/音频绝对路径转为可直接在 \`<img>\` / \`<video>\` / \`<audio>\` 中播放的 \`toolbox-media://\` URL。
   - \`window.toolboxPlugin.getTheme()\` -> \`"dark" | "light"\`；\`window.toolboxPlugin.onThemeChange(cb)\` -> \`unsubscribe\`。
   - \`window.toolboxPlugin.onAction(cb)\` -> \`unsubscribe\` 订阅宿主全局热键 / \`Ctrl+K\` 触发的无参动作：\`cb(actionId, payload)\`（与 \`manifest.json\` 中的 \`actions\` 对应；即使插件刚打开也会自动补发）。
+  - \`window.toolboxPlugin.onMcpDataChanged(cb)\` -> \`unsubscribe\` 当外部 AI 通过 MCP 调用了本插件的非只读工具并修改数据后触发，插件界面可借此自动刷新展示。
 
 ### 3. 可选：声明无参外部调用动作（支持系统全局热键绑定）
 若本插件存在无需手填参数即可一键触发的快捷功能，请在 \`manifest.json\` 中添加 \`actions\` 数组：
 - \`mode: "ui"\`：按热键后宿主自动挂载插件并通过 \`window.toolboxPlugin.onAction(actionId)\` 触发。若该动作需要先截屏或采集桌面画面，**强烈建议设 \`"focusWindow": false\`**（避免主窗口挡住屏幕），等拿到结果后再主动调用 \`window.toolboxPlugin.focusWindow()\` 弹出界面展示结果！
-- \`mode: "background"\`：不弹窗口，宿主直接以 \`defaultInput\` 静默运行后端脚本；若设置 \`copyResultField\`（如 \`"fullText"\`），完成后自动把 \`result[copyResultField]\` 复制到剪贴板并弹系统通知。`
+- \`mode: "background"\`：不弹窗口，宿主直接以 \`defaultInput\` 静默运行后端脚本；若设置 \`copyResultField\`（如 \`"fullText"\`），完成后自动把 \`result[copyResultField]\` 复制到剪贴板并弹系统通知。
+
+### 4. 可选：向外部 AI 暴露 MCP 工具（\`manifest.mcpTools\`，仅 python / node 插件）
+ToolBox 内置本地 MCP Streamable HTTP 服务（\`127.0.0.1:17891/mcp\`）。若本插件有适合外部 AI（Cursor / Claude Code / Antigravity / Codex）直接调用的无头能力，可在 \`manifest.json\` 添加 \`mcpTools\` 数组：
+- 每项包含 \`name\`（英文下划线短名，宿主自动加前缀 \`<pluginSlug>__<name>\`）、\`title\`、\`description\`、\`inputSchema\`（标准 JSON Schema object；或表单插件可设 \`fromUiSchema: true\`）、可选 \`fixedInput\`（锁定如 \`{ "action": "list" }\` 防止 AI 篡改）、\`readOnly\`（\`true\` 只读默认开启，\`false\` 写操作需用户在设置勾选后放行）、可选 \`destructive\` / \`timeoutMs\`。
+- 后端脚本可直接复用现有 \`pythonScript\` / \`nodeScript\`，无需额外重写；若需返回图片给多模态 AI，可在 \`__TOOLBOX_RESULT__\` 对象中包含 \`_mcpContent: [{ type: "image", data: base64, mimeType: "image/png" }]\`。`
 }
 
 function buildBackendSpec(kind: 'python' | 'node'): string {

@@ -6,6 +6,7 @@ import type {
   FilePickOptions,
   HotkeyBinding,
   HotkeyTriggerEvent,
+  McpServerSnapshot,
   MediaProgressEvent,
   PluginActionRunRequest,
   PythonRunRequest,
@@ -169,6 +170,37 @@ const api: ToolboxAPI = {
     publishPackageFile: (payload) => ipcRenderer.invoke('hub:publishPackageFile', payload),
     installMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:installMarketPlugin', pluginId),
     deleteMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:deleteMarketPlugin', pluginId)
+  },
+  mcp: {
+    getSnapshot: () => ipcRenderer.invoke('mcp:getSnapshot'),
+    updateConfig: (patch) => ipcRenderer.invoke('mcp:updateConfig', patch),
+    setToolEnabled: (exposedName, enabled) =>
+      ipcRenderer.invoke('mcp:setToolEnabled', exposedName, enabled),
+    setPluginToolsEnabled: (pluginId, enabled) =>
+      ipcRenderer.invoke('mcp:setPluginToolsEnabled', pluginId, enabled),
+    clearLogs: () => ipcRenderer.invoke('mcp:clearLogs'),
+    testTool: (exposedName, args) => ipcRenderer.invoke('mcp:testTool', exposedName, args),
+    onStatus: (listener: (snapshot: McpServerSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: McpServerSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('mcp:status', wrapped)
+      return () => {
+        ipcRenderer.removeListener('mcp:status', wrapped)
+      }
+    },
+    onPluginDataChanged: (listener: (payload: { pluginId: string; toolName: string }) => void) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        payload: { pluginId: string; toolName: string }
+      ): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('mcp:pluginDataChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('mcp:pluginDataChanged', wrapped)
+      }
+    }
   }
 }
 

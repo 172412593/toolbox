@@ -67,11 +67,19 @@ async function buildRequestPayload(input) {
   const method = String(input.method || 'GET').toUpperCase()
   const headers = {}
 
-  for (const item of input.headers || []) {
-    if (!item || !item.enabled) continue
-    const k = String(item.key || '').trim()
-    if (!k) continue
-    headers[k] = String(item.value ?? '')
+  if (Array.isArray(input.headers)) {
+    for (const item of input.headers) {
+      if (!item || !item.enabled) continue
+      const k = String(item.key || '').trim()
+      if (!k) continue
+      headers[k] = String(item.value ?? '')
+    }
+  } else if (input.headers && typeof input.headers === 'object') {
+    for (const [rawK, rawV] of Object.entries(input.headers)) {
+      const k = String(rawK || '').trim()
+      if (!k || rawV === undefined || rawV === null) continue
+      headers[k] = String(rawV)
+    }
   }
 
   const hasHeader = (name) =>

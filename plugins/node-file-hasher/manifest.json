@@ -2,12 +2,21 @@
   "id": "ext-node-file-hasher",
   "name": "本地文件哈希校验 (Node)",
   "description": "外部热加载 Node 插件示例：流式计算任意本地文件的 MD5 / SHA-1 / SHA-256 / SHA-512 摘要",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "utility",
   "runtime": "node",
   "icon": "Hash",
   "keywords": ["hash", "md5", "sha256", "sha512", "checksum", "file", "node"],
   "nodeScript": "main.mjs",
+  "mcpTools": [
+    {
+      "name": "compute_file_hash",
+      "title": "计算本地文件哈希摘要",
+      "description": "流式计算指定本地文件的 MD5、SHA-1、SHA-256、SHA-512 哈希值，并支持与期望摘要比对校验",
+      "fromUiSchema": true,
+      "readOnly": true
+    }
+  ],
   "uiSchema": {
     "submitLabel": "计算文件哈希",
     "outputMode": "cards",

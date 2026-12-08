@@ -1096,5 +1096,10 @@ window.toolboxPlugin.onAction?.((actionId) => {
   }
 })
 
+// Live refresh when an external AI writes to File Transfer Hub via MCP
+window.toolboxPlugin.onMcpDataChanged?.(() => {
+  void refreshList(false)
+})
+
 // Initial Load
 void refreshList(true)

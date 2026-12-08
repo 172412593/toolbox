@@ -21,6 +21,7 @@ import type {
   HotkeyBinding,
   HotkeysSnapshot,
   HubAuthState,
+  McpServerSnapshot,
   PluginActionManifest,
   PluginCategory,
   PluginPackagePreview,
@@ -64,7 +65,7 @@ type ActiveView =
   | { kind: 'home' }
   | { kind: 'market'; filter?: 'all' | 'mine' }
   | { kind: 'manager' }
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab?: 'hotkeys' | 'mcp' | 'general' }
   | { kind: 'plugin'; id: string }
 
 const FAVORITES_KEY = 'toolbox.favorites.v1'
@@ -135,6 +136,7 @@ export default function App() {
     bindings: [],
     statuses: {}
   })
+  const [mcpSnapshot, setMcpSnapshot] = useState<McpServerSnapshot | null>(null)
   const [pluginActionTriggers, setPluginActionTriggers] = useState<
     Record<string, PluginActionTrigger>
   >({})
@@ -312,8 +314,15 @@ export default function App() {
       .getSnapshot()
       .then((s) => setHotkeysSnapshot(s))
       .catch(() => undefined)
+    window.toolbox.mcp
+      .getSnapshot()
+      .then((s) => setMcpSnapshot(s))
+      .catch(() => undefined)
     const offUpdate = window.toolbox.updater.onStatus((next) => {
       setUpdateStatus(next)
+    })
+    const offMcpStatus = window.toolbox.mcp.onStatus((next) => {
+      setMcpSnapshot(next)
     })
     const offHotkeyTrigger = window.toolbox.hotkeys.onTrigger((ev) => {
       if (ev.targetKind === 'system') {
@@ -335,6 +344,7 @@ export default function App() {
     })
     return () => {
       offUpdate()
+      offMcpStatus()
       offHotkeyTrigger()
       offHotkeyToast()
     }
@@ -930,6 +940,8 @@ export default function App() {
                   <SettingsView
                     plugins={allPlugins}
                     hotkeysSnapshot={hotkeysSnapshot}
+                    mcpSnapshot={mcpSnapshot}
+                    initialTab={activeView.tab}
                     theme={theme}
                     updateStatus={updateStatus}
                     onSaveHotkeys={handleSaveHotkeys}
@@ -996,6 +1008,47 @@ export default function App() {
             <span>外部插件 {externalPlugins.length}</span>
             {externalErrors.length > 0 && (
               <span className="text-amber-500">({externalErrors.length} 警告)</span>
+            )}
+          </button>
+
+          <span className="opacity-30">|</span>
+
+          <button
+            type="button"
+            onClick={() => setActiveView({ kind: 'settings', tab: 'mcp' })}
+            title={
+              mcpSnapshot?.running
+                ? `本地 MCP 服务监听中：${mcpSnapshot.endpointUrl}（点击管理权限与接入配置）`
+                : mcpSnapshot?.error
+                  ? `MCP 服务异常：${mcpSnapshot.error}`
+                  : '本地 MCP 服务已关闭（点击前往设置开启）'
+            }
+            className="flex items-center gap-1.5 transition-colors hover:text-[var(--text-1)] cursor-pointer tabular-nums"
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                mcpSnapshot?.activeCalls
+                  ? 'animate-pulse bg-amber-400'
+                  : mcpSnapshot?.running
+                    ? 'bg-emerald-500'
+                    : mcpSnapshot?.error
+                      ? 'bg-red-500'
+                      : 'bg-[var(--text-3)]/60'
+              )}
+            />
+            {mcpSnapshot?.activeCalls ? (
+              <span className="text-amber-500">
+                MCP 调用中{mcpSnapshot.lastActiveTool ? `: ${mcpSnapshot.lastActiveTool}` : ''}
+              </span>
+            ) : mcpSnapshot?.running ? (
+              <span>
+                MCP :{mcpSnapshot.config.port} · {mcpSnapshot.enabledToolsCount} Tools
+              </span>
+            ) : mcpSnapshot?.error ? (
+              <span className="text-red-500">MCP 异常</span>
+            ) : (
+              <span>MCP 已关闭</span>
             )}
           </button>
         </div>

@@ -2,12 +2,57 @@
   "id": "ext-rembg-matting",
   "name": "AI 智能抠图 (Rembg)",
   "description": "离线 AI 图片与视频抠图：支持多模型切换、边缘羽化、前后对比预览，并支持视频逐帧抠图导出带透明通道的 WebM (VP9/VP8)",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "media",
   "runtime": "python",
   "icon": "Scissors",
   "keywords": ["rembg", "matting", "抠图", "去背景", "透明", "webm", "alpha", "视频抠图", "人像抠图", "u2net", "gif"],
   "author": "ToolBox",
   "entry": "index.html",
-  "pythonScript": "main.py"
+  "pythonScript": "main.py",
+  "mcpTools": [
+    {
+      "name": "remove_image_background",
+      "title": "离线 AI 图片抠图去背景",
+      "description": "对指定本地图片执行离线 AI 抠图，输出透明背景或指定纯色背景的 PNG 图片并返回输出路径",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filePath": {
+            "type": "string",
+            "description": "输入图片的本地绝对路径"
+          },
+          "model": {
+            "type": "string",
+            "enum": ["u2netp", "silueta", "u2net", "isnet-general-use", "u2net_human_seg", "isnet-anime"],
+            "description": "抠图模型（默认 u2netp 轻量快速；人像推荐 u2net_human_seg）"
+          },
+          "bgMode": {
+            "type": "string",
+            "enum": ["transparent", "color"],
+            "description": "背景模式：transparent（透明 PNG，默认）或 color（纯色背景）"
+          },
+          "bgColor": {
+            "type": "string",
+            "description": "当 bgMode=color 时的十六进制背景色，如 #ffffff"
+          }
+        },
+        "required": ["filePath"]
+      },
+      "fixedInput": { "action": "image" },
+      "readOnly": false,
+      "timeoutMs": 180000
+    },
+    {
+      "name": "check_models",
+      "title": "查看抠图模型与环境状态",
+      "description": "查看本机已缓存的 Rembg ONNX 抠图模型清单与 FFmpeg 可用状态",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "fixedInput": { "action": "probe" },
+      "readOnly": true
+    }
+  ]
 }

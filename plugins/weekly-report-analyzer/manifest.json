@@ -2,7 +2,7 @@
   "id": "ext-weekly-report-analyzer",
   "name": "AI 周报采集分析",
   "description": "多选采集本机 Antigravity / Codex / Claude Code / DeepSeek Harness / WorkBuddy / Cursor 等本周对话与 Git 记录，接入 OpenAI 接口筛选工作内容并生成周一到周五日报",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "category": "utility",
   "runtime": "python",
   "icon": "FileText",
@@ -24,6 +24,52 @@
       "description": "自动采集本周记录并直接调用已配置的 OpenAI 接口生成周一至周五日报",
       "mode": "ui",
       "focusWindow": true
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "get_week_status",
+      "title": "查看本周数据源与周报草稿",
+      "description": "探测本机可用的 AI 对话数据源、本周周一至周五日期范围以及已生成的共享周报草稿内容",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "weekOffset": {
+            "type": "number",
+            "description": "周偏移量：0 表示本周（默认），-1 表示上周"
+          }
+        }
+      },
+      "fixedInput": { "action": "detect" },
+      "readOnly": true
+    },
+    {
+      "name": "scan_week_records",
+      "title": "采集本周 AI 会话与 Git 记录",
+      "description": "按指定数据源（如 antigravity / codex / claude_code / cursor / git）扫描本机本周对话与提交记录，便于 AI 汇总日报/周报",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "要扫描的数据源 key 数组（可先通过 get_week_status 获取可用 sources）"
+          },
+          "weekOffset": {
+            "type": "number",
+            "description": "周偏移量：0 表示本周（默认），-1 表示上周"
+          },
+          "gitRepos": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：附带扫描的本地 Git 仓库目录绝对路径列表"
+          }
+        },
+        "required": ["sources"]
+      },
+      "fixedInput": { "action": "scan" },
+      "readOnly": true,
+      "timeoutMs": 90000
     }
   ]
 }

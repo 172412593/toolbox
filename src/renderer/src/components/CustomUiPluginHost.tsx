@@ -301,7 +301,15 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
     }
 
     window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
+    const offMcpChanged = window.toolbox.mcp.onPluginDataChanged((payload) => {
+      if (payload.pluginId === manifest.id) {
+        postToIframe({ type: 'mcpDataChanged', toolName: payload.toolName })
+      }
+    })
+    return () => {
+      window.removeEventListener('message', onMessage)
+      offMcpChanged()
+    }
   }, [manifest.id])
 
   const handleExport = async () => {

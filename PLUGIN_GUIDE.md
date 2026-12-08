@@ -75,6 +75,44 @@ ext-my-tool/
 - `mode: "ui"`：打开/聚焦插件 Tab，并通过 `window.toolboxPlugin.onAction(actionId)`（内置 React 插件为 `props.actionTrigger`）派发触发。
 - `mode: "background"`：无需界面，宿主直接将 `defaultInput` 传给 `pythonScript` / `nodeScript` 静默执行；若指定 `copyResultField`，完成后自动将 `result[field]` 复制到剪贴板并发送桌面通知。
 
+### 2.6 向外部 AI 暴露 MCP 工具协议（`manifest.mcpTools`）
+ToolBox 内置本地 **MCP Streamable HTTP 服务**（默认 `http://127.0.0.1:17891/mcp`，可在「设置 → MCP 服务」开关、配置端口/Bearer Token 及逐工具勾选放行）。任意 `python` / `node` 外部插件只需在 `manifest.json` 声明 `mcpTools` 数组即可让 Antigravity / Cursor / Claude Code / Codex 等外部 AI 直接调用你的插件能力：
+```json
+"mcpTools": [
+  {
+    "name": "list_files",
+    "title": "查看中转站暂存文件",
+    "description": "列出用户当前存放在文件中转站中的所有本地文件路径引用",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "fixedInput": { "action": "list" },
+    "readOnly": true
+  },
+  {
+    "name": "add_files",
+    "title": "添加文件到中转站",
+    "description": "将本地文件路径加入中转站",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "paths": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["paths"]
+    },
+    "fixedInput": { "action": "add_paths" },
+    "readOnly": false,
+    "timeoutMs": 60000
+  }
+]
+```
+- **工具名规范**：宿主自动加命名空间 `<pluginSlug>__<name>`（如 `file_transfer_hub__list_files`），避免多插件冲突。
+- **`fixedInput` 锁定路由**：宿主将 `{ ...aiArgs, ...fixedInput }` 合并后通过 `stdin` 传给 `pythonScript` / `nodeScript`（或可选独立 `script`），`fixedInput` 优先级最高，防止 AI 篡改 `action`。
+- **声明式表单插件快捷暴露**：若插件已定义 `uiSchema.fields`，可直接写 `"fromUiSchema": true` 并省略 `inputSchema`，宿主自动生成标准 JSON Schema。
+- **权限默认策略**：`readOnly: true` 的工具默认开启；写操作（`readOnly: false`）与破坏性工具（`destructive: true`）默认关闭，需用户在「设置 → MCP 服务」手动勾选后直接放行。
+- **实时 UI 刷新**：写操作执行成功后宿主会向该插件界面触发 `window.toolboxPlugin.onMcpDataChanged(cb)`，自定义 UI 可自动刷新最新状态。
+
 参考示例：[plugins/color-contrast-studio/](plugins/color-contrast-studio/manifest.json)。
 
 ### 3. 打包为 `.tbplugin`

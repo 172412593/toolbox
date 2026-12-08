@@ -81,14 +81,39 @@ function setRunning(state) {
   $('cancelBtn').style.display = state ? '' : 'none'
 }
 
+const EMPTY_MIN_HEIGHT = 92
+const FILLED_MIN_HEIGHT = 180
+const MAX_AUTO_HEIGHT = 520
+
+function autoFitDayArea(area, card) {
+  if (!area) return
+  const hasContent = area.value.trim().length > 0
+  if (card) card.classList.toggle('has-content', hasContent)
+  const minH = hasContent ? FILLED_MIN_HEIGHT : EMPTY_MIN_HEIGHT
+  area.style.height = 'auto'
+  const naturalH = area.scrollHeight + 4
+  const nextH = Math.min(Math.max(naturalH, minH), MAX_AUTO_HEIGHT)
+  area.style.height = `${nextH}px`
+  area.style.overflowY = naturalH > MAX_AUTO_HEIGHT ? 'auto' : 'hidden'
+}
+
+function autoFitAllDayAreas() {
+  document.querySelectorAll('#daysContainer .day-card').forEach((card) => {
+    const area = card.querySelector('textarea.day-area')
+    autoFitDayArea(area, card)
+  })
+}
+
 function renderDays() {
   const container = $('daysContainer')
   container.innerHTML = ''
   for (const d of DAYS) {
     const isToday = d.key === todayKey
     const checked = selectedDays.has(d.key)
+    const text = dayTexts[d.key] || ''
+    const hasContent = text.trim().length > 0
     const card = document.createElement('div')
-    card.className = 'day-card' + (checked ? ' selected' : '')
+    card.className = 'day-card' + (checked ? ' selected' : '') + (hasContent ? ' has-content' : '')
     card.innerHTML = `
       <div class="day-head">
         <label class="day-head-left" style="cursor:pointer;">
@@ -97,21 +122,25 @@ function renderDays() {
           <span class="mono" style="font-size:11px;color:var(--tb-text-3);font-weight:400;">${escapeHtml(dayDates[d.key] || '')}</span>
           ${isToday ? '<span class="tag today">今天</span>' : ''}
         </label>
-        <span class="mono" style="font-size:10.5px;color:var(--tb-text-3);">${(dayTexts[d.key] || '').trim().length} 字</span>
+        <span class="mono" style="font-size:10.5px;color:var(--tb-text-3);">${text.trim().length} 字</span>
       </div>
-      <textarea class="day-area" placeholder="填写${d.label}日报内容（或点击右上角「一键导入分析结果」）...">${escapeHtml(dayTexts[d.key] || '')}</textarea>
+      <textarea class="day-area" placeholder="填写${d.label}日报内容（或点击右上角「一键导入分析结果」）...">${escapeHtml(text)}</textarea>
     `
-    card.querySelector('input[type="checkbox"]').onchange = (e) => {
+    const checkbox = card.querySelector('input[type="checkbox"]')
+    const textarea = card.querySelector('textarea')
+    checkbox.onchange = (e) => {
       if (e.target.checked) selectedDays.add(d.key)
       else selectedDays.delete(d.key)
       card.classList.toggle('selected', e.target.checked)
     }
-    card.querySelector('textarea').oninput = (e) => {
+    textarea.oninput = (e) => {
       dayTexts[d.key] = e.target.value
       card.querySelector('.day-head > span').textContent = `${e.target.value.trim().length} 字`
+      autoFitDayArea(textarea, card)
     }
     container.appendChild(card)
   }
+  requestAnimationFrame(autoFitAllDayAreas)
 }
 
 function applyDraftObject(draft) {
@@ -312,6 +341,26 @@ $('confirmJsonBtn').onclick = () => {
   } catch (err) {
     showToast('JSON 格式错误：' + err.message)
   }
+}
+
+let resizeRaf = null
+let lastContainerWidth = 0
+function scheduleAutoFit() {
+  if (resizeRaf !== null) return
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = null
+    autoFitAllDayAreas()
+  })
+}
+window.addEventListener('resize', scheduleAutoFit)
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver((entries) => {
+    const w = Math.round(entries[0]?.contentRect?.width || 0)
+    if (w > 0 && w !== lastContainerWidth) {
+      lastContainerWidth = w
+      scheduleAutoFit()
+    }
+  }).observe($('daysContainer'))
 }
 
 renderDays()

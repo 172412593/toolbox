@@ -18,6 +18,7 @@ import type {
   FilePickOptions,
   HotkeyBinding,
   HotkeyTriggerEvent,
+  McpServerSnapshot,
   MediaProgressEvent,
   PluginActionRunRequest,
   PythonRunRequest,
@@ -71,6 +72,16 @@ import {
   setHotkeysSuspended,
   triggerHotkeyBinding
 } from './services/hotkey-service'
+import {
+  clearMcpLogs,
+  getMcpSnapshot,
+  initMcpService,
+  notifyMcpPluginsChanged,
+  setMcpPluginToolsEnabled,
+  setMcpToolEnabled,
+  testMcpTool,
+  updateMcpConfig
+} from './services/mcp-server'
 import { cancelRun, getPythonEnv, runPython } from './services/python-runner'
 import { getSystemInfo, listListeningPorts } from './services/system-service'
 import {
@@ -172,7 +183,25 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     }
   }
 
+  const emitMcpStatus = (snapshot: McpServerSnapshot): void => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('mcp:status', snapshot)
+    }
+  }
+
+  const emitMcpPluginDataChanged = (payload: { pluginId: string; toolName: string }): void => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('mcp:pluginDataChanged', payload)
+    }
+  }
+
   initAutoUpdater(emitUpdateStatus)
+  void initMcpService({
+    onStatus: emitMcpStatus,
+    onPluginDataChanged: emitMcpPluginDataChanged
+  })
   initHotkeyService(getMainWindow, emitHotkeyTrigger, emitHotkeyToast, emitStream)
 
   // App / OS helpers
@@ -544,11 +573,15 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
   // External plugins
   ipcMain.handle('plugins:listExternal', async () => {
-    return await scanExternalPlugins()
+    const snap = await scanExternalPlugins()
+    notifyMcpPluginsChanged()
+    return snap
   })
 
   ipcMain.handle('plugins:reloadExternal', async () => {
-    return await scanExternalPlugins()
+    const snap = await scanExternalPlugins()
+    notifyMcpPluginsChanged()
+    return snap
   })
 
   ipcMain.handle('plugins:openPluginsDir', async () => {
@@ -566,7 +599,9 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   })
 
   ipcMain.handle('plugins:installFromPath', async (_e, sourcePath: string) => {
-    return await installPluginFromPath(sourcePath)
+    const res = await installPluginFromPath(sourcePath)
+    if (res.ok) notifyMcpPluginsChanged()
+    return res
   })
 
   ipcMain.handle('plugins:inspectBundleText', async (_e, rawText: string) => {
@@ -574,7 +609,9 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   })
 
   ipcMain.handle('plugins:installFromBundleText', async (_e, rawText: string) => {
-    return await installPluginFromBundleText(rawText)
+    const res = await installPluginFromBundleText(rawText)
+    if (res.ok) notifyMcpPluginsChanged()
+    return res
   })
 
   ipcMain.handle('plugins:exportPackage', async (_e, pluginId: string) => {
@@ -609,7 +646,9 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   })
 
   ipcMain.handle('plugins:uninstallExternal', async (_e, pluginId: string) => {
-    return await uninstallExternalPlugin(pluginId)
+    const res = await uninstallExternalPlugin(pluginId)
+    if (res.ok) notifyMcpPluginsChanged()
+    return res
   })
 
   // Auto Updater
@@ -696,10 +735,51 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   )
 
   ipcMain.handle('hub:installMarketPlugin', async (_e, pluginId: string) => {
-    return await installMarketPlugin(pluginId)
+    const res = await installMarketPlugin(pluginId)
+    if (res.ok) notifyMcpPluginsChanged()
+    return res
   })
 
   ipcMain.handle('hub:deleteMarketPlugin', async (_e, pluginId: string) => {
     return await deleteMarketPlugin(pluginId)
   })
+
+  // Built-in Local MCP Server
+  ipcMain.handle('mcp:getSnapshot', () => {
+    return getMcpSnapshot()
+  })
+
+  ipcMain.handle(
+    'mcp:updateConfig',
+    async (
+      _e,
+      patch: {
+        enabled?: boolean
+        port?: number
+        requireAuth?: boolean
+        regenerateToken?: boolean
+      }
+    ) => {
+      return await updateMcpConfig(patch)
+    }
+  )
+
+  ipcMain.handle('mcp:setToolEnabled', (_e, exposedName: string, enabled: boolean) => {
+    return setMcpToolEnabled(exposedName, enabled)
+  })
+
+  ipcMain.handle('mcp:setPluginToolsEnabled', (_e, pluginId: string, enabled: boolean) => {
+    return setMcpPluginToolsEnabled(pluginId, enabled)
+  })
+
+  ipcMain.handle('mcp:clearLogs', () => {
+    return clearMcpLogs()
+  })
+
+  ipcMain.handle(
+    'mcp:testTool',
+    async (_e, exposedName: string, args?: Record<string, unknown>) => {
+      return await testMcpTool(exposedName, args)
+    }
+  )
 }

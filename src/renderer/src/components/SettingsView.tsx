@@ -21,6 +21,7 @@ import type {
   HotkeyScope,
   HotkeysSnapshot,
   HotkeyTargetKind,
+  McpServerSnapshot,
   PluginActionManifest,
   SystemHotkeyActionId,
   UpdateStatusSnapshot
@@ -33,6 +34,7 @@ import {
 } from '../lib/hotkeys'
 import { getPluginIcon } from '../lib/icons'
 import type { RegisteredPlugin } from '../lib/plugin-registry'
+import { McpSettingsPanel } from './McpSettingsPanel'
 import {
   Button,
   Card,
@@ -43,11 +45,13 @@ import {
   ToggleSwitch
 } from './ui'
 
-type SettingsTab = 'hotkeys' | 'general'
+export type SettingsTab = 'hotkeys' | 'mcp' | 'general'
 
 interface SettingsViewProps {
   plugins: RegisteredPlugin[]
   hotkeysSnapshot: HotkeysSnapshot
+  mcpSnapshot: McpServerSnapshot | null
+  initialTab?: SettingsTab
   theme: 'dark' | 'light'
   updateStatus: UpdateStatusSnapshot | null
   onSaveHotkeys: (bindings: HotkeyBinding[]) => Promise<void>
@@ -170,6 +174,8 @@ function HotkeyRecorderInput({
 export function SettingsView({
   plugins,
   hotkeysSnapshot,
+  mcpSnapshot,
+  initialTab,
   theme,
   updateStatus,
   onSaveHotkeys,
@@ -181,8 +187,12 @@ export function SettingsView({
   onOpenPlugin,
   onOpenStudio
 }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('hotkeys')
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? 'hotkeys')
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab)
+  }, [initialTab])
 
   // Add Binding Builder State
   const [builderKind, setBuilderKind] = useState<HotkeyTargetKind>('plugin-action')
@@ -478,10 +488,10 @@ export function SettingsView({
           </div>
           <div>
             <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--text-1)]">
-              应用设置与全局热键
+              应用设置、热键与 MCP 服务
             </h1>
             <p className="mt-0.5 text-xs text-[var(--text-3)]">
-              配置系统全局热键、绑定插件无参功能动作，以及调整外观与更新服务
+              配置全局热键、对外开放插件 MCP 工具给外部 AI，以及调整外观与更新服务
             </p>
           </div>
         </div>
@@ -496,12 +506,25 @@ export function SettingsView({
               count: hotkeysSnapshot.bindings.length
             },
             {
+              value: 'mcp',
+              label: 'MCP 服务',
+              count: mcpSnapshot?.enabledToolsCount ?? 0
+            },
+            {
               value: 'general',
               label: '通用与外观'
             }
           ]}
         />
       </div>
+
+      {activeTab === 'mcp' && (
+        <McpSettingsPanel
+          snapshot={mcpSnapshot}
+          onOpenPlugin={onOpenPlugin}
+          onOpenStudio={onOpenStudio}
+        />
+      )}
 
       {activeTab === 'hotkeys' && (
         <div className="space-y-5">
