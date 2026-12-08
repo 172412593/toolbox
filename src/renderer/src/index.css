@@ -287,3 +287,61 @@ pre,
   font-size: 11px;
 }
 
+/* Monochrome ToolBox Brand Logo Loading Animation (GPU-composited only) */
+@keyframes tb-logo-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tb-logo-tile {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.9);
+  }
+  40% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+}
+
+.tb-logo-loader {
+  animation: tb-logo-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+}
+
+.tb-logo-tile {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tb-logo-tile 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.tb-logo-tile-1 {
+  animation-delay: 0ms;
+}
+
+.tb-logo-tile-2 {
+  animation-delay: 140ms;
+}
+
+.tb-logo-tile-3 {
+  animation-delay: 280ms;
+}
+
+.tb-logo-tile-4 {
+  animation-delay: 420ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tb-logo-loader,
+  .tb-logo-tile {
+    animation: none;
+    opacity: 0.55;
+  }
+}
+

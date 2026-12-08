@@ -476,3 +476,72 @@ export function CopyButton({
     </Button>
   )
 }
+
+export function BrandLogoLoader({
+  size = 34,
+  className
+}: {
+  size?: number
+  className?: string
+}) {
+  return (
+    <div
+      role="status"
+      aria-label="加载中"
+      className={cn(
+        'flex h-full w-full items-center justify-center select-none',
+        className
+      )}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 32 32"
+        fill="none"
+        className="tb-logo-loader text-[var(--text-3)]"
+        aria-hidden="true"
+      >
+        <rect
+          x="2.5"
+          y="2.5"
+          width="11.5"
+          height="11.5"
+          rx="3"
+          fill="currentColor"
+          className="tb-logo-tile tb-logo-tile-1"
+        />
+        <g className="tb-logo-tile tb-logo-tile-2">
+          <rect
+            x="18"
+            y="2.5"
+            width="11.5"
+            height="11.5"
+            rx="3"
+            stroke="currentColor"
+            strokeWidth="2.1"
+          />
+          <circle cx="23.75" cy="8.25" r="2.75" fill="currentColor" />
+        </g>
+        <rect
+          x="18"
+          y="18"
+          width="11.5"
+          height="11.5"
+          rx="3"
+          fill="currentColor"
+          className="tb-logo-tile tb-logo-tile-3"
+        />
+        <rect
+          x="2.5"
+          y="18"
+          width="11.5"
+          height="11.5"
+          rx="3"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          className="tb-logo-tile tb-logo-tile-4"
+        />
+      </svg>
+    </div>
+  )
+}

@@ -32,7 +32,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { ExternalPluginHost } from './components/ExternalPluginHost'
 import { HomeView } from './components/HomeView'
 import type { StudioTab } from './components/PluginStudioModal'
-import { Button, Kbd, RuntimeBadge } from './components/ui'
+import { BrandLogoLoader, Button, Kbd, RuntimeBadge } from './components/ui'
 
 const MarketplaceView = lazy(() =>
   import('./components/MarketplaceView').then((m) => ({ default: m.MarketplaceView }))
@@ -48,11 +48,7 @@ const SettingsView = lazy(() =>
 )
 
 function ViewLoadingFallback() {
-  return (
-    <div className="flex h-full items-center justify-center text-xs text-[var(--text-3)]">
-      加载视图中...
-    </div>
-  )
+  return <BrandLogoLoader />
 }
 import { cn } from './lib/cn'
 import { matchesAcceleratorEvent } from './lib/hotkeys'

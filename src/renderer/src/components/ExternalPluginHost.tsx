@@ -15,6 +15,7 @@ import { TerminalConsole } from './TerminalConsole'
 const CodeEditor = lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })))
 const MAX_STREAM_EVENTS = 1500
 import {
+  BrandLogoLoader,
   Button,
   Card,
   CopyButton,
@@ -409,11 +410,7 @@ function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHos
                       {nestedJson && (
                         <div className="min-h-[160px] flex-1 overflow-hidden rounded-lg border border-[var(--border-hairline)]">
                           <Suspense
-                            fallback={
-                              <div className="flex h-full items-center justify-center bg-[var(--code-bg)] text-xs text-[var(--text-3)]">
-                                加载编辑器...
-                              </div>
-                            }
+                            fallback={<BrandLogoLoader size={24} className="bg-[var(--code-bg)]" />}
                           >
                             <CodeEditor value={nestedJson} language="json" readOnly />
                           </Suspense>
@@ -422,11 +419,7 @@ function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHos
                     </div>
                   ) : (
                     <Suspense
-                      fallback={
-                        <div className="flex h-full items-center justify-center bg-[var(--code-bg)] text-xs text-[var(--text-3)]">
-                          加载编辑器...
-                        </div>
-                      }
+                      fallback={<BrandLogoLoader size={24} className="bg-[var(--code-bg)]" />}
                     >
                       <CodeEditor
                         value={formattedResultText || ''}
