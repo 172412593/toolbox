@@ -345,3 +345,137 @@ pre,
   }
 }
 
+/* ==========================================================================
+   Marketplace Top-3 Popular Prestige Cards (Gold / Silver / Bronze)
+   Light & Dark calibrated, pure GPU hover sheen, zero idle animation overhead
+   ========================================================================== */
+.market-podium-card {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--surface-1);
+  background-image:
+    radial-gradient(240px circle at 12% 0%, var(--podium-glow), transparent 72%),
+    linear-gradient(180deg, var(--podium-tint) 0%, transparent 48%);
+  border: 1px solid var(--podium-border);
+  box-shadow: var(--card-shadow), var(--podium-shadow);
+  contain: layout style;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.market-podium-card:hover {
+  border-color: var(--podium-border-hover);
+  box-shadow: var(--card-hover-shadow), var(--podium-shadow-hover);
+  transform: translateY(-1.5px);
+}
+
+.market-podium-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--podium-beam);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.market-podium-card::after {
+  content: '';
+  position: absolute;
+  inset: -20% -60%;
+  background: linear-gradient(
+    112deg,
+    transparent 38%,
+    var(--podium-sheen) 50%,
+    transparent 62%
+  );
+  transform: translateX(-65%);
+  transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.market-podium-card:hover::after {
+  transform: translateX(65%);
+}
+
+/* Rank 1 — Warm Championship Gold */
+.market-podium-1 {
+  --podium-glow: rgba(245, 158, 11, 0.13);
+  --podium-tint: rgba(245, 158, 11, 0.045);
+  --podium-border: rgba(217, 119, 6, 0.34);
+  --podium-border-hover: rgba(217, 119, 6, 0.56);
+  --podium-beam: linear-gradient(90deg, transparent 4%, rgba(245, 158, 11, 0.92) 50%, transparent 96%);
+  --podium-shadow: 0 4px 18px -10px rgba(217, 119, 6, 0.22);
+  --podium-shadow-hover: 0 12px 30px -12px rgba(217, 119, 6, 0.32);
+  --podium-sheen: rgba(251, 191, 36, 0.12);
+}
+
+.dark .market-podium-1 {
+  --podium-glow: rgba(251, 191, 36, 0.16);
+  --podium-tint: rgba(245, 158, 11, 0.055);
+  --podium-border: rgba(251, 191, 36, 0.3);
+  --podium-border-hover: rgba(251, 191, 36, 0.52);
+  --podium-beam: linear-gradient(90deg, transparent 4%, rgba(252, 211, 77, 0.92) 50%, transparent 96%);
+  --podium-shadow: 0 6px 24px -12px rgba(245, 158, 11, 0.28);
+  --podium-shadow-hover: 0 14px 36px -12px rgba(245, 158, 11, 0.42);
+  --podium-sheen: rgba(253, 230, 138, 0.085);
+}
+
+/* Rank 2 — Sterling Platinum Silver */
+.market-podium-2 {
+  --podium-glow: rgba(100, 116, 139, 0.13);
+  --podium-tint: rgba(100, 116, 139, 0.04);
+  --podium-border: rgba(100, 116, 139, 0.34);
+  --podium-border-hover: rgba(71, 85, 105, 0.54);
+  --podium-beam: linear-gradient(90deg, transparent 4%, rgba(148, 163, 184, 0.92) 50%, transparent 96%);
+  --podium-shadow: 0 4px 18px -10px rgba(71, 85, 105, 0.18);
+  --podium-shadow-hover: 0 12px 28px -12px rgba(71, 85, 105, 0.28);
+  --podium-sheen: rgba(148, 163, 184, 0.13);
+}
+
+.dark .market-podium-2 {
+  --podium-glow: rgba(203, 213, 225, 0.14);
+  --podium-tint: rgba(148, 163, 184, 0.045);
+  --podium-border: rgba(203, 213, 225, 0.26);
+  --podium-border-hover: rgba(226, 232, 240, 0.46);
+  --podium-beam: linear-gradient(90deg, transparent 4%, rgba(226, 232, 240, 0.85) 50%, transparent 96%);
+  --podium-shadow: 0 6px 24px -12px rgba(148, 163, 184, 0.22);
+  --podium-shadow-hover: 0 14px 34px -12px rgba(148, 163, 184, 0.34);
+  --podium-sheen: rgba(241, 245, 249, 0.08);
+}
+
+/* Rank 3 — Burnished Copper Bronze */
+.market-podium-3 {
+  --podium-glow: rgba(234, 88, 12, 0.11);
+  --podium-tint: rgba(194, 65, 12, 0.038);
+  --podium-border: rgba(234, 88, 12, 0.3);
+  --podium-border-hover: rgba(234, 88, 12, 0.5);
+  --podium-beam: linear-gradient(90deg, transparent 4%, rgba(249, 115, 22, 0.82) 50%, transparent 96%);
+  --podium-shadow: 0 4px 18px -10px rgba(194, 65, 12, 0.18);
+  --podium-shadow-hover: 0 12px 28px -12px rgba(194, 65, 12, 0.28);
+  --podium-sheen: rgba(251, 146, 60, 0.11);
+}
+
+.dark .market-podium-3 {
+  --podium-glow: rgba(251, 146, 60, 0.13);
+  --podium-tint: rgba(234, 88, 12, 0.042);
+  --podium-border: rgba(251, 146, 60, 0.26);
+  --podium-border-hover: rgba(251, 146, 60, 0.46);
+  --podium-beam: linear-gradient(90deg, transparent 4%, rgba(253, 186, 116, 0.82) 50%, transparent 96%);
+  --podium-shadow: 0 6px 24px -12px rgba(234, 88, 12, 0.24);
+  --podium-shadow-hover: 0 14px 34px -12px rgba(234, 88, 12, 0.34);
+  --podium-sheen: rgba(254, 215, 170, 0.075);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .market-podium-card,
+  .market-podium-card::after {
+    transition: none;
+  }
+  .market-podium-card:hover {
+    transform: none;
+  }
+}
+

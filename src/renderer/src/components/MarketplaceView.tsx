@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import {
   ArrowUpRight,
+  Award,
   Check,
+  Clock,
+  Crown,
   Download,
+  Flame,
   FolderOpen,
+  Medal,
   RefreshCw,
   Search,
   Trash2,
@@ -21,6 +26,7 @@ import { cn } from '../lib/cn'
 import { getPluginIcon } from '../lib/icons'
 import { CATEGORY_META } from '../lib/plugin-registry'
 import {
+  BrandLogoLoader,
   Button,
   Card,
   DropdownSelect,
@@ -56,6 +62,76 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
+function formatRelativeTime(iso: string): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (diffSec < 60) return '刚刚更新'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
+  const diffDays = Math.floor(diffSec / 86400)
+  if (diffDays < 7) return `${diffDays} 天前`
+  const d = new Date(ts)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() === new Date().getFullYear()
+    ? `${mm}-${dd}`
+    : `${d.getFullYear()}-${mm}-${dd}`
+}
+
+type PodiumRank = 1 | 2 | 3
+
+const PODIUM_STYLES: Record<
+  PodiumRank,
+  {
+    cardClass: string
+    badgeClass: string
+    iconBoxClass: string
+    downloadsClass: string
+    watermarkClass: string
+    label: string
+    numeral: string
+    Icon: typeof Crown
+  }
+> = {
+  1: {
+    cardClass: 'market-podium-card market-podium-1',
+    badgeClass:
+      'border-amber-500/40 bg-gradient-to-r from-amber-500/20 via-yellow-400/15 to-amber-500/10 text-amber-700 dark:border-amber-400/35 dark:text-amber-300',
+    iconBoxClass:
+      'border-amber-500/35 bg-gradient-to-br from-amber-500/20 to-amber-500/5 text-amber-600 dark:border-amber-400/35 dark:text-amber-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]',
+    downloadsClass: 'text-amber-700 dark:text-amber-300 font-semibold',
+    watermarkClass: 'text-amber-500/10 dark:text-amber-300/[0.08]',
+    label: 'TOP 1',
+    numeral: '01',
+    Icon: Crown
+  },
+  2: {
+    cardClass: 'market-podium-card market-podium-2',
+    badgeClass:
+      'border-slate-400/45 bg-gradient-to-r from-slate-400/20 via-slate-300/15 to-slate-400/10 text-slate-700 dark:border-slate-300/32 dark:text-slate-200',
+    iconBoxClass:
+      'border-slate-400/40 bg-gradient-to-br from-slate-400/20 to-slate-400/5 text-slate-700 dark:border-slate-300/30 dark:text-slate-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]',
+    downloadsClass: 'text-slate-700 dark:text-slate-200 font-semibold',
+    watermarkClass: 'text-slate-500/10 dark:text-slate-200/[0.07]',
+    label: 'TOP 2',
+    numeral: '02',
+    Icon: Medal
+  },
+  3: {
+    cardClass: 'market-podium-card market-podium-3',
+    badgeClass:
+      'border-orange-500/38 bg-gradient-to-r from-orange-500/18 via-amber-600/12 to-orange-500/10 text-orange-700 dark:border-orange-400/32 dark:text-orange-300',
+    iconBoxClass:
+      'border-orange-500/34 bg-gradient-to-br from-orange-500/18 to-orange-500/5 text-orange-700 dark:border-orange-400/30 dark:text-orange-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]',
+    downloadsClass: 'text-orange-700 dark:text-orange-300 font-semibold',
+    watermarkClass: 'text-orange-500/10 dark:text-orange-300/[0.07]',
+    label: 'TOP 3',
+    numeral: '03',
+    Icon: Award
+  }
+}
+
 export function MarketplaceView({
   auth,
   installedExternal,
@@ -70,10 +146,11 @@ export function MarketplaceView({
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [category, setCategory] = useState<PluginCategory | 'all' | 'mine'>(
     initialAuthorFilter === 'mine' ? 'mine' : 'all'
   )
-  const [sort, setSort] = useState<'newest' | 'popular'>('newest')
+  const [sort, setSort] = useState<'popular' | 'newest'>('popular')
 
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -98,7 +175,7 @@ export function MarketplaceView({
     setLoading(true)
     setLoadError(null)
     try {
-      const res = await window.toolbox.hub.listMarketPlugins({ sort })
+      const res = await window.toolbox.hub.listMarketPlugins({ sort: 'popular' })
       setServerUrl(res.serverUrl)
       if (res.ok) {
         setItems(res.plugins)
@@ -108,7 +185,7 @@ export function MarketplaceView({
     } finally {
       setLoading(false)
     }
-  }, [sort])
+  }, [])
 
   useEffect(() => {
     fetchMarket()
@@ -128,9 +205,21 @@ export function MarketplaceView({
     return map
   }, [installedExternal])
 
+  // Global Top 3 hot ranking across the marketplace (by downloads DESC, then updatedAt DESC)
+  const popularRankById = useMemo(() => {
+    const ranked = [...items].sort(
+      (a, b) => b.downloads - a.downloads || b.updatedAt.localeCompare(a.updatedAt)
+    )
+    const map = new Map<string, PodiumRank>()
+    ranked.slice(0, 3).forEach((item, idx) => {
+      map.set(item.id, (idx + 1) as PodiumRank)
+    })
+    return map
+  }, [items])
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return items.filter((item) => {
+    const q = deferredQuery.trim().toLowerCase()
+    const matched = items.filter((item) => {
       if (category === 'mine') {
         if (!auth.user || item.authorId !== auth.user.id) return false
       } else if (category !== 'all' && item.category !== category) {
@@ -150,7 +239,13 @@ export function MarketplaceView({
         .toLowerCase()
         .includes(q)
     })
-  }, [items, query, category, auth.user])
+
+    return matched.sort((a, b) =>
+      sort === 'popular'
+        ? b.downloads - a.downloads || b.updatedAt.localeCompare(a.updatedAt)
+        : b.updatedAt.localeCompare(a.updatedAt) || b.downloads - a.downloads
+    )
+  }, [items, deferredQuery, category, auth.user, sort])
 
   const categoryOptions = useMemo<SegmentedOption<PluginCategory | 'all' | 'mine'>[]>(() => {
     const opts: SegmentedOption<PluginCategory | 'all' | 'mine'>[] = [
@@ -303,15 +398,52 @@ export function MarketplaceView({
               className="h-8 pl-8 text-xs"
             />
           </div>
-          <DropdownSelect<'newest' | 'popular'>
-            value={sort}
-            onChange={setSort}
-            align="right"
-            options={[
-              { value: 'newest', label: '最新发布' },
-              { value: 'popular', label: '最多下载' }
-            ]}
-          />
+          <div
+            role="tablist"
+            aria-label="插件排序方式"
+            className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-2)] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sort === 'popular'}
+              onClick={() => setSort('popular')}
+              className={cn(
+                'inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer select-none',
+                sort === 'popular'
+                  ? 'border border-[var(--border-hairline)] bg-[var(--surface-1)] text-[var(--text-1)] shadow-xs'
+                  : 'border border-transparent text-[var(--text-2)] hover:text-[var(--text-1)]'
+              )}
+            >
+              <Flame
+                className={cn(
+                  'h-3.5 w-3.5',
+                  sort === 'popular' ? 'text-amber-500 dark:text-amber-400' : 'text-[var(--text-3)]'
+                )}
+              />
+              热门
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sort === 'newest'}
+              onClick={() => setSort('newest')}
+              className={cn(
+                'inline-flex h-full items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer select-none',
+                sort === 'newest'
+                  ? 'border border-[var(--border-hairline)] bg-[var(--surface-1)] text-[var(--text-1)] shadow-xs'
+                  : 'border border-transparent text-[var(--text-2)] hover:text-[var(--text-1)]'
+              )}
+            >
+              <Clock
+                className={cn(
+                  'h-3.5 w-3.5',
+                  sort === 'newest' ? 'text-[var(--text-1)]' : 'text-[var(--text-3)]'
+                )}
+              />
+              最近更新
+            </button>
+          </div>
         </div>
       </div>
 
@@ -357,11 +489,15 @@ export function MarketplaceView({
         <>
           {filtered.length === 0 ? (
             <Card className="py-14 text-center text-xs text-[var(--text-3)]">
-              {loading
-                ? '正在加载插件广场...'
-                : category === 'mine'
-                  ? '你还没有发布过插件，点击右上角「发布插件」分享第一个工具吧。'
-                  : '没有匹配的插件'}
+              {loading ? (
+                <div className="h-14">
+                  <BrandLogoLoader size={28} />
+                </div>
+              ) : category === 'mine' ? (
+                '你还没有发布过插件，点击右上角「发布插件」分享第一个工具吧。'
+              ) : (
+                '没有匹配的插件'
+              )}
             </Card>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -371,16 +507,56 @@ export function MarketplaceView({
                 const hasUpdate = local ? compareSemver(item.version, local.version) > 0 : false
                 const isMine = Boolean(auth.user && item.authorId === auth.user.id)
                 const isInstalling = installingId === item.id
+                const podiumRank = sort === 'popular' ? popularRankById.get(item.id) : undefined
+                const podium = podiumRank ? PODIUM_STYLES[podiumRank] : null
+                const PodiumIcon = podium?.Icon
+                const updatedLabel = formatRelativeTime(item.updatedAt)
 
                 return (
                   <div
                     key={item.id}
-                    className="surface-card flex flex-col justify-between rounded-xl p-4"
+                    className={cn(
+                      'flex flex-col justify-between rounded-xl p-4',
+                      podium ? podium.cardClass : 'surface-card'
+                    )}
                   >
-                    <div>
+                    {/* Subtle oversized rank numeral watermark for Top 3 */}
+                    {podium && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'pointer-events-none absolute right-3.5 top-9 select-none font-mono text-[42px] leading-none font-bold tracking-tighter',
+                          podium.watermarkClass
+                        )}
+                      >
+                        {podium.numeral}
+                      </span>
+                    )}
+
+                    <div className="relative z-10">
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-1)]">
-                          <Icon className="h-4 w-4" strokeWidth={1.7} />
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={cn(
+                              'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border',
+                              podium
+                                ? podium.iconBoxClass
+                                : 'border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-1)]'
+                            )}
+                          >
+                            <Icon className="h-4 w-4" strokeWidth={1.7} />
+                          </div>
+                          {podium && PodiumIcon && (
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wide',
+                                podium.badgeClass
+                              )}
+                            >
+                              <PodiumIcon className="h-3 w-3" strokeWidth={2.1} />
+                              {podium.label}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -416,14 +592,40 @@ export function MarketplaceView({
                       )}
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3">
+                    <div className="relative z-10 mt-4 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3">
                       <div className="min-w-0 font-mono text-[10.5px] text-[var(--text-3)]">
-                        <div className="flex items-center gap-1 truncate text-[var(--text-2)]">
+                        <div className="flex items-center gap-1.5 truncate text-[var(--text-2)]">
                           <User className="h-3 w-3 shrink-0 opacity-70" />
                           <span className="truncate">{item.authorName}</span>
+                          {updatedLabel && (
+                            <span
+                              className={cn(
+                                'shrink-0 text-[10px]',
+                                sort === 'newest'
+                                  ? 'text-[var(--text-2)]'
+                                  : 'text-[var(--text-3)]'
+                              )}
+                              title={new Date(item.updatedAt).toLocaleString()}
+                            >
+                              · {updatedLabel}
+                            </span>
+                          )}
                         </div>
-                        <div className="mt-0.5 tabular-nums">
-                          {item.downloads} 次下载 · {formatBytes(item.sizeBytes)}
+                        <div className="mt-0.5 flex items-center gap-1 tabular-nums">
+                          {podium ? (
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1',
+                                podium.downloadsClass
+                              )}
+                            >
+                              <Flame className="h-3 w-3" />
+                              {item.downloads} 次下载
+                            </span>
+                          ) : (
+                            <span>{item.downloads} 次下载</span>
+                          )}
+                          <span>· {formatBytes(item.sizeBytes)}</span>
                         </div>
                       </div>
 
