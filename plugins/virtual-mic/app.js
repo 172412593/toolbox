@@ -46,26 +46,23 @@ const state = {
   warnDismissed: false
 }
 
-// Persistent hidden audio elements routed via setSinkId to two independent hardware/virtual sinks
-const virtualAudioEl = document.createElement('audio')
-virtualAudioEl.autoplay = true
-virtualAudioEl.playsInline = true
-virtualAudioEl.style.display = 'none'
-document.body.appendChild(virtualAudioEl)
-
-const monitorAudioEl = document.createElement('audio')
-monitorAudioEl.autoplay = true
-monitorAudioEl.playsInline = true
-monitorAudioEl.style.display = 'none'
-document.body.appendChild(monitorAudioEl)
-
-// Web Audio DSP Graph state
-let audioCtx = null
-let streamDest = null
+// Direct hardware-sink Web Audio engines (bypasses MediaStreamDestination + <audio> AudioShifter pitch drift)
+let virtualCtx = null
+let virtualSinkBoundId = null
+let virtualGainNode = null
 let outAnalyser = null
-let mainGainNode = null
-let activeSource = null
-let activeBufferCache = new Map() // clipId -> AudioBuffer
+let activeVirtualSource = null
+let activeVirtualFx = null
+
+let monitorCtx = null
+let monitorSinkBoundId = null
+let monitorGainNode = null
+let activeMonitorSource = null
+let activeMonitorFx = null
+
+const rawWavCache = new Map() // clipId -> ArrayBuffer
+const decodedBufferCache = new Map() // `${clipId}@${sampleRate}` -> AudioBuffer
+let playSeq = 0
 let playStartedAtCtxTime = 0
 let playOffsetSec = 0
 let playSegmentEnd = 0
@@ -296,86 +293,272 @@ function renderDeviceSelectors() {
   }
 }
 
-async function ensureAudioGraph() {
-  if (!audioCtx) {
-    audioCtx = new AudioContext({ sampleRate: 48000 })
-    mainGainNode = audioCtx.createGain()
-    outAnalyser = audioCtx.createAnalyser()
-    outAnalyser.fftSize = 256
-    outAnalyser.smoothingTimeConstant = 0.72
-    outDataArr = new Uint8Array(outAnalyser.fftSize)
-    streamDest = audioCtx.createMediaStreamDestination()
+function normalizeSinkId(deviceId) {
+  return !deviceId || deviceId === 'default' ? '' : String(deviceId)
+}
 
-    // IMPORTANT: Never connect to audioCtx.destination so sound NEVER leaks to default speakers!
-    mainGainNode.connect(outAnalyser)
-    outAnalyser.connect(streamDest)
+function shouldEnableMonitor() {
+  return Boolean(
+    state.monitorEnabled &&
+      state.monitorSinkId &&
+      normalizeSinkId(state.monitorSinkId) !== normalizeSinkId(state.virtualSinkId)
+  )
+}
 
-    virtualAudioEl.srcObject = streamDest.stream
-    monitorAudioEl.srcObject = streamDest.stream
+function evictClipCache(clipId) {
+  rawWavCache.delete(clipId)
+  const prefix = `${clipId}@`
+  for (const key of decodedBufferCache.keys()) {
+    if (key.startsWith(prefix)) decodedBufferCache.delete(key)
   }
-  if (audioCtx.state === 'suspended') {
-    await audioCtx.resume()
+}
+
+async function closeAudioContextSafe(ctx) {
+  if (!ctx || ctx.state === 'closed') return
+  try {
+    await ctx.close()
+  } catch {
+    // ignore
+  }
+}
+
+function stopActiveSources() {
+  if (activeVirtualSource) {
+    try {
+      activeVirtualSource.onended = null
+      activeVirtualSource.stop()
+      activeVirtualSource.disconnect()
+    } catch {
+      // ignore
+    }
+    activeVirtualSource = null
+  }
+  if (activeVirtualFx) {
+    activeVirtualFx.dispose()
+    activeVirtualFx = null
+  }
+  if (activeMonitorSource) {
+    try {
+      activeMonitorSource.onended = null
+      activeMonitorSource.stop()
+      activeMonitorSource.disconnect()
+    } catch {
+      // ignore
+    }
+    activeMonitorSource = null
+  }
+  if (activeMonitorFx) {
+    activeMonitorFx.dispose()
+    activeMonitorFx = null
+  }
+}
+
+async function disposeVirtualContext() {
+  if (activeVirtualSource) {
+    try {
+      activeVirtualSource.onended = null
+      activeVirtualSource.stop()
+      activeVirtualSource.disconnect()
+    } catch {
+      // ignore
+    }
+    activeVirtualSource = null
+  }
+  if (activeVirtualFx) {
+    activeVirtualFx.dispose()
+    activeVirtualFx = null
+  }
+  const prev = virtualCtx
+  virtualCtx = null
+  virtualSinkBoundId = null
+  virtualGainNode = null
+  outAnalyser = null
+  outDataArr = null
+  await closeAudioContextSafe(prev)
+}
+
+async function disposeMonitorContext() {
+  if (activeMonitorSource) {
+    try {
+      activeMonitorSource.onended = null
+      activeMonitorSource.stop()
+      activeMonitorSource.disconnect()
+    } catch {
+      // ignore
+    }
+    activeMonitorSource = null
+  }
+  if (activeMonitorFx) {
+    activeMonitorFx.dispose()
+    activeMonitorFx = null
+  }
+  const prev = monitorCtx
+  monitorCtx = null
+  monitorSinkBoundId = null
+  monitorGainNode = null
+  await closeAudioContextSafe(prev)
+}
+
+async function createHardwareSinkContext(deviceId) {
+  const target = normalizeSinkId(deviceId)
+  if (target && typeof AudioContext.prototype.setSinkId !== 'function') {
+    throw new Error('当前运行环境不支持 AudioContext.setSinkId 独立输出路由')
+  }
+
+  // Open AudioContext WITHOUT forcing sampleRate so it locks to the sink's native WASAPI hardware clock/rate
+  let ctx = null
+  try {
+    ctx = new AudioContext(target ? { sinkId: target } : {})
+  } catch {
+    ctx = new AudioContext()
+  }
+
+  try {
+    if (target && typeof ctx.setSinkId === 'function' && ctx.sinkId !== target) {
+      await ctx.setSinkId(target)
+    }
+  } catch (err) {
+    await closeAudioContextSafe(ctx)
+    throw new Error(
+      `无法绑定所选音频设备（可能已断开），请点「刷新设备」重新选择: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
+
+  return ctx
+}
+
+async function ensureVirtualContext() {
+  const desired = normalizeSinkId(state.virtualSinkId)
+  if (virtualCtx && virtualCtx.state !== 'closed' && virtualSinkBoundId === desired) {
+    if (virtualCtx.state === 'suspended') {
+      await virtualCtx.resume()
+    }
+    return virtualCtx
+  }
+
+  await disposeVirtualContext()
+  const ctx = await createHardwareSinkContext(state.virtualSinkId)
+  const gain = ctx.createGain()
+  const analyser = ctx.createAnalyser()
+  analyser.fftSize = 256
+  analyser.smoothingTimeConstant = 0.72
+
+  // Routed exclusively to this AudioContext's hardware sink (e.g. CABLE Input) — never leaks to default speakers
+  gain.connect(analyser)
+  analyser.connect(ctx.destination)
+
+  virtualCtx = ctx
+  virtualSinkBoundId = desired
+  virtualGainNode = gain
+  outAnalyser = analyser
+  outDataArr = new Uint8Array(analyser.fftSize)
+
+  if (virtualCtx.state === 'suspended') {
+    await virtualCtx.resume()
+  }
+  return virtualCtx
+}
+
+async function ensureMonitorContext() {
+  if (!shouldEnableMonitor()) {
+    await disposeMonitorContext()
+    return null
+  }
+
+  const desired = normalizeSinkId(state.monitorSinkId)
+  if (monitorCtx && monitorCtx.state !== 'closed' && monitorSinkBoundId === desired) {
+    if (monitorCtx.state === 'suspended') {
+      await monitorCtx.resume()
+    }
+    return monitorCtx
+  }
+
+  await disposeMonitorContext()
+  try {
+    const ctx = await createHardwareSinkContext(state.monitorSinkId)
+    const gain = ctx.createGain()
+    gain.connect(ctx.destination)
+
+    monitorCtx = ctx
+    monitorSinkBoundId = desired
+    monitorGainNode = gain
+
+    if (monitorCtx.state === 'suspended') {
+      await monitorCtx.resume()
+    }
+    return monitorCtx
+  } catch (err) {
+    console.warn('monitor sink init failed:', err)
+    showToast('耳机监听设备初始化失败，已仅保留虚拟麦直通输出')
+    return null
   }
 }
 
 async function applySinkRouting() {
-  if (typeof virtualAudioEl.setSinkId === 'function' && state.virtualSinkId) {
-    try {
-      await virtualAudioEl.setSinkId(state.virtualSinkId)
-    } catch (err) {
-      console.warn('virtual setSinkId failed:', err)
-    }
+  const desiredVirtual = normalizeSinkId(state.virtualSinkId)
+  const desiredMonitor = normalizeSinkId(state.monitorSinkId)
+  const monitorOn = shouldEnableMonitor()
+  const playingClip = state.isPlaying ? state.clips.find((c) => c.id === state.playingClipId) : null
+  const resumeSec = state.playheadSec
+
+  const virtualChanged = Boolean(virtualCtx && virtualSinkBoundId !== desiredVirtual)
+  const monitorChanged =
+    (!monitorOn && Boolean(monitorCtx)) ||
+    (monitorOn && Boolean(monitorCtx && monitorSinkBoundId !== desiredMonitor)) ||
+    (monitorOn && Boolean(playingClip) && !monitorCtx)
+
+  if (virtualChanged) {
+    await disposeVirtualContext()
   }
-  virtualAudioEl.muted = false
-  virtualAudioEl.volume = 1
+  if (!monitorOn) {
+    await disposeMonitorContext()
+  } else if (monitorCtx && monitorSinkBoundId !== desiredMonitor) {
+    await disposeMonitorContext()
+  } else if (monitorGainNode && playingClip) {
+    monitorGainNode.gain.value = (typeof playingClip.volume === 'number' ? playingClip.volume : 1) * state.monitorVolume
+  }
 
-  const shouldMonitor =
-    state.monitorEnabled &&
-    state.monitorSinkId &&
-    state.monitorSinkId !== state.virtualSinkId
-
-  if (shouldMonitor) {
-    if (typeof monitorAudioEl.setSinkId === 'function') {
-      try {
-        await monitorAudioEl.setSinkId(state.monitorSinkId)
-      } catch (err) {
-        console.warn('monitor setSinkId failed:', err)
-      }
-    }
-    monitorAudioEl.muted = false
-    monitorAudioEl.volume = Math.max(0, Math.min(1, state.monitorVolume))
-    if (state.isPlaying) {
-      void monitorAudioEl.play().catch(() => {})
-    }
-  } else {
-    monitorAudioEl.muted = true
-    monitorAudioEl.volume = 0
-    monitorAudioEl.pause()
+  if (playingClip && (virtualChanged || (monitorOn && monitorChanged))) {
+    void startPlaybackNow(playingClip, resumeSec)
   }
 }
 
-async function decodeClipBuffer(clip) {
-  if (activeBufferCache.has(clip.id)) {
-    return activeBufferCache.get(clip.id)
+async function fetchRawClipWav(clip) {
+  if (rawWavCache.has(clip.id)) {
+    return rawWavCache.get(clip.id)
   }
-  await ensureAudioGraph()
   const mediaUrl = window.toolboxPlugin.getMediaUrl(clip.wavPath)
   const resp = await fetch(mediaUrl)
   if (!resp.ok) throw new Error('无法读取缓存音频文件，请尝试重新导入')
   const arrBuf = await resp.arrayBuffer()
-  const decoded = await audioCtx.decodeAudioData(arrBuf)
-  // Keep cache bounded to 12 most recent clips
-  if (activeBufferCache.size >= 12) {
-    const oldestKey = activeBufferCache.keys().next().value
-    activeBufferCache.delete(oldestKey)
+  if (rawWavCache.size >= 12) {
+    const oldestKey = rawWavCache.keys().next().value
+    rawWavCache.delete(oldestKey)
   }
-  activeBufferCache.set(clip.id, decoded)
+  rawWavCache.set(clip.id, arrBuf)
+  return arrBuf
+}
+
+async function decodeClipBufferForContext(clip, ctx) {
+  const cacheKey = `${clip.id}@${ctx.sampleRate}`
+  if (decodedBufferCache.has(cacheKey)) {
+    return decodedBufferCache.get(cacheKey)
+  }
+  const rawBuf = await fetchRawClipWav(clip)
+  // Pass a fresh slice so decodeAudioData never detaches the cached raw ArrayBuffer
+  const decoded = await ctx.decodeAudioData(rawBuf.slice(0))
+  if (decodedBufferCache.size >= 16) {
+    const oldestKey = decodedBufferCache.keys().next().value
+    decodedBufferCache.delete(oldestKey)
+  }
+  decodedBufferCache.set(cacheKey, decoded)
   return decoded
 }
 
 function buildFxChain(ctx, fxKind) {
   const input = ctx.createGain()
   const output = ctx.createGain()
+  const nodes = [input, output]
 
   if (fxKind === 'phone') {
     const hp = ctx.createBiquadFilter()
@@ -388,6 +571,7 @@ function buildFxChain(ctx, fxKind) {
     mid.type = 'peaking'
     mid.frequency.value = 1250
     mid.gain.value = 4.5
+    nodes.push(hp, lp, mid)
     input.connect(hp)
     hp.connect(lp)
     lp.connect(mid)
@@ -403,6 +587,7 @@ function buildFxChain(ctx, fxKind) {
     warm.type = 'peaking'
     warm.frequency.value = 1900
     warm.gain.value = 3.5
+    nodes.push(hp, lp, warm)
     input.connect(hp)
     hp.connect(lp)
     lp.connect(warm)
@@ -412,6 +597,7 @@ function buildFxChain(ctx, fxKind) {
     low.type = 'lowshelf'
     low.frequency.value = 260
     low.gain.value = 5.5
+    nodes.push(low)
     input.connect(low)
     low.connect(output)
   } else if (fxKind === 'bright') {
@@ -419,13 +605,26 @@ function buildFxChain(ctx, fxKind) {
     high.type = 'highshelf'
     high.frequency.value = 2600
     high.gain.value = 4
+    nodes.push(high)
     input.connect(high)
     high.connect(output)
   } else {
     input.connect(output)
   }
 
-  return { input, output }
+  return {
+    input,
+    output,
+    dispose() {
+      for (const n of nodes) {
+        try {
+          n.disconnect()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
 }
 
 function cancelCountdown() {
@@ -436,18 +635,10 @@ function cancelCountdown() {
   state.countdownRemaining = 0
 }
 
-function stopPlayback(resetPlayhead = false) {
+function stopPlayback(resetPlayhead = false, { keepSeq = false } = {}) {
+  if (!keepSeq) playSeq += 1
   cancelCountdown()
-  if (activeSource) {
-    try {
-      activeSource.onended = null
-      activeSource.stop()
-      activeSource.disconnect()
-    } catch {
-      // ignore
-    }
-    activeSource = null
-  }
+  stopActiveSources()
   state.isPlaying = false
   state.playingClipId = null
   if (resetPlayhead) {
@@ -461,56 +652,84 @@ function stopPlayback(resetPlayhead = false) {
 }
 
 async function startPlaybackNow(clip, fromSec) {
-  stopPlayback(false)
+  const seq = ++playSeq
+  stopPlayback(false, { keepSeq: true })
   if (!clip || !clip.ready) {
     showToast('音频缓存不可用，请重新导入')
     return
   }
 
   try {
-    await ensureAudioGraph()
-    const audioBuf = await decodeClipBuffer(clip)
-    await applySinkRouting()
+    const vCtx = await ensureVirtualContext()
+    if (seq !== playSeq) return
 
-    const trimStart = Math.max(0, Math.min(clip.trimStart || 0, audioBuf.duration - 0.05))
-    const trimEnd = Math.max(trimStart + 0.05, Math.min(clip.trimEnd || audioBuf.duration, audioBuf.duration))
+    const mCtx = await ensureMonitorContext()
+    if (seq !== playSeq) return
+
+    const vBuf = await decodeClipBufferForContext(clip, vCtx)
+    if (seq !== playSeq) return
+
+    let mBuf = null
+    if (mCtx) {
+      mBuf = mCtx.sampleRate === vCtx.sampleRate ? vBuf : await decodeClipBufferForContext(clip, mCtx)
+      if (seq !== playSeq) return
+    }
+
+    const trimStart = Math.max(0, Math.min(clip.trimStart || 0, vBuf.duration - 0.05))
+    const trimEnd = Math.max(trimStart + 0.05, Math.min(clip.trimEnd || vBuf.duration, vBuf.duration))
     const startOffset =
       typeof fromSec === 'number' && fromSec >= trimStart && fromSec < trimEnd - 0.05
         ? fromSec
         : trimStart
-
-    const source = audioCtx.createBufferSource()
-    source.buffer = audioBuf
+    const segDur = Math.max(0.05, trimEnd - startOffset)
     const effRate = getEffectiveRate(clip)
-    source.playbackRate.value = effRate
-    source.loop = state.loop
+    const clipVol = typeof clip.volume === 'number' ? clip.volume : 1
+
+    const vSource = vCtx.createBufferSource()
+    vSource.buffer = vBuf
+    vSource.playbackRate.value = effRate
+    vSource.loop = state.loop
     if (state.loop) {
-      source.loopStart = trimStart
-      source.loopEnd = trimEnd
+      vSource.loopStart = trimStart
+      vSource.loopEnd = trimEnd
+    }
+    const vFx = buildFxChain(vCtx, clip.fx || 'normal')
+    virtualGainNode.gain.value = clipVol
+    vSource.connect(vFx.input)
+    vFx.output.connect(virtualGainNode)
+
+    let mSource = null
+    let mFx = null
+    if (mCtx && mBuf && monitorGainNode) {
+      mSource = mCtx.createBufferSource()
+      mSource.buffer = mBuf
+      mSource.playbackRate.value = effRate
+      mSource.loop = state.loop
+      if (state.loop) {
+        mSource.loopStart = trimStart
+        mSource.loopEnd = trimEnd
+      }
+      mFx = buildFxChain(mCtx, clip.fx || 'normal')
+      monitorGainNode.gain.value = clipVol * Math.max(0, Math.min(1, state.monitorVolume))
+      mSource.connect(mFx.input)
+      mFx.output.connect(monitorGainNode)
     }
 
-    const fxChain = buildFxChain(audioCtx, clip.fx || 'normal')
-    mainGainNode.gain.value = typeof clip.volume === 'number' ? clip.volume : 1
-    source.connect(fxChain.input)
-    fxChain.output.connect(mainGainNode)
-
-    await virtualAudioEl.play().catch(() => {})
-    if (state.monitorEnabled && state.monitorSinkId !== state.virtualSinkId) {
-      await monitorAudioEl.play().catch(() => {})
-    }
-
-    activeSource = source
+    activeVirtualSource = vSource
+    activeVirtualFx = vFx
+    activeMonitorSource = mSource
+    activeMonitorFx = mFx
     state.isPlaying = true
     state.playingClipId = clip.id
-    playStartedAtCtxTime = audioCtx.currentTime
+    playStartedAtCtxTime = vCtx.currentTime
     playOffsetSec = startOffset
     playSegmentEnd = trimEnd
     playEffectiveRate = effRate
     state.playheadSec = startOffset
 
-    source.onended = () => {
-      if (activeSource === source) {
-        activeSource = null
+    vSource.onended = () => {
+      if (activeVirtualSource === vSource) {
+        stopActiveSources()
         state.isPlaying = false
         state.playingClipId = null
         state.playheadSec = trimStart
@@ -521,10 +740,13 @@ async function startPlaybackNow(clip, fromSec) {
       }
     }
 
+    // Start virtual and monitor streams back-to-back in the same turn for tight sync
     if (state.loop) {
-      source.start(0, startOffset)
+      vSource.start(0, startOffset)
+      if (mSource) mSource.start(0, startOffset)
     } else {
-      source.start(0, startOffset, Math.max(0.05, trimEnd - startOffset))
+      vSource.start(0, startOffset, segDur)
+      if (mSource) mSource.start(0, startOffset, segDur)
     }
 
     renderDeviceSelectors()
@@ -534,8 +756,10 @@ async function startPlaybackNow(clip, fromSec) {
 
     void runBackend({ action: 'record_play', id: clip.id }).catch(() => {})
   } catch (err) {
-    stopPlayback(false)
-    showToast(`播放失败: ${err instanceof Error ? err.message : String(err)}`)
+    if (seq === playSeq) {
+      stopPlayback(false)
+      showToast(`播放失败: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 }
 
@@ -653,8 +877,8 @@ function ensureMeterLoop() {
     const clip = getActiveClip()
 
     // Update output meter & playhead
-    if (state.isPlaying && audioCtx && clip && state.playingClipId === clip.id) {
-      const elapsed = (audioCtx.currentTime - playStartedAtCtxTime) * playEffectiveRate
+    if (state.isPlaying && virtualCtx && clip && state.playingClipId === clip.id) {
+      const elapsed = (virtualCtx.currentTime - playStartedAtCtxTime) * playEffectiveRate
       const trimStart = clip.trimStart || 0
       const segLen = Math.max(0.05, playSegmentEnd - trimStart)
       if (state.loop) {
@@ -951,7 +1175,7 @@ function renderClipList() {
           void runBackend({ action: 'update_clip', id: clip.id, favorite: clip.favorite }).catch(() => {})
         } else if (act === 'del') {
           if (state.playingClipId === clip.id) stopPlayback(true)
-          activeBufferCache.delete(clip.id)
+          evictClipCache(clip.id)
           void runBackend({ action: 'remove_clip', id: clip.id }).then((res) => {
             state.clips = res.clips || []
             if (state.activeId === clip.id) {
@@ -1106,7 +1330,11 @@ $('monitorSinkSelect').onchange = async (e) => {
 
 $('monitorVolRange').oninput = (e) => {
   state.monitorVolume = Number(e.target.value)
-  monitorAudioEl.volume = state.monitorEnabled ? state.monitorVolume : 0
+  if (monitorGainNode) {
+    const playingClip = state.clips.find((c) => c.id === state.playingClipId)
+    const clipVol = typeof playingClip?.volume === 'number' ? playingClip.volume : 1
+    monitorGainNode.gain.value = state.monitorEnabled ? clipVol * state.monitorVolume : 0
+  }
   persistPrefs()
 }
 
@@ -1239,8 +1467,17 @@ $('mainPlayBtn').onclick = () => {
 $('loopCheckbox').onchange = (e) => {
   state.loop = e.target.checked
   persistPrefs()
-  if (activeSource) {
-    activeSource.loop = state.loop
+  if (state.isPlaying) {
+    const playingClip = state.clips.find((c) => c.id === state.playingClipId)
+    if (playingClip) {
+      if (state.loop) {
+        // Restart seamlessly from current playhead without finite end-duration so looping works immediately
+        void startPlaybackNow(playingClip, state.playheadSec)
+      } else {
+        if (activeVirtualSource) activeVirtualSource.loop = false
+        if (activeMonitorSource) activeMonitorSource.loop = false
+      }
+    }
   }
 }
 
@@ -1258,8 +1495,11 @@ $('volRange').oninput = (e) => {
   if (!clip) return
   clip.volume = Number(e.target.value)
   $('volValText').textContent = `${Math.round(clip.volume * 100)}%`
-  if (mainGainNode && state.playingClipId === clip.id) {
-    mainGainNode.gain.value = clip.volume
+  if (state.playingClipId === clip.id) {
+    if (virtualGainNode) virtualGainNode.gain.value = clip.volume
+    if (monitorGainNode && state.monitorEnabled) {
+      monitorGainNode.gain.value = clip.volume * Math.max(0, Math.min(1, state.monitorVolume))
+    }
   }
   schedulePersistClip(clip)
 }
@@ -1269,11 +1509,14 @@ $('speedRange').oninput = (e) => {
   if (!clip) return
   clip.speed = Number(e.target.value)
   $('speedValText').textContent = `${clip.speed.toFixed(2)}x`
-  if (activeSource && state.playingClipId === clip.id && audioCtx) {
+  if (activeVirtualSource && state.playingClipId === clip.id && virtualCtx) {
     playOffsetSec = state.playheadSec
-    playStartedAtCtxTime = audioCtx.currentTime
+    playStartedAtCtxTime = virtualCtx.currentTime
     playEffectiveRate = getEffectiveRate(clip)
-    activeSource.playbackRate.value = playEffectiveRate
+    activeVirtualSource.playbackRate.value = playEffectiveRate
+    if (activeMonitorSource) {
+      activeMonitorSource.playbackRate.value = playEffectiveRate
+    }
   }
   updateTrimReadouts(clip)
   renderClipList()
@@ -1328,13 +1571,24 @@ window.toolboxPlugin?.onMcpDataChanged?.(() => {
   void loadClipsFromBackend()
 })
 
-// Hot-plug audio devices listener
+// Hot-plug audio devices listener (rebind fresh native sample rate when idle)
 navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  if (!state.isPlaying) {
+    void disposeVirtualContext()
+    void disposeMonitorContext()
+  }
   void refreshAudioDevices(false)
 })
 
 window.addEventListener('resize', () => {
   requestAnimationFrame(drawWaveform)
+})
+
+window.addEventListener('beforeunload', () => {
+  stopActiveSources()
+  stopLoopbackCheck()
+  void disposeVirtualContext()
+  void disposeMonitorContext()
 })
 
 setupWaveformInteractions()
