@@ -244,6 +244,18 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           await window.toolbox.app.showInFolder(String(args.targetPath ?? ''))
           return true
         }
+        case 'openExternal': {
+          const url = String(args.url ?? '').trim()
+          if (
+            url.startsWith('https://') ||
+            url.startsWith('http://') ||
+            url.startsWith('ms-settings:')
+          ) {
+            await window.toolbox.app.openExternal(url)
+            return true
+          }
+          throw new Error('仅允许打开 http(s):// 或 ms-settings: 链接')
+        }
         case 'focusWindow': {
           onFocusSelfRef.current?.()
           await window.toolbox.app.focusWindow()
@@ -409,6 +421,7 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           src={entryUrl}
           title={manifest.name}
           sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
+          allow="microphone; speaker-selection; autoplay"
           onLoad={() => {
             iframeRef.current?.contentWindow?.postMessage(
               { __tb: true, type: 'theme', theme: getCurrentHostTheme() },

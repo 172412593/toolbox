@@ -1,6 +1,6 @@
 {
   "name": "tool-box",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "private": true,
   "description": "Developer All-in-One Toolbox built with Electron, React, TypeScript, and Python (uv) plugins",
   "main": "./out/main/index.js",

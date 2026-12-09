@@ -1,0 +1,74 @@
+{
+  "id": "ext-virtual-mic",
+  "name": "虚拟麦克风语音台",
+  "description": "将任意音频/视频片段数字直通投放到虚拟麦克风（适配微信语音通话、模拟器微信发语音条、QQ、会议与游戏语音）：支持双路输出（虚拟麦直通 + 耳机监听）、波形可视化裁剪（60s 微信上限提示）、延迟倒计时开播、实时变声与环回电平自检",
+  "version": "1.0.0",
+  "category": "media",
+  "runtime": "node",
+  "icon": "Mic",
+  "keywords": [
+    "virtual mic",
+    "soundboard",
+    "vb-cable",
+    "wechat",
+    "voice",
+    "audio",
+    "虚拟麦克风",
+    "微信语音",
+    "语音包",
+    "音效台",
+    "虚拟声卡",
+    "变声"
+  ],
+  "author": "ToolBox",
+  "entry": "index.html",
+  "nodeScript": "main.mjs",
+  "actions": [
+    {
+      "id": "play-toggle",
+      "name": "播放 / 停止当前选中语音",
+      "description": "不弹出主窗口，直接通过全局热键向虚拟麦克风投放或停止当前选中的语音片段",
+      "mode": "ui",
+      "focusWindow": false
+    },
+    {
+      "id": "stop-all",
+      "name": "紧急停止虚拟麦克风播放",
+      "description": "后台静默立即停止当前正在播放的语音投放",
+      "mode": "ui",
+      "focusWindow": false
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "list_clips",
+      "title": "查看虚拟麦克风语音库",
+      "description": "列出用户保存在 ToolBox 虚拟麦克风语音台中的所有音频片段、时长与裁剪区间",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "fixedInput": { "action": "list" },
+      "readOnly": true
+    },
+    {
+      "name": "import_audio",
+      "title": "导入音频或视频到虚拟麦克风语音库",
+      "description": "将一个或多个本地音频/视频文件转码导入到用户的虚拟麦克风语音库，随时可一键向微信/会议虚拟麦克风播放",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "本地音频或视频文件绝对路径列表（支持 mp3/wav/m4a/flac/ogg/mp4/mkv 等）"
+          }
+        },
+        "required": ["paths"]
+      },
+      "fixedInput": { "action": "import_paths" },
+      "readOnly": false,
+      "timeoutMs": 120000
+    }
+  ]
+}

@@ -254,6 +254,7 @@ html, body {
     readClipboardImage: function () { return callHost('readClipboardImage', {}); },
     openPath: function (targetPath) { return callHost('openPath', { targetPath: targetPath }); },
     showInFolder: function (targetPath) { return callHost('showInFolder', { targetPath: targetPath }); },
+    openExternal: function (url) { return callHost('openExternal', { url: String(url || '') }); },
     focusWindow: function () { return callHost('focusWindow', {}); },
     minimizeWindow: function () { return callHost('minimizeWindow', {}); },
     getMediaUrl: function (localFilePath) { return 'toolbox-media://local?path=' + encodeURIComponent(localFilePath); },
@@ -429,6 +430,41 @@ function createWindow(): void {
 app.whenReady().then(() => {
   registerMediaProtocol()
   registerPluginProtocol()
+
+  const isTrustedLocalOrigin = (origin: string): boolean =>
+    !origin ||
+    origin.startsWith('toolbox-plugin://') ||
+    origin.startsWith('file://') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('http://127.0.0.1')
+
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+    if (
+      (permission === 'media' ||
+        permission === 'speaker-selection' ||
+        permission === 'clipboard-read' ||
+        permission === 'clipboard-sanitized-write') &&
+      isTrustedLocalOrigin(requestingOrigin)
+    ) {
+      return true
+    }
+    return false
+  })
+
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const origin = details?.requestingUrl || webContents?.getURL() || ''
+    if (
+      (permission === 'media' ||
+        permission === 'speaker-selection' ||
+        permission === 'clipboard-read' ||
+        permission === 'clipboard-sanitized-write') &&
+      isTrustedLocalOrigin(origin)
+    ) {
+      callback(true)
+      return
+    }
+    callback(false)
+  })
 
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
     try {

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>虚拟麦克风语音台</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Top Dual-Channel Audio Routing Bar -->
+    <header class="route-bar">
+      <div class="route-group">
+        <div class="route-pill" title="音频将通过此播放端直通进配对的虚拟麦克风（推荐 VB-Audio CABLE Input）">
+          <span class="route-label">
+            <span id="virtualDot" class="dot"></span>
+            虚拟麦输出端
+          </span>
+          <select id="virtualSinkSelect" class="select sink-select"></select>
+        </div>
+
+        <div class="route-pill" title="开启后你自己的耳机也能同步听到正在发送的语音，不会串入麦克风">
+          <label class="route-label" style="cursor:pointer;">
+            <input id="monitorToggle" type="checkbox" style="accent-color:var(--tb-text);cursor:pointer;" />
+            耳机监听
+          </label>
+          <select id="monitorSinkSelect" class="select sink-select" style="max-width:190px;min-width:130px;"></select>
+          <input id="monitorVolRange" type="range" min="0" max="1" step="0.05" value="0.6" style="width:62px;" title="本地监听音量" />
+        </div>
+      </div>
+
+      <div class="route-group">
+        <button id="refreshDevicesBtn" class="btn btn-xs" type="button" title="重新扫描系统声卡与虚拟音频设备">刷新设备</button>
+        <button id="openSoundPanelBtn" class="btn btn-xs" type="button" title="打开 Windows 经典声音控制面板（录制设备页）">系统声音面板</button>
+        <button id="openGuideBtn" class="btn btn-xs btn-accent" type="button">微信/VB-Cable 配置指南</button>
+      </div>
+    </header>
+
+    <!-- Smart Virtual Audio Driver Status Banner -->
+    <div id="driverWarnStrip" class="warn-strip">
+      <span id="driverWarnText">未检测到标准虚拟声卡（如 VB-Audio CABLE Input），当前可能会从默认扬声器公放。</span>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button id="bannerOpenGuideBtn" class="btn btn-xs btn-accent" type="button">查看 1 分钟安装指南</button>
+        <button id="bannerDismissBtn" class="btn btn-xs btn-ghost" type="button">✕</button>
+      </div>
+    </div>
+
+    <!-- Main Split Workspace -->
+    <div class="workspace">
+      <!-- Left Soundboard Library -->
+      <aside class="library">
+        <div class="lib-head">
+          <div class="lib-actions">
+            <button id="importBtn" class="btn btn-primary" style="flex:1;" type="button">+ 导入音频 / 视频</button>
+            <input id="fileFallbackInput" type="file" accept="audio/*,video/*" multiple style="display:none;" />
+          </div>
+
+          <div class="lib-search">
+            <input id="searchInput" class="input" placeholder="搜索语音名称..." />
+          </div>
+
+          <div class="filter-tabs">
+            <button class="filter-tab active" data-filter="all" type="button">全部</button>
+            <button class="filter-tab" data-filter="fav" type="button">★ 收藏</button>
+            <button class="filter-tab" data-filter="wechat" type="button">≤60s 微信</button>
+          </div>
+        </div>
+
+        <div id="clipList" class="clip-list"></div>
+      </aside>
+
+      <!-- Right Deck: Waveform Trimmer + Transport + DSP + Loopback Meter -->
+      <main class="deck">
+        <div id="emptyDeck" class="deck-empty">
+          <div style="font-size:28px;opacity:0.65;">🎙️</div>
+          <div style="font-size:14.5px;font-weight:600;color:var(--tb-text);">
+            拖入任意音频或视频文件，一键投放到虚拟麦克风
+          </div>
+          <div style="font-size:12px;max-width:460px;line-height:1.65;">
+            支持 MP3 / WAV / M4A / FLAC / OGG，甚至直接拖入 MP4 / MKV 视频自动抽音轨。<br/>
+            支持可视化裁剪（自动提示微信 60 秒语音上限）、延迟倒计时开播与耳机无串音监听。
+          </div>
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button id="emptyImportBtn" class="btn btn-primary" type="button">+ 选择本地音频/视频</button>
+            <button id="emptyGuideBtn" class="btn" type="button">查看配置步骤</button>
+          </div>
+        </div>
+
+        <div id="activeDeck" style="display:none;flex-direction:column;gap:14px;">
+          <!-- Waveform & Trimmer Panel -->
+          <section class="panel">
+            <div class="deck-head">
+              <input id="clipTitleInput" class="title-input" placeholder="语音标题..." />
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span id="wechatLimitBadge" class="badge ok">微信适配</span>
+                <button id="fitWechatBtn" class="btn btn-xs" type="button" style="display:none;" title="自动将终点裁到起点后 59 秒内">裁至 59s 内</button>
+                <button id="resetTrimBtn" class="btn btn-xs" type="button">重置区间</button>
+              </div>
+            </div>
+
+            <div id="waveWrap" class="wave-wrap" title="点击定位播放进度，拖动左右橙色手柄裁剪区间">
+              <canvas id="waveCanvas" class="wave-canvas"></canvas>
+              <div id="handleStart" class="trim-handle" title="拖动调整开始时间"></div>
+              <div id="handleEnd" class="trim-handle" title="拖动调整结束时间"></div>
+            </div>
+
+            <div class="wave-foot">
+              <div>
+                区间：<span id="trimRangeText">00:00.0 ~ 00:00.0</span>
+                （实际投放 <b id="effectiveDurText" style="color:var(--tb-text);">0.0s</b>）
+              </div>
+              <div>
+                进度：<span id="playheadText">00:00.0</span> / <span id="totalDurText">00:00.0</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Transport & Countdown Panel -->
+          <section class="panel">
+            <div class="transport">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <button id="mainPlayBtn" class="big-play-btn" type="button">
+                  ▶ 投放到虚拟麦克风
+                </button>
+                <label class="route-pill" style="cursor:pointer;">
+                  <input id="loopCheckbox" type="checkbox" style="accent-color:var(--tb-text);cursor:pointer;" />
+                  <span style="font-size:11.5px;color:var(--tb-text-2);">循环播放</span>
+                </label>
+              </div>
+
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;color:var(--tb-text-2);">延迟开播（方便切窗按住录音）</span>
+                <div class="seg-pills" id="delayPills">
+                  <button class="seg-pill active" data-delay="0" type="button">立即</button>
+                  <button class="seg-pill" data-delay="1.5" type="button">1.5s</button>
+                  <button class="seg-pill" data-delay="3" type="button">3s</button>
+                  <button class="seg-pill" data-delay="5" type="button">5s</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Real-time DSP Controls -->
+            <div class="ctrl-grid" style="margin-top:14px;">
+              <div class="ctrl-box">
+                <div class="ctrl-top">
+                  <span>投放音量增益</span>
+                  <span id="volValText" class="ctrl-val">100%</span>
+                </div>
+                <input id="volRange" type="range" min="0" max="2.2" step="0.05" value="1" />
+              </div>
+
+              <div class="ctrl-box">
+                <div class="ctrl-top">
+                  <span>倍速 / 语速</span>
+                  <span id="speedValText" class="ctrl-val">1.00x</span>
+                </div>
+                <input id="speedRange" type="range" min="0.6" max="1.8" step="0.05" value="1" />
+              </div>
+
+              <div class="ctrl-box">
+                <div class="ctrl-top">
+                  <span>实时音色 / 变声效果</span>
+                  <span id="fxValText" class="ctrl-val">原声</span>
+                </div>
+                <div class="seg-pills" id="fxPills" style="justify-content:space-between;">
+                  <button class="seg-pill active" data-fx="normal" type="button">原声</button>
+                  <button class="seg-pill" data-fx="phone" type="button">电话</button>
+                  <button class="seg-pill" data-fx="radio" type="button">电台</button>
+                  <button class="seg-pill" data-fx="deep" type="button">低沉</button>
+                  <button class="seg-pill" data-fx="bright" type="button">升调</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Live Dual Signal & Loopback Verification Panel -->
+          <section class="panel">
+            <div class="meters-grid">
+              <div class="meter-box">
+                <div class="ctrl-top">
+                  <span style="font-weight:600;color:var(--tb-text);">发送电平（推向虚拟麦输出端）</span>
+                  <span id="outDbText" class="ctrl-val">-∞ dB</span>
+                </div>
+                <div class="meter-track"><div id="outMeterFill" class="meter-fill out"></div></div>
+                <div id="outSinkHint" style="font-size:10.5px;color:var(--tb-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                  输出设备：未选择
+                </div>
+              </div>
+
+              <div class="meter-box">
+                <div class="ctrl-top">
+                  <span style="font-weight:600;color:var(--tb-text);">虚拟麦克风环回自检（录音端）</span>
+                  <button id="loopbackBtn" class="btn btn-xs" type="button">开启自检</button>
+                </div>
+                <div class="meter-track"><div id="micMeterFill" class="meter-fill"></div></div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <select id="loopbackInputSelect" class="select" style="flex:1;height:23px;font-size:10.5px;"></select>
+                  <span id="loopbackBadge" class="badge">未开启</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Setup Guide Modal -->
+  <div id="guideModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <span>虚拟麦克风配置指南（VB-Audio Virtual Cable + 微信）</span>
+        <button id="closeGuideBtn" class="btn btn-xs" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="step-card">
+          <b>第 1 步：安装免费虚拟声卡（推荐 VB-Audio Virtual Cable，仅 ~1 MB）</b><br/>
+          Windows 需要一个系统级虚拟音频环回驱动把「播放端」连到「麦克风录音端」。如果本机已有虚拟声卡（如网易/ToDesk）可先直接用下方自检测试；若测试无环回信号，安装免费微软签名的 <b>VB-Cable</b> 最稳妥：<br/>
+          解压后右键以管理员身份运行 <code>VBCABLE_Setup_x64.exe</code> → 点击 Install Driver → 装完点击插件顶部的「刷新设备」。
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="openVbCableSiteBtn" class="btn btn-xs btn-primary" type="button">打开 VB-Audio Virtual Cable 官网</button>
+            <button id="guideSoundPanelBtn" class="btn btn-xs" type="button">打开 Windows 声音控制面板</button>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <b>第 2 步：在插件顶部选择输出通道</b><br/>
+          • <b>虚拟麦输出端</b>：选择 <code>CABLE Input (VB-Audio Virtual Cable)</code>（音频将数字直通进入虚拟麦克风，不会公放）。<br/>
+          • <b>耳机监听</b>（可选）：勾选并选择你自己的耳机，边发语音边听进度。<br/>
+          • 在右下角「虚拟麦克风环回自检」选 <code>CABLE Output</code> 点「开启自检」再播放任意音频，看到两条电平条同步跳动即 100% 打通！
+        </div>
+
+        <div class="step-card">
+          <b>第 3 步：在微信 / 模拟器 / 语音软件中选中虚拟麦克风</b><br/>
+          • <b>微信语音通话 / 腾讯会议 / Discord / QQ</b>：在软件音频设置中将麦克风改为 <code>CABLE Output (VB-Audio Virtual Cable)</code>。<br/>
+          • <b>发送微信「语音条」</b>：PC 原生微信目前无按住发语音条按钮；若在电脑上使用<b>安卓模拟器（MuMu / 雷电等）运行微信</b>，将模拟器或 Windows 默认录制设备设为 <code>CABLE Output</code>，在插件里选好 <b>1.5s 或 3s 延迟开播</b>，点播放后立刻切过去按住说话即可！<br/>
+          • 也可在 ToolBox「设置 → 热键」里给「播放 / 停止当前选中语音」绑定一个全局热键（如 <code>Alt+Shift+P</code>），全程不切窗口直接触发！
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
