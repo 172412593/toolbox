@@ -1,15 +1,31 @@
 {
   "id": "ext-api-client",
   "name": "接口测试工作台",
-  "description": "轻量级 HTTP/HTTPS 接口调试工具：支持从 cURL 一键导入/导出、无跨域限制、JSON 高亮、Multipart 文件上传与请求历史收藏",
-  "version": "1.0.2",
+  "description": "轻量级 HTTP/HTTPS 接口调试工具：支持多标签并行调试与一键新建空白请求、环境变量 {{var}} 切换、cURL 一键导入与 cURL/fetch/Python 代码导出、无跨域限制、可拖拽分栏、JSON 校验高亮、响应搜索、Multipart 文件上传与分组收藏",
+  "version": "1.1.0",
   "category": "developer",
   "runtime": "node",
   "icon": "Globe",
-  "keywords": ["api", "http", "https", "curl", "postman", "rest", "request", "接口", "接口测试", "调试", "抓包"],
+  "keywords": ["api", "http", "https", "curl", "postman", "apifox", "rest", "request", "env", "接口", "接口测试", "调试", "抓包", "多标签"],
   "author": "ToolBox",
   "entry": "index.html",
   "nodeScript": "main.mjs",
+  "actions": [
+    {
+      "id": "new-request",
+      "name": "新建空白接口请求",
+      "description": "打开接口测试工作台并立即新建一个空白请求标签页",
+      "mode": "ui",
+      "focusWindow": true
+    },
+    {
+      "id": "import-curl",
+      "name": "从 cURL 导入接口",
+      "description": "打开接口测试工作台并直接弹出 cURL 导入窗口",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ],
   "mcpTools": [
     {
       "name": "send_http_request",

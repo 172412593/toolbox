@@ -15,15 +15,20 @@
       --m-other: #a1a1aa;
     }
 
+    *, *::before, *::after { box-sizing: border-box; }
+
     body {
+      margin: 0;
       overflow: hidden;
       font-size: 12.5px;
       user-select: none;
+      background: var(--tb-bg);
+      color: var(--tb-text);
     }
 
     .shell {
       display: grid;
-      grid-template-columns: 236px 1fr;
+      grid-template-columns: 248px 1fr;
       height: 100vh;
       width: 100vw;
       overflow: hidden;
@@ -50,6 +55,36 @@
       flex-direction: column;
       gap: 8px;
     }
+    .sidebar-new-row {
+      display: flex;
+      gap: 6px;
+    }
+    .new-req-primary {
+      flex: 1;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--tb-btn-bg);
+      color: var(--tb-btn-fg);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: opacity 0.12s;
+    }
+    .new-req-primary:hover { opacity: 0.9; }
+    .kbd-mini {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      opacity: 0.65;
+      padding: 0 4px;
+      border-radius: 4px;
+      border: 1px solid currentColor;
+    }
+
     .seg {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -60,7 +95,7 @@
       gap: 2px;
     }
     .seg button {
-      height: 26px;
+      height: 25px;
       border: 1px solid transparent;
       border-radius: 6px;
       background: transparent;
@@ -95,6 +130,19 @@
       flex-direction: column;
       gap: 2px;
     }
+    .group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--tb-text-3);
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      border-radius: 6px;
+    }
+    .group-header:hover { color: var(--tb-text-2); background: var(--tb-surface-2); }
     .req-item {
       display: flex;
       align-items: center;
@@ -105,12 +153,10 @@
       cursor: pointer;
       min-width: 0;
     }
-    .req-item:hover {
-      background: var(--tb-surface-2);
-    }
+    .req-item:hover { background: var(--tb-surface-2); }
     .req-item.active {
       background: var(--tb-surface-2);
-      border-color: var(--tb-border);
+      border-color: var(--tb-border-strong);
     }
     .req-item-meta {
       flex: 1;
@@ -127,7 +173,14 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .req-item-sub {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
     .req-item-url {
+      flex: 1;
       font-family: var(--mono);
       font-size: 10.5px;
       color: var(--tb-text-3);
@@ -135,18 +188,34 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .req-del {
+    .hist-badge {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 0 4px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .req-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 1px;
       opacity: 0;
+      flex-shrink: 0;
+    }
+    .req-item:hover .req-item-actions { opacity: 1; }
+    .req-act-btn {
       border: none;
       background: transparent;
       color: var(--tb-text-3);
       cursor: pointer;
-      padding: 2px 5px;
+      padding: 2px 4px;
       border-radius: 5px;
-      font-size: 12px;
+      font-size: 11px;
+      line-height: 1;
     }
-    .req-item:hover .req-del { opacity: 1; }
-    .req-del:hover { color: #ef4444; background: rgba(239, 68, 68, 0.12); }
+    .req-act-btn:hover { color: var(--tb-text); background: var(--tb-code-bg); }
+    .req-act-btn.del:hover { color: #ef4444; background: rgba(239, 68, 68, 0.12); }
 
     .method-pill {
       font-family: var(--mono);
@@ -165,7 +234,7 @@
     .m-HEAD, .m-OPTIONS { color: var(--m-other); }
 
     .sidebar-footer {
-      padding: 8px 10px;
+      padding: 7px 10px;
       border-top: 1px solid var(--tb-border);
       display: flex;
       justify-content: space-between;
@@ -183,12 +252,158 @@
       overflow: hidden;
     }
 
-    /* Top URL bar */
+    /* Row 1: Workbench Multi-Request Tab Bar */
+    .wb-tabbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 36px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      flex-shrink: 0;
+    }
+    .wb-tabs-left {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+    }
+    .wb-tabs-scroll {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      min-width: 0;
+      height: 100%;
+      padding: 4px 0;
+    }
+    .wb-tabs-scroll::-webkit-scrollbar { display: none; }
+    .wb-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 27px;
+      max-width: 196px;
+      padding: 0 7px 0 9px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--tb-text-2);
+      font-size: 11.5px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .wb-tab:hover {
+      background: var(--tb-surface-2);
+      color: var(--tb-text);
+    }
+    .wb-tab.active {
+      background: var(--tb-surface);
+      border-color: var(--tb-border-strong);
+      color: var(--tb-text);
+      font-weight: 500;
+    }
+    .wb-tab-method {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .wb-tab-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .wb-tab-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #f59e0b;
+      flex-shrink: 0;
+    }
+    .wb-tab-dot.sending {
+      background: #38bdf8;
+      animation: pulse 1s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    .wb-tab-close {
+      border: none;
+      background: transparent;
+      color: var(--tb-text-3);
+      font-size: 11px;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+    }
+    .wb-tab-close:hover { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
+    .wb-new-tab-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      border: 1px dashed var(--tb-border-strong);
+      background: transparent;
+      color: var(--tb-text-2);
+      font-size: 15px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .wb-new-tab-btn:hover {
+      background: var(--tb-surface);
+      color: var(--tb-text);
+      border-style: solid;
+    }
+
+    .wb-env-box {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .env-select {
+      height: 25px;
+      max-width: 132px;
+      border-radius: 6px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+      color: var(--tb-text);
+      font-size: 11px;
+      padding: 0 7px;
+      outline: none;
+      cursor: pointer;
+    }
+    .env-select.active-env {
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #10b981;
+      font-weight: 500;
+    }
+    .env-select option { background: var(--tb-surface); color: var(--tb-text); }
+
+    /* Row 2: Top URL bar */
     .request-bar {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 10px 14px;
+      gap: 7px;
+      padding: 9px 12px;
       border-bottom: 1px solid var(--tb-border);
       background: var(--tb-surface);
       flex-shrink: 0;
@@ -204,9 +419,7 @@
       background: var(--tb-code-bg);
       overflow: hidden;
     }
-    .url-combo:focus-within {
-      border-color: var(--tb-text-2);
-    }
+    .url-combo:focus-within { border-color: var(--tb-text-2); }
     .method-select {
       height: 100%;
       border: none;
@@ -220,10 +433,7 @@
       outline: none;
       cursor: pointer;
     }
-    .method-select option {
-      background: var(--tb-surface);
-      color: var(--tb-text);
-    }
+    .method-select option { background: var(--tb-surface); color: var(--tb-text); }
     .url-input {
       flex: 1;
       min-width: 0;
@@ -233,7 +443,7 @@
       color: var(--tb-text);
       font-family: var(--mono);
       font-size: 12.5px;
-      padding: 0 12px;
+      padding: 0 11px;
       outline: none;
       user-select: text;
     }
@@ -245,7 +455,7 @@
       justify-content: center;
       gap: 5px;
       height: 32px;
-      padding: 0 11px;
+      padding: 0 10px;
       border-radius: 8px;
       border: 1px solid var(--tb-border);
       background: var(--tb-surface-2);
@@ -257,11 +467,11 @@
       flex-shrink: 0;
       transition: border-color 0.12s, opacity 0.12s;
     }
-    .btn:hover { border-color: var(--tb-border-strong); }
+    .btn:hover:not(:disabled) { border-color: var(--tb-border-strong); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-sm { height: 26px; padding: 0 9px; font-size: 11px; border-radius: 6px; }
+    .btn-sm { height: 25px; padding: 0 8px; font-size: 11px; border-radius: 6px; }
     .btn-ghost { background: transparent; border-color: transparent; color: var(--tb-text-2); }
-    .btn-ghost:hover { background: var(--tb-surface-2); color: var(--tb-text); border-color: transparent; }
+    .btn-ghost:hover:not(:disabled) { background: var(--tb-surface-2); color: var(--tb-text); border-color: transparent; }
     .btn-primary {
       background: var(--tb-btn-bg);
       color: var(--tb-btn-fg);
@@ -275,19 +485,17 @@
       border-color: rgba(239, 68, 68, 0.3);
     }
 
-    /* Split Panes */
+    /* Draggable Split Panes */
     .split {
       flex: 1;
       min-height: 0;
-      display: grid;
-      grid-template-rows: 44% 1fr;
+      display: flex;
+      flex-direction: column;
       overflow: hidden;
     }
     .split.horizontal {
-      grid-template-rows: 1fr;
-      grid-template-columns: 47% 1fr;
+      flex-direction: row;
     }
-
     .pane {
       display: flex;
       flex-direction: column;
@@ -296,11 +504,24 @@
       overflow: hidden;
     }
     .pane-req {
-      border-bottom: 1px solid var(--tb-border);
+      flex: 0 0 44%;
     }
-    .split.horizontal .pane-req {
-      border-bottom: none;
-      border-right: 1px solid var(--tb-border);
+    .pane-resp {
+      flex: 1 1 0%;
+    }
+    .splitter {
+      flex: 0 0 5px;
+      background: var(--tb-border);
+      cursor: row-resize;
+      position: relative;
+      transition: background-color 0.12s;
+    }
+    .split.horizontal .splitter {
+      cursor: col-resize;
+    }
+    .splitter:hover,
+    .splitter.dragging {
+      background: var(--tb-accent);
     }
 
     .tab-strip {
@@ -309,21 +530,25 @@
       justify-content: space-between;
       gap: 8px;
       height: 36px;
-      padding: 0 12px;
+      padding: 0 10px;
       border-bottom: 1px solid var(--tb-border);
       background: var(--tb-surface);
       flex-shrink: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
+    .tab-strip::-webkit-scrollbar { display: none; }
     .tabs {
       display: flex;
       align-items: center;
       gap: 2px;
       height: 100%;
+      flex-shrink: 0;
     }
     .tab-btn {
       position: relative;
       height: 100%;
-      padding: 0 10px;
+      padding: 0 9px;
       border: none;
       background: transparent;
       color: var(--tb-text-2);
@@ -333,6 +558,7 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      white-space: nowrap;
     }
     .tab-btn:hover { color: var(--tb-text); }
     .tab-btn.active { color: var(--tb-text); }
@@ -406,7 +632,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 7px 12px;
+      padding: 6px 12px;
       border-bottom: 1px solid var(--tb-border);
       background: var(--tb-code-bg);
       flex-wrap: wrap;
@@ -428,10 +654,18 @@
       border-color: var(--tb-border-strong);
       font-weight: 500;
     }
+    .json-status {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 1px 7px;
+      border-radius: 99px;
+    }
+    .json-status.ok { color: #10b981; background: rgba(16, 185, 129, 0.12); }
+    .json-status.err { color: #ef4444; background: rgba(239, 68, 68, 0.12); }
     .code-area {
       width: 100%;
       height: 100%;
-      min-height: 140px;
+      min-height: 130px;
       border: none;
       background: var(--tb-code-bg);
       color: var(--tb-text);
@@ -465,17 +699,23 @@
       background: var(--tb-code-bg);
     }
 
-    /* Response Status Strip */
+    /* Response Status & Inline Search */
+    .resp-right-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
     .resp-meta {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       font-family: var(--mono);
       font-size: 11px;
       color: var(--tb-text-2);
     }
     .status-chip {
-      padding: 2px 8px;
+      padding: 2px 7px;
       border-radius: 6px;
       font-weight: 700;
       font-size: 11px;
@@ -485,6 +725,44 @@
     .st-3xx { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1); }
     .st-4xx { color: #f59e0b; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
     .st-5xx { color: #ef4444; border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.1); }
+
+    .resp-search-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-bottom: 1px solid var(--tb-border);
+      background: var(--tb-surface);
+    }
+    .resp-search-input {
+      width: 210px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid var(--tb-border);
+      background: var(--tb-code-bg);
+      color: var(--tb-text);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 0 8px;
+      outline: none;
+      user-select: text;
+    }
+    .resp-search-input:focus { border-color: var(--tb-border-strong); }
+    .resp-match-count {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--tb-text-3);
+    }
+    mark.hl {
+      background: rgba(245, 158, 11, 0.35);
+      color: inherit;
+      border-radius: 2px;
+      padding: 0 1px;
+    }
+    mark.hl.active-hl {
+      background: #f59e0b;
+      color: #09090b;
+    }
 
     /* Highlighted JSON / Response Output */
     .code-view {
@@ -558,36 +836,35 @@
       user-select: text;
     }
 
-    /* Modal */
+    /* Modals */
     .modal-backdrop {
       position: fixed;
       inset: 0;
       z-index: 60;
-      background: rgba(0, 0, 0, 0.62);
+      background: rgba(0, 0, 0, 0.56);
       display: none;
       align-items: center;
       justify-content: center;
       padding: 18px;
-      backdrop-filter: blur(3px);
     }
     .modal-backdrop.open { display: flex; }
     .modal {
       width: 100%;
       max-width: 680px;
-      max-height: 84vh;
+      max-height: 85vh;
       display: flex;
       flex-direction: column;
       border-radius: 14px;
       border: 1px solid var(--tb-border-strong);
       background: var(--tb-surface);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
       overflow: hidden;
     }
     .modal-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 16px;
+      padding: 11px 16px;
       border-bottom: 1px solid var(--tb-border);
       font-weight: 600;
       font-size: 13px;
@@ -632,6 +909,37 @@
       color: var(--tb-text-2);
     }
 
+    .env-modal-grid {
+      display: grid;
+      grid-template-columns: 170px 1fr;
+      gap: 12px;
+      min-height: 260px;
+    }
+    .env-list-col {
+      border-right: 1px solid var(--tb-border);
+      padding-right: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .env-list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .env-list-item:hover { background: var(--tb-surface-2); }
+    .env-list-item.active {
+      background: var(--tb-surface-2);
+      border-color: var(--tb-border-strong);
+      font-weight: 600;
+    }
+
     .toast {
       position: fixed;
       right: 18px;
@@ -656,11 +964,18 @@
     <!-- Left Sidebar -->
     <aside class="sidebar">
       <div class="sidebar-top">
+        <div class="sidebar-new-row">
+          <button id="sideNewReqBtn" class="new-req-primary" type="button" title="新建一个空白接口请求标签页 (Ctrl+T)">
+            <span>＋ 新建接口</span>
+            <span class="kbd-mini">Ctrl+T</span>
+          </button>
+          <button id="sideImportCurlBtn" class="btn btn-sm" style="height:30px;" type="button" title="从 cURL 快速新建请求">cURL</button>
+        </div>
         <div class="seg">
           <button id="sideTabSaved" class="active" type="button">收藏接口</button>
           <button id="sideTabHistory" type="button">请求历史</button>
         </div>
-        <input id="sideSearch" class="sidebar-search" type="text" placeholder="筛选接口名称或 URL..." />
+        <input id="sideSearch" class="sidebar-search" type="text" placeholder="筛选名称、分组或 URL..." />
       </div>
       <div id="sideList" class="sidebar-list"></div>
       <div class="sidebar-footer">
@@ -671,9 +986,21 @@
 
     <!-- Main Workspace -->
     <div class="workspace">
-      <!-- Top Request Bar -->
+      <!-- Row 1: Multi-Request Tabs + Environment Selector -->
+      <div class="wb-tabbar">
+        <div class="wb-tabs-left">
+          <button id="toggleSideBtn" class="btn btn-sm btn-ghost" type="button" title="展开/收起侧边栏">☰</button>
+          <div id="wbTabsScroll" class="wb-tabs-scroll" role="tablist" aria-label="已打开的接口标签页"></div>
+          <button id="newTabBtn" class="wb-new-tab-btn" type="button" title="新建空白请求 (Ctrl+T)">+</button>
+        </div>
+        <div class="wb-env-box">
+          <select id="envSelect" class="env-select" title="选择环境变量集（支持 {{变量名}} 替换）"></select>
+          <button id="manageEnvBtn" class="btn btn-sm" type="button" title="管理环境变量（如 {{baseUrl}}、{{token}}）">变量</button>
+        </div>
+      </div>
+
+      <!-- Row 2: Top Request Bar -->
       <div class="request-bar">
-        <button id="toggleSideBtn" class="btn btn-sm btn-ghost" type="button" title="展开/收起侧边栏">☰</button>
         <div class="url-combo">
           <select id="methodSelect" class="method-select">
             <option value="GET">GET</option>
@@ -689,19 +1016,19 @@
             class="url-input"
             type="text"
             spellcheck="false"
-            placeholder="输入接口 URL（或直接粘贴完整 cURL 命令，Ctrl+Enter 发送）..."
+            placeholder="输入接口 URL（支持 {{变量}} 或直接粘贴 cURL，Ctrl+Enter 发送）..."
           />
         </div>
-        <button id="importCurlBtn" class="btn" type="button">导入 cURL</button>
-        <button id="copyCurlBtn" class="btn" type="button" title="复制当前请求为 cURL">复制 cURL</button>
-        <button id="saveReqBtn" class="btn" type="button" title="保存到左侧收藏列表">保存</button>
-        <button id="sendBtn" class="btn btn-primary" type="button">发送</button>
+        <button id="importCurlBtn" class="btn" type="button" title="从 cURL 导入请求">导入 cURL</button>
+        <button id="codeExportBtn" class="btn" type="button" title="导出为 cURL / fetch / Python requests 代码">代码</button>
+        <button id="saveReqBtn" class="btn" type="button" title="保存到左侧收藏列表 (Ctrl+S)">保存</button>
+        <button id="sendBtn" class="btn btn-primary" type="button" title="发送请求 (Ctrl+Enter)">发送</button>
       </div>
 
-      <!-- Split Request / Response -->
+      <!-- Row 3: Draggable Split Request / Response -->
       <div id="splitRoot" class="split">
         <!-- Request Config Pane -->
-        <section class="pane pane-req">
+        <section id="paneReq" class="pane pane-req">
           <div class="tab-strip">
             <div class="tabs">
               <button class="tab-btn active" data-req-tab="params" type="button">Params <span id="cntParams" class="tab-count">0</span></button>
@@ -710,15 +1037,18 @@
               <button class="tab-btn" data-req-tab="auth" type="button">Auth <span id="cntAuth" class="tab-count">无</span></button>
               <button class="tab-btn" data-req-tab="settings" type="button">设置</button>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
+            <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+              <button id="dupTabBtn" class="btn btn-sm btn-ghost" type="button" title="复制当前请求到新标签页">复制标签</button>
               <button id="layoutToggleBtn" class="btn btn-sm btn-ghost" type="button" title="切换上下/左右分栏">左右分栏</button>
             </div>
           </div>
           <div id="reqPaneBody" class="pane-body"></div>
         </section>
 
+        <div id="splitHandle" class="splitter" title="拖拽调整请求与响应区比例"></div>
+
         <!-- Response Inspector Pane -->
-        <section class="pane">
+        <section id="paneResp" class="pane pane-resp">
           <div class="tab-strip">
             <div class="tabs">
               <button class="tab-btn active" data-resp-tab="pretty" type="button">Pretty</button>
@@ -726,11 +1056,20 @@
               <button class="tab-btn" data-resp-tab="headers" type="button">Headers <span id="cntRespHeaders" class="tab-count">0</span></button>
               <button class="tab-btn" data-resp-tab="cookies" type="button">Cookies <span id="cntRespCookies" class="tab-count">0</span></button>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div class="resp-right-bar">
               <div id="respMeta" class="resp-meta"></div>
-              <button id="copyRespBtn" class="btn btn-sm" type="button" disabled>复制响应</button>
+              <button id="toggleRespSearchBtn" class="btn btn-sm btn-ghost" type="button" disabled title="在响应内容中搜索关键词">搜索</button>
+              <button id="copyRespBtn" class="btn btn-sm" type="button" disabled>复制</button>
               <button id="saveRespBtn" class="btn btn-sm" type="button" disabled>保存</button>
+              <button id="clearRespBtn" class="btn btn-sm btn-ghost" type="button" disabled title="清空当前响应">清空</button>
             </div>
+          </div>
+          <div id="respSearchBar" class="resp-search-bar" style="display:none;">
+            <input id="respSearchInput" class="resp-search-input" type="text" placeholder="搜索响应正文关键词..." />
+            <span id="respMatchCount" class="resp-match-count">0 / 0</span>
+            <button id="respPrevMatchBtn" class="btn btn-sm btn-ghost" type="button" title="上一处">↑</button>
+            <button id="respNextMatchBtn" class="btn btn-sm btn-ghost" type="button" title="下一处">↓</button>
+            <button id="closeRespSearchBtn" class="btn btn-sm btn-ghost" type="button">✕</button>
           </div>
           <div id="respPaneBody" class="pane-body"></div>
         </section>
@@ -747,10 +1086,14 @@
       </div>
       <div class="modal-body">
         <div style="font-size:11.5px;color:var(--tb-text-2);line-height:1.5;">
-          支持直接粘贴 Chrome DevTools（Copy as cURL bash / cmd）、Postman、Apifox、Swagger 导出的完整多行 cURL 命令，自动提取方法、Query 参数、Headers、Cookie、Bearer/Basic Auth、JSON / Form / Multipart 文件与 <code>-k</code>/<code>-L</code> 选项。
+          支持 Chrome DevTools（Copy as cURL bash / cmd）、Postman、Apifox、Swagger 导出的完整多行 cURL 命令，自动提取方法、Query、Headers、Cookie、Bearer/Basic Auth、JSON/Form/Multipart 文件与 <code>-k</code>/<code>-L</code>。
         </div>
         <textarea id="curlInput" class="curl-textarea" spellcheck="false" placeholder="在此粘贴 curl 'https://api.example.com/v1/items' -H 'Authorization: Bearer ...' --data-raw '{&quot;name&quot;:&quot;test&quot;}'"></textarea>
         <div id="curlPreview" class="preview-pill" style="display:none;"></div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--tb-text-2);cursor:pointer;">
+          <input id="curlOpenNewTab" type="checkbox" class="kv-check" checked />
+          <span>在新标签页中打开（不覆盖当前正在调试的接口）</span>
+        </label>
       </div>
       <div class="modal-foot">
         <button id="fillSampleCurlBtn" class="btn btn-sm" type="button">填入示例 cURL</button>
@@ -764,9 +1107,9 @@
 
   <!-- Save Request Modal -->
   <div id="saveModal" class="modal-backdrop">
-    <div class="modal" style="max-width:440px;">
+    <div class="modal" style="max-width:460px;">
       <div class="modal-head">
-        <span>保存接口到收藏列表</span>
+        <span id="saveModalTitle">保存接口到收藏列表</span>
         <button id="closeSaveModalBtn" class="btn btn-sm btn-ghost" type="button">✕</button>
       </div>
       <div class="modal-body">
@@ -774,12 +1117,70 @@
           <label>接口名称</label>
           <input id="saveNameInput" class="kv-input" style="height:34px;font-family:inherit;font-size:12.5px;" placeholder="例如：获取用户详情接口" />
         </div>
+        <div class="field">
+          <label>分组名称（可选，便于左侧分类折叠）</label>
+          <input id="saveGroupInput" class="kv-input" style="height:32px;font-family:inherit;font-size:12px;" placeholder="例如：用户模块 / 订单接口（留空归入默认收藏）" />
+        </div>
       </div>
       <div class="modal-foot">
-        <span></span>
-        <div style="display:flex;gap:8px;">
+        <button id="saveAsNewBtn" class="btn btn-sm" type="button" style="display:none;">另存为新接口</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
           <button id="cancelSaveBtn" class="btn btn-sm btn-ghost" type="button">取消</button>
           <button id="confirmSaveBtn" class="btn btn-sm btn-primary" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Environment Variables Modal -->
+  <div id="envModal" class="modal-backdrop">
+    <div class="modal" style="max-width:720px;">
+      <div class="modal-head">
+        <span>环境变量管理（在 URL / Header / Body / Auth 中使用 <code>{{变量名}}</code>）</span>
+        <button id="closeEnvModalBtn" class="btn btn-sm btn-ghost" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="env-modal-grid">
+          <div class="env-list-col">
+            <button id="addEnvBtn" class="btn btn-sm btn-primary" type="button" style="width:100%;">＋ 新建环境</button>
+            <div id="envList" style="display:flex;flex-direction:column;gap:3px;overflow-y:auto;"></div>
+          </div>
+          <div id="envEditorPane" style="display:flex;flex-direction:column;gap:8px;min-width:0;"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:11px;color:var(--tb-text-3);">修改自动保存；发送请求时按当前选中环境实时替换 <code>{{key}}</code></span>
+        <button id="doneEnvBtn" class="btn btn-sm btn-primary" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Code Export Modal -->
+  <div id="codeModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <span>导出请求代码</span>
+        <button id="closeCodeModalBtn" class="btn btn-sm btn-ghost" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div class="radio-group" id="codeLangGroup">
+            <button type="button" class="radio-pill active" data-code-lang="curl">cURL</button>
+            <button type="button" class="radio-pill" data-code-lang="fetch">JavaScript (fetch)</button>
+            <button type="button" class="radio-pill" data-code-lang="python">Python (requests)</button>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--tb-text-2);cursor:pointer;">
+            <input id="codeResolveEnv" type="checkbox" class="kv-check" checked />
+            <span>展开当前环境变量</span>
+          </label>
+        </div>
+        <textarea id="codeExportArea" class="curl-textarea" readonly spellcheck="false" style="min-height:240px;"></textarea>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:11px;color:var(--tb-text-3);">可直接复制到终端、前端项目或 Python 脚本中执行</span>
+        <div style="display:flex;gap:8px;">
+          <button id="closeCodeFootBtn" class="btn btn-sm btn-ghost" type="button">关闭</button>
+          <button id="copyCodeExportBtn" class="btn btn-sm btn-primary" type="button">复制代码</button>
         </div>
       </div>
     </div>

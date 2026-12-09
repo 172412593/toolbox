@@ -25,6 +25,27 @@ function normalizeUrl(rawUrl) {
   return `http://${trimmed}`
 }
 
+const UPLOAD_MIME_MAP = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.json': 'application/json',
+  '.txt': 'text/plain',
+  '.csv': 'text/csv',
+  '.html': 'text/html',
+  '.xml': 'application/xml',
+  '.zip': 'application/zip',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm'
+}
+
 async function buildMultipartBody(fields) {
   const boundary = `----ToolBoxFormBoundary${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`
   const chunks = []
@@ -38,9 +59,11 @@ async function buildMultipartBody(fields) {
       if (!filePath) continue
       const fileBuf = await readFile(filePath)
       const fileName = path.basename(filePath).replace(/"/g, '\\"')
+      const ext = path.extname(filePath).toLowerCase()
+      const fileMime = UPLOAD_MIME_MAP[ext] || 'application/octet-stream'
       chunks.push(
         Buffer.from(
-          `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"; filename="${fileName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+          `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"; filename="${fileName}"\r\nContent-Type: ${fileMime}\r\n\r\n`,
           'utf-8'
         )
       )
