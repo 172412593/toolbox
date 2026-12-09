@@ -9,7 +9,7 @@ import {
   shell
 } from 'electron'
 import { existsSync } from 'node:fs'
-import { copyFile, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AiChatRequest,
@@ -96,6 +96,11 @@ import {
   testMcpTool,
   updateMcpConfig
 } from './services/mcp-server'
+import {
+  clearNodeDepsCache,
+  getNodeDepsRootDir,
+  getNodeEnv
+} from './services/node-deps-service'
 import { cancelRun, getPythonEnv, runPython } from './services/python-runner'
 import { getSystemInfo, listListeningPorts } from './services/system-service'
 import {
@@ -671,6 +676,21 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     const res = await uninstallExternalPlugin(pluginId)
     if (res.ok) notifyMcpPluginsChanged()
     return res
+  })
+
+  ipcMain.handle('plugins:getNodeEnv', async () => {
+    return await getNodeEnv()
+  })
+
+  ipcMain.handle('plugins:clearNodeDepsCache', async () => {
+    return await clearNodeDepsCache()
+  })
+
+  ipcMain.handle('plugins:openNodeDepsDir', async () => {
+    const dir = getNodeDepsRootDir()
+    await mkdir(dir, { recursive: true })
+    await shell.openPath(dir)
+    return dir
   })
 
   // Auto Updater

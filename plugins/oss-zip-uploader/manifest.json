@@ -1,0 +1,123 @@
+{
+  "id": "ext-oss-zip-uploader",
+  "name": "阿里云 OSS 批量上传",
+  "description": "阿里云 OSS（国内全地域 + 海外全地域）ZIP 压缩包与文件批量上传工具：免配 CORS 直连、支持 Windows GBK / macOS UTF-8 中文编码、自动过滤垃圾文件、自定义域名 + Path 实时预览、多账号方案切换与多格式 URL 一键导出",
+  "version": "1.0.0",
+  "category": "developer",
+  "runtime": "node",
+  "icon": "Server",
+  "keywords": [
+    "oss",
+    "aliyun",
+    "alibaba",
+    "zip",
+    "upload",
+    "cdn",
+    "bucket",
+    "阿里云",
+    "对象存储",
+    "批量上传",
+    "压缩包",
+    "国内",
+    "海外",
+    "杭州",
+    "上海",
+    "北京",
+    "深圳",
+    "硅谷"
+  ],
+  "author": "ToolBox",
+  "entry": "index.html",
+  "nodeScript": "main.mjs",
+  "actions": [
+    {
+      "id": "pick-zip",
+      "name": "选择 ZIP 压缩包上传至 OSS",
+      "description": "打开阿里云 OSS 批量上传插件并立即弹出 .zip 选择框",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "get_config",
+      "title": "查看阿里云 OSS 已保存配置",
+      "description": "获取当前阿里云 OSS 批量上传插件的脱敏配置方案（登录名、地域、Bucket、自定义域名、默认前缀，不含 Secret 明文）及支持的国内/海外全部地域列表",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "fixedInput": {
+        "action": "get_config"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "inspect_zip",
+      "title": "解析本地 ZIP 压缩包目录",
+      "description": "免解压解析本地 .zip 压缩包或目录中的文件清单（支持 Windows GBK / macOS UTF-8 中文文件名及垃圾文件识别），预览预计上传的 OSS 路径与完整 URL",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zipPath": {
+            "type": "string",
+            "description": "本地 .zip 压缩包或文件夹的绝对路径"
+          }
+        },
+        "required": ["zipPath"]
+      },
+      "fixedInput": {
+        "action": "inspect"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "upload_zip",
+      "title": "批量上传本地 ZIP 到阿里云 OSS",
+      "description": "解压并将本地 .zip 压缩包中的文件批量并发上传到已配置的阿里云 OSS 指定目录，按配置域名返回全部文件完整 URL（可传 dryRun: true 仅做本地模拟校验）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zipPath": {
+            "type": "string",
+            "description": "本地 .zip 压缩包的绝对路径"
+          },
+          "profileId": {
+            "type": "string",
+            "description": "可选：指定配置方案 ID（省略则使用当前激活方案）"
+          },
+          "folder": {
+            "type": "string",
+            "description": "OSS 目标文件夹前缀（如 promo/2026，留空则上传至 Bucket 根目录）"
+          },
+          "customDomain": {
+            "type": "string",
+            "description": "可选：临时覆盖访问域名 / CDN 域名"
+          },
+          "stripRoot": {
+            "type": "boolean",
+            "description": "是否去除压缩包顶层统一单目录（默认 true）"
+          },
+          "flatten": {
+            "type": "boolean",
+            "description": "是否扁平化忽略子目录（默认 false）"
+          },
+          "ignoreJunk": {
+            "type": "boolean",
+            "description": "是否忽略 __MACOSX / .DS_Store / Thumbs.db 垃圾文件（默认 true）"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "是否仅模拟验证不实际上传 OSS（默认 false）"
+          }
+        },
+        "required": ["zipPath"]
+      },
+      "fixedInput": {
+        "action": "upload"
+      },
+      "readOnly": false,
+      "timeoutMs": 300000
+    }
+  ]
+}

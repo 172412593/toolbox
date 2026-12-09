@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>阿里云 OSS 批量上传</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Compact Top Status & Quick Profile Switcher Strip -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="profile-tabs" id="profileTabsBar" role="tablist" aria-label="OSS 配置方案快速切换"></div>
+        <button class="btn btn-xs profile-add-tab" type="button" id="topNewProfileBtn" title="新建一套国内或海外 OSS 配置">+ 新建配置</button>
+      </div>
+      <div class="topbar-right">
+        <span class="pill pill-region" id="headerRegionBadge">
+          <span class="region-dot overseas" id="headerRegionDot"></span>
+          <span id="headerRegionText">海外 · oss-us-west-1</span>
+        </span>
+        <span class="pill pill-account hidden" id="headerAccountBadge"></span>
+        <span class="pill pill-status warn" id="headerConfigStatus">待完善配置</span>
+        <button class="btn btn-ghost btn-xs" id="toggleHistoryBtn" type="button">
+          历史记录 (<span id="historyCountBadge">0</span>)
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Split Workspace -->
+    <main class="layout">
+      <!-- Left Sidebar: Profiles, Credentials, Regions & Domain -->
+      <aside class="sidebar">
+        <!-- Profile Switcher Strip -->
+        <div class="profile-bar">
+          <div class="profile-bar-row">
+            <select id="profileSelect" class="select profile-select" title="切换已保存的国内/海外 OSS 方案"></select>
+            <button class="btn btn-xs" type="button" id="newProfileBtn" title="新建空白方案">+ 新建</button>
+            <button class="btn btn-xs" type="button" id="duplicateProfileBtn" title="复制当前方案（保留 AK/SK，方便快速配置同账号不同 Bucket/地域）">复制</button>
+            <button class="btn btn-ghost btn-xs" type="button" id="deleteProfileBtn" title="删除当前方案">删除</button>
+          </div>
+          <div class="profile-name-row">
+            <label class="mini-label" for="profileName">方案名称</label>
+            <input type="text" id="profileName" class="input input-xs" placeholder="例如：国内杭州 CDN / 海外硅谷" />
+            <span class="dirty-badge hidden" id="dirtyBadge">未保存</span>
+          </div>
+        </div>
+
+        <div class="sidebar-scroll">
+          <div class="section-head">
+            <div>
+              <h2>OSS 凭证与域名配置</h2>
+              <p class="section-desc">凭证仅保存于本机用户目录，导出插件包绝不携带密钥</p>
+            </div>
+            <button class="btn btn-xs" id="toggleRamPasteBtn" type="button">粘贴 RAM</button>
+          </div>
+
+          <!-- RAM Text / AccessKey.csv Quick Parser -->
+          <div class="ram-paste-box hidden" id="ramPasteBox">
+            <label class="field-label" for="ramPasteInput">粘贴阿里云 RAM 账号信息或 AccessKey.csv</label>
+            <textarea
+              id="ramPasteInput"
+              class="textarea"
+              rows="3"
+              placeholder="例如：&#10;登录名称：oss-user@123456.onaliyun.com&#10;AccessKey ID：LTAI5tXXXXXXXX&#10;AccessKey Secret：XXXXXXXXXXXXXXXX"
+            ></textarea>
+            <div class="ram-paste-actions">
+              <button class="btn btn-primary btn-xs" id="parseRamBtn" type="button">智能识别填入</button>
+              <button class="btn btn-ghost btn-xs" id="closeRamPasteBtn" type="button">收起</button>
+            </div>
+          </div>
+
+          <form id="configForm" class="config-form" autocomplete="off">
+            <div class="field-group">
+              <label class="field-label" for="loginName">
+                登录名称 <span class="label-hint">（账号标识 / 备注，可选）</span>
+              </label>
+              <input
+                type="text"
+                id="loginName"
+                class="input"
+                placeholder="例如：oss-uploader@123456.onaliyun.com"
+              />
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="accessKeyId">
+                AccessKey ID <span class="required">*</span>
+              </label>
+              <input
+                type="text"
+                id="accessKeyId"
+                class="input mono"
+                placeholder="LTAI5t..."
+                spellcheck="false"
+              />
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label class="field-label" for="accessKeySecret">
+                  AccessKey Secret <span class="required">*</span>
+                </label>
+                <span class="secret-saved-badge hidden" id="secretSavedBadge">已安全保存</span>
+              </div>
+              <div class="input-with-action">
+                <input
+                  type="password"
+                  id="accessKeySecret"
+                  class="input mono"
+                  placeholder="输入 AccessKey Secret"
+                  spellcheck="false"
+                />
+                <button class="btn btn-xs toggle-vis-btn" type="button" id="toggleSecretVisibility">显示</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label class="field-label" for="regionSelect">地域 Region</label>
+                <span class="region-type-tag overseas" id="regionTypeTag">海外节点</span>
+              </div>
+              <select id="regionSelect" class="select">
+                <optgroup label="中国内地（国内地域）">
+                  <option value="oss-cn-hangzhou">华东1（杭州）· oss-cn-hangzhou</option>
+                  <option value="oss-cn-shanghai">华东2（上海）· oss-cn-shanghai</option>
+                  <option value="oss-cn-nanjing">华东5（南京-本地地域）· oss-cn-nanjing</option>
+                  <option value="oss-cn-fuzhou">华东6（福州-本地地域）· oss-cn-fuzhou</option>
+                  <option value="oss-cn-wuhan-lr">华中1（武汉-本地地域）· oss-cn-wuhan-lr</option>
+                  <option value="oss-cn-qingdao">华北1（青岛）· oss-cn-qingdao</option>
+                  <option value="oss-cn-beijing">华北2（北京）· oss-cn-beijing</option>
+                  <option value="oss-cn-zhangjiakou">华北3（张家口）· oss-cn-zhangjiakou</option>
+                  <option value="oss-cn-huhehaote">华北5（呼和浩特）· oss-cn-huhehaote</option>
+                  <option value="oss-cn-wulanchabu">华北6（乌兰察布）· oss-cn-wulanchabu</option>
+                  <option value="oss-cn-shenzhen">华南1（深圳）· oss-cn-shenzhen</option>
+                  <option value="oss-cn-heyuan">华南2（河源）· oss-cn-heyuan</option>
+                  <option value="oss-cn-guangzhou">华南3（广州）· oss-cn-guangzhou</option>
+                  <option value="oss-cn-chengdu">西南1（成都）· oss-cn-chengdu</option>
+                </optgroup>
+                <optgroup label="中国香港及海外地域">
+                  <option value="oss-us-west-1" selected>美国（硅谷）· oss-us-west-1</option>
+                  <option value="oss-us-east-1">美国（弗吉尼亚）· oss-us-east-1</option>
+                  <option value="oss-cn-hongkong">中国香港 · oss-cn-hongkong</option>
+                  <option value="oss-ap-southeast-1">新加坡 · oss-ap-southeast-1</option>
+                  <option value="oss-ap-southeast-3">马来西亚（吉隆坡）· oss-ap-southeast-3</option>
+                  <option value="oss-ap-southeast-5">印度尼西亚（雅加达）· oss-ap-southeast-5</option>
+                  <option value="oss-ap-southeast-6">菲律宾（马尼拉）· oss-ap-southeast-6</option>
+                  <option value="oss-ap-southeast-7">泰国（曼谷）· oss-ap-southeast-7</option>
+                  <option value="oss-ap-northeast-1">日本（东京）· oss-ap-northeast-1</option>
+                  <option value="oss-ap-northeast-2">韩国（首尔）· oss-ap-northeast-2</option>
+                  <option value="oss-eu-central-1">德国（法兰克福）· oss-eu-central-1</option>
+                  <option value="oss-eu-west-1">英国（伦敦）· oss-eu-west-1</option>
+                  <option value="oss-me-east-1">阿联酋（迪拜）· oss-me-east-1</option>
+                  <option value="oss-na-south-1">墨西哥 · oss-na-south-1</option>
+                </optgroup>
+                <option value="__custom__">自定义地域 / Endpoint...</option>
+              </select>
+              <input
+                type="text"
+                id="customRegionInput"
+                class="input mono hidden mt-6"
+                placeholder="例如：oss-cn-hangzhou 或自定义域名"
+                spellcheck="false"
+              />
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label class="field-label" for="bucket">
+                  Bucket 名称 <span class="required">*</span>
+                </label>
+                <button class="link-btn" type="button" id="fetchBucketsBtn">获取列表</button>
+              </div>
+              <input
+                type="text"
+                id="bucket"
+                class="input mono"
+                placeholder="例如：my-assets-bucket"
+                spellcheck="false"
+              />
+            </div>
+
+            <!-- Dynamic Bucket Picker -->
+            <div class="bucket-picker hidden" id="bucketPicker"></div>
+
+            <!-- Highlighted Domain Box -->
+            <div class="domain-highlight">
+              <div class="field-group">
+                <div class="label-row">
+                  <label class="field-label" for="customDomain">访问域名 / CDN 域名</label>
+                  <span class="badge-accent">返回 URL 前缀</span>
+                </div>
+                <input
+                  type="text"
+                  id="customDomain"
+                  class="input mono"
+                  placeholder="例如：https://cdn.example.com"
+                  spellcheck="false"
+                />
+                <div class="url-formula">
+                  返回格式：<code id="domainFormulaCode">https://&lt;你的域名&gt;/&lt;path&gt;</code>
+                </div>
+              </div>
+            </div>
+
+            <!-- Advanced collapsible settings -->
+            <details class="advanced-box">
+              <summary>高级上传参数（并发、传输加速、缓存策略）</summary>
+              <div class="advanced-body">
+                <div class="field-row-2">
+                  <div class="field-group">
+                    <label class="field-label" for="concurrency">并发上传数</label>
+                    <input type="number" id="concurrency" class="input" min="1" max="10" value="5" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="cacheControl">Cache-Control</label>
+                    <select id="cacheControl" class="select">
+                      <option value="">默认（不指定）</option>
+                      <option value="public, max-age=31536000, immutable">长期强缓存（1年）</option>
+                      <option value="public, max-age=86400">缓存 1 天</option>
+                      <option value="public, max-age=3600">缓存 1 小时</option>
+                      <option value="no-cache">每次校验（no-cache）</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label class="checkbox-row">
+                  <input type="checkbox" id="accelerate" />
+                  <span>全球传输加速（<code>oss-accelerate.aliyuncs.com</code>，需 Bucket 已开通）</span>
+                </label>
+
+                <label class="checkbox-row">
+                  <input type="checkbox" id="forbidOverwrite" />
+                  <span>禁止覆盖同名文件（<code>x-oss-forbid-overwrite</code>）</span>
+                </label>
+              </div>
+            </details>
+
+            <div class="config-actions">
+              <button class="btn btn-primary" type="submit" id="saveConfigBtn">保存配置</button>
+              <button class="btn" type="button" id="testConnectionBtn">测试连接</button>
+            </div>
+
+            <div class="alert hidden" id="configFeedback" role="status"></div>
+          </form>
+        </div>
+      </aside>
+
+      <!-- Right Main Workspace -->
+      <section class="workspace">
+        <!-- Card 1: Folder & Source Selection -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>1. 目标文件夹与导入压缩包 / 文件</h2>
+              <p class="section-desc">直接拖入 <code>.zip</code> 压缩包（亦支持文件夹/多文件），自动识别 Windows GBK 与 macOS UTF-8 中文编码</p>
+            </div>
+          </div>
+
+          <div class="folder-section">
+            <label class="field-label" for="targetFolder">OSS 目标文件夹路径（留空则传到 Bucket 根目录）</label>
+            <div class="folder-input-row">
+              <span class="domain-prefix-chip" id="folderDomainChip">https://&lt;请填写域名&gt;/</span>
+              <input
+                type="text"
+                id="targetFolder"
+                class="input mono folder-input"
+                placeholder="例如：campaign/2026/landing"
+                spellcheck="false"
+              />
+            </div>
+
+            <div class="quick-chips">
+              <button class="chip-btn" type="button" id="btnPrefixToday">+ 今日日期</button>
+              <button class="chip-btn" type="button" id="btnPrefixTimestamp">+ 时间戳目录</button>
+              <button class="chip-btn hidden" type="button" id="btnPrefixZipName">+ 用包名作目录</button>
+              <button class="chip-btn" type="button" id="btnPrefixClear">清空路径</button>
+            </div>
+
+            <div class="options-bar">
+              <label class="toggle-chip">
+                <input type="checkbox" id="optIgnoreJunk" checked />
+                <span>忽略垃圾文件（__MACOSX / .DS_Store）</span>
+              </label>
+              <label class="toggle-chip" id="optStripRootWrap">
+                <input type="checkbox" id="optStripRoot" checked />
+                <span id="optStripRootLabel">去除顶层单目录</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="optFlatten" />
+                <span>扁平化（忽略子目录）</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="optEncodeUrl" checked />
+                <span>对空格/中文进行 URL 编码</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Native Dropzone -->
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="拖拽或点击选择 ZIP 压缩包">
+            <div class="dropzone-idle" id="dropzoneIdle">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <path d="M12 18v-6" />
+                  <path d="M9 15l3-3 3 3" />
+                </svg>
+              </div>
+              <div class="dropzone-title">
+                将 <strong>.zip</strong> 压缩包（或文件夹 / 文件）拖入窗口，或点击下方按钮选择
+              </div>
+              <div class="dropzone-hint">零复制直接读取本机文件，上传前实时预览全部目标路径与完整 URL</div>
+              <div class="dropzone-btns">
+                <button class="btn btn-primary btn-xs" type="button" id="pickZipBtn">选择 ZIP 压缩包</button>
+                <button class="btn btn-xs" type="button" id="pickFolderBtn">选择文件夹</button>
+                <button class="btn btn-xs" type="button" id="pickFilesBtn">选择多文件</button>
+              </div>
+            </div>
+
+            <div class="dropzone-loading hidden" id="dropzoneLoading">
+              <div class="spinner"></div>
+              <div>正在解析文件目录结构...</div>
+            </div>
+          </div>
+
+          <!-- Loaded Source Summary -->
+          <div class="zip-summary hidden" id="zipSummary">
+            <div class="zip-summary-info">
+              <span class="source-tag" id="sourceTypeTag">ZIP</span>
+              <strong id="zipFileName">-</strong>
+              <span class="meta-sep">·</span>
+              <span id="zipMetaText">-</span>
+            </div>
+            <div class="zip-summary-actions">
+              <button class="btn btn-xs" type="button" id="changeZipBtn">更换 ZIP</button>
+              <button class="btn btn-ghost btn-xs" type="button" id="clearZipBtn">清除</button>
+            </div>
+          </div>
+
+          <div class="alert hidden mt-10" id="zipErrorAlert" role="alert"></div>
+        </div>
+
+        <!-- Card 2: File Preview & Upload Controls -->
+        <div class="card hidden" id="previewPanel">
+          <div class="card-head">
+            <div>
+              <h2>2. 文件列表与路径预览</h2>
+              <p class="section-desc">修改左侧域名、地域或上方文件夹时，下方目标 Path 与 URL 会实时联动更新</p>
+            </div>
+            <div class="preview-toolbar">
+              <input
+                type="search"
+                id="fileSearchInput"
+                class="input input-xs search-input"
+                placeholder="搜索文件名 / 路径..."
+              />
+              <button class="btn btn-ghost btn-xs" type="button" id="selectAllBtn">全选</button>
+              <button class="btn btn-ghost btn-xs" type="button" id="deselectAllBtn">全不选</button>
+            </div>
+          </div>
+
+          <div class="alert alert-warn hidden mb-10" id="collisionWarning"></div>
+
+          <div class="table-wrap">
+            <table class="file-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="masterCheckbox" checked /></th>
+                  <th>文件</th>
+                  <th>预计上传 Path / 完整 URL</th>
+                  <th class="col-size">大小</th>
+                  <th class="col-status">状态</th>
+                </tr>
+              </thead>
+              <tbody id="fileTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="action-bar">
+            <div class="action-meta-col">
+              <div class="action-summary" id="selectionSummary">已选 0 个文件</div>
+              <div class="upload-target-hint" id="uploadTargetHint">目标方案：默认方案</div>
+            </div>
+            <div class="action-buttons">
+              <button class="btn btn-ghost btn-sm" type="button" id="dryRunBtn" title="不真实请求 OSS，仅验证 ZIP 解压与最终返回 URL 格式">
+                模拟验证 (Dry Run)
+              </button>
+              <button class="btn btn-warn btn-sm hidden" type="button" id="retryFailedBtn">
+                仅重试失败项
+              </button>
+              <button class="btn btn-danger btn-sm hidden" type="button" id="cancelUploadBtn">
+                停止上传
+              </button>
+              <button class="btn btn-primary" type="button" id="startUploadBtn">
+                开始上传到 OSS
+              </button>
+            </div>
+          </div>
+
+          <!-- Live Progress -->
+          <div class="progress-wrap hidden" id="progressWrap">
+            <div class="progress-header">
+              <span id="progressText">准备上传...</span>
+              <span class="mono" id="progressPercent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar" id="progressBar" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 3: Returned URLs Output Panel -->
+        <div class="card hidden" id="resultPanel">
+          <div class="card-head">
+            <div>
+              <h2 id="resultTitle">3. 上传结果与返回 URL</h2>
+              <p class="section-desc" id="resultSubtitle">-</p>
+            </div>
+            <div class="result-top-actions">
+              <button class="btn btn-primary btn-xs" type="button" id="copyCurrentOutputBtn">
+                复制当前结果
+              </button>
+              <button class="btn btn-xs" type="button" id="downloadJsonBtn">
+                导出 JSON
+              </button>
+            </div>
+          </div>
+
+          <div class="tabs-bar" role="tablist">
+            <button class="tab-btn active" type="button" data-tab="urls">纯 URL 列表</button>
+            <button class="tab-btn" type="button" data-tab="json-array">JSON 数组</button>
+            <button class="tab-btn" type="button" data-tab="json-map">路径映射 Map</button>
+            <button class="tab-btn" type="button" data-tab="json-full">完整响应 JSON</button>
+            <button class="tab-btn" type="button" data-tab="table">明细表格</button>
+          </div>
+
+          <div id="resultTextView">
+            <textarea id="resultOutputArea" class="textarea output-textarea" readonly spellcheck="false"></textarea>
+          </div>
+
+          <div id="resultTableView" class="table-wrap hidden">
+            <table class="file-table">
+              <thead>
+                <tr>
+                  <th>文件名</th>
+                  <th>OSS Path</th>
+                  <th>返回 URL</th>
+                  <th class="col-action">操作</th>
+                </tr>
+              </thead>
+              <tbody id="resultTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- History Drawer -->
+  <div class="drawer-backdrop hidden" id="historyBackdrop"></div>
+  <aside class="drawer hidden" id="historyDrawer" aria-label="最近上传记录">
+    <div class="drawer-header">
+      <div>
+        <h3>最近上传记录</h3>
+        <p class="section-desc">持久保存在本机用户目录，方便随时回看与复制历史 URL</p>
+      </div>
+      <div class="drawer-header-actions">
+        <button class="btn btn-ghost btn-xs" type="button" id="clearHistoryBtn">清空</button>
+        <button class="btn btn-xs" type="button" id="closeHistoryBtn">关闭</button>
+      </div>
+    </div>
+    <div class="drawer-body" id="historyList"></div>
+  </aside>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

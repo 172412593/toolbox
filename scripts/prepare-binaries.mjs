@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node
 import path from 'node:path'
 
 const skipUv = process.argv.includes('--no-uv')
+const skipPnpm = process.argv.includes('--no-pnpm')
 const isWin = process.platform === 'win32'
 const binDir = path.resolve('resources', 'bin')
 mkdirSync(binDir, { recursive: true })
@@ -115,11 +116,82 @@ function stageVcRedistDlls() {
   return total
 }
 
+function compareSemverDesc(a, b) {
+  const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function locateStandalonePnpm() {
+  if (isWin) {
+    // Prefer official standalone pnpm-exe binary (self-contained, no external Node needed)
+    const localAppData = process.env.LOCALAPPDATA || ''
+    if (localAppData) {
+      const exeRoot = path.join(localAppData, 'pnpm', '.tools', 'pnpm-exe')
+      if (existsSync(exeRoot)) {
+        const versions = readdirSync(exeRoot, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+          .sort(compareSemverDesc)
+        for (const ver of versions) {
+          const candidate = path.join(exeRoot, ver, 'pnpm.exe')
+          if (existsSync(candidate) && statSync(candidate).size > 10 * 1024 * 1024) {
+            return candidate
+          }
+        }
+      }
+    }
+    const onPath = locateOnPath('pnpm.exe')
+    if (onPath && statSync(onPath).size > 10 * 1024 * 1024) {
+      return onPath
+    }
+    return null
+  }
+  return locateOnPath('pnpm')
+}
+
+function stageStandalonePnpm() {
+  const exeName = isWin ? 'pnpm.exe' : 'pnpm'
+  const destPath = path.join(binDir, exeName)
+  const found = locateStandalonePnpm()
+
+  if (existsSync(destPath)) {
+    const destStat = statSync(destPath)
+    if (!found || statSync(found).size === destStat.size) {
+      console.log(
+        `[prepare-bins] 已就绪 ${exeName} (${(destStat.size / 1024 / 1024).toFixed(1)} MB)`
+      )
+      return destStat.size
+    }
+  }
+
+  if (!found) {
+    console.warn(
+      `[prepare-bins] 未检测到独立单文件版 ${exeName}，已跳过（运行时将自动回退到本机 pnpm/bun/npm）`
+    )
+    return 0
+  }
+
+  copyFileSync(found, destPath)
+  const total = statSync(destPath).size
+  console.log(
+    `[prepare-bins] 已复制 ${exeName} (${(total / 1024 / 1024).toFixed(1)} MB) <- ${found}`
+  )
+  return total
+}
+
 let totalBytes = 0
 totalBytes += stageBinary('ffmpeg', true)
 totalBytes += stageBinary('ffprobe', true)
 if (!skipUv) {
   totalBytes += stageBinary('uv', false)
+}
+if (!skipPnpm) {
+  totalBytes += stageStandalonePnpm()
 }
 totalBytes += stageVcRedistDlls()
 

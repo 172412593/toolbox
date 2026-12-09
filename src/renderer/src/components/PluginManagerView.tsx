@@ -7,10 +7,12 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Sparkles
+  Sparkles,
+  Trash2
 } from 'lucide-react'
 import type {
   ExternalPluginLoadError,
+  NodeEnvInfo,
   PythonEnvInfo,
   UpdateStatusSnapshot
 } from '@shared/types'
@@ -75,6 +77,8 @@ export function PluginManagerView({
     version: string | null
     path: string | null
   } | null>(null)
+  const [nodeEnv, setNodeEnv] = useState<NodeEnvInfo | null>(null)
+  const [clearingNodeCache, setClearingNodeCache] = useState(false)
   const [pyTestOutput, setPyTestOutput] = useState<{
     ok: boolean
     text: string
@@ -90,8 +94,18 @@ export function PluginManagerView({
     }
   }
 
+  const refreshNodeEnv = async () => {
+    try {
+      const info = await window.toolbox.plugins.getNodeEnv()
+      setNodeEnv(info)
+    } catch {
+      setNodeEnv(null)
+    }
+  }
+
   useEffect(() => {
     refreshFfmpeg()
+    refreshNodeEnv()
   }, [])
 
   const runPythonHealthCheck = async () => {
@@ -296,13 +310,13 @@ export function PluginManagerView({
         </div>
       </Card>
 
-      {/* Python / uv Runtime Diagnostics */}
+      {/* Runtime Diagnostics: FFmpeg / uv / Python / Node pnpm */}
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3.5">
           <div>
-            <h2 className="text-[13.5px] font-semibold">Python &amp; uv 运行引擎</h2>
+            <h2 className="text-[13.5px] font-semibold">本地运行引擎与依赖托管（FFmpeg / uv / pnpm）</h2>
             <p className="mt-0.5 text-xs text-[var(--text-3)]">
-              默认以 <code className="font-mono text-[var(--text-2)]">uv run --no-project</code> 启动，原生支持 PEP 723 单文件内联依赖隔离。
+              Python 插件通过 <code className="font-mono text-[var(--text-2)]">uv</code> 自动安装 PEP 723 依赖；Node 插件通过 <code className="font-mono text-[var(--text-2)]">pnpm</code> 自动按需安装 <code className="font-mono text-[var(--text-2)]">nodeDependencies</code> / <code className="font-mono text-[var(--text-2)]">package.json</code> 依赖。
             </p>
           </div>
 
@@ -313,6 +327,7 @@ export function PluginManagerView({
               onClick={() => {
                 onRefreshEnv()
                 refreshFfmpeg()
+                refreshNodeEnv()
               }}
             >
               <RefreshCw className="h-3 w-3" />
@@ -325,7 +340,7 @@ export function PluginManagerView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] md:grid-cols-2 xl:grid-cols-4 md:divide-x md:divide-y-0">
           <div className="p-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
@@ -400,6 +415,67 @@ export function PluginManagerView({
             </div>
             <div className="mt-1 truncate font-mono text-[11px] text-[var(--text-3)]">
               {pythonEnv?.pythonPath || '—'}
+            </div>
+          </div>
+
+          <div className="p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-[var(--text-2)]">Node 依赖引擎</span>
+                {nodeEnv?.managerBundled && (
+                  <span className="rounded border border-[var(--border-hairline)] bg-[var(--surface-2)] px-1.5 py-0.2 font-mono text-[9.5px] text-[var(--text-2)]">
+                    内置
+                  </span>
+                )}
+              </div>
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--text-2)]">
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    nodeEnv?.managerAvailable ? 'bg-emerald-500' : 'bg-amber-500'
+                  )}
+                />
+                {nodeEnv?.managerAvailable ? 'Ready' : 'Fallback'}
+              </span>
+            </div>
+            <div className="mt-2 truncate font-mono text-xs text-[var(--text-1)] tabular-nums">
+              {nodeEnv?.managerAvailable
+                ? `${nodeEnv.managerName} ${nodeEnv.managerVersion || ''}`.trim()
+                : '未检测到 pnpm / npm'}
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--text-3)]">
+              <span className="truncate font-mono" title={nodeEnv?.cacheDir || ''}>
+                缓存 {nodeEnv?.cachedEnvCount ?? 0} 个 ·{' '}
+                {((nodeEnv?.cacheSizeBytes ?? 0) / 1024 / 1024).toFixed(1)} MB
+              </span>
+              <span className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-2)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] cursor-pointer"
+                  onClick={() => void window.toolbox.plugins.openNodeDepsDir()}
+                  title="打开 Node 插件依赖缓存目录"
+                >
+                  目录
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingNodeCache || (nodeEnv?.cachedEnvCount ?? 0) === 0}
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-2)] hover:bg-red-500/10 hover:text-red-400 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  onClick={async () => {
+                    setClearingNodeCache(true)
+                    try {
+                      await window.toolbox.plugins.clearNodeDepsCache()
+                      await refreshNodeEnv()
+                    } finally {
+                      setClearingNodeCache(false)
+                    }
+                  }}
+                  title="清空已缓存的 Node 插件第三方依赖（下次运行会自动重装）"
+                >
+                  <Trash2 className="h-2.5 w-2.5" />
+                  清理
+                </button>
+              </span>
             </div>
           </div>
         </div>

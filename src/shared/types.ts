@@ -93,6 +93,8 @@ export interface PluginManifest {
   entry?: string
   pythonScript?: string
   nodeScript?: string
+  /** Optional npm dependencies auto-installed on demand for Node plugins */
+  nodeDependencies?: Record<string, string>
   uiSchema?: PluginUiSchema
   actions?: PluginActionManifest[]
   mcpTools?: PluginMcpToolManifest[]
@@ -452,6 +454,19 @@ export interface PythonEnvInfo {
   pythonPath: string | null
 }
 
+export interface NodeEnvInfo {
+  nodeVersion: string
+  managerAvailable: boolean
+  managerName: 'pnpm' | 'bun' | 'npm' | null
+  managerBundled: boolean
+  managerVersion: string | null
+  managerPath: string | null
+  registry: string
+  cacheDir: string
+  cachedEnvCount: number
+  cacheSizeBytes: number
+}
+
 export interface PythonRunRequest {
   runId: string
   scriptPath?: string
@@ -771,6 +786,9 @@ export interface ToolboxAPI {
     installFromBundleText: (rawText: string) => Promise<PluginInstallResult>
     exportPackage: (pluginId: string) => Promise<PluginExportResult>
     uninstallExternal: (pluginId: string) => Promise<{ ok: boolean; error?: string }>
+    getNodeEnv: () => Promise<NodeEnvInfo>
+    clearNodeDepsCache: () => Promise<{ ok: boolean; removedEnvs: number; error?: string }>
+    openNodeDepsDir: () => Promise<string>
   }
   updater: {
     getStatus: () => Promise<UpdateStatusSnapshot>

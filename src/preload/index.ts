@@ -143,7 +143,10 @@ const api: ToolboxAPI = {
       ipcRenderer.invoke('plugins:installFromBundleText', rawText),
     exportPackage: (pluginId: string) => ipcRenderer.invoke('plugins:exportPackage', pluginId),
     uninstallExternal: (pluginId: string) =>
-      ipcRenderer.invoke('plugins:uninstallExternal', pluginId)
+      ipcRenderer.invoke('plugins:uninstallExternal', pluginId),
+    getNodeEnv: () => ipcRenderer.invoke('plugins:getNodeEnv'),
+    clearNodeDepsCache: () => ipcRenderer.invoke('plugins:clearNodeDepsCache'),
+    openNodeDepsDir: () => ipcRenderer.invoke('plugins:openNodeDepsDir')
   },
   updater: {
     getStatus: () => ipcRenderer.invoke('updater:getStatus'),

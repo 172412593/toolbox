@@ -20,6 +20,11 @@ import type {
 import { buildPluginAiEnv } from './ai-service'
 import { getBundledBinDir } from './bin-resolver'
 import {
+  cleanupPluginNodeDepsCache,
+  ensureNodePluginDependencies,
+  normalizeNodeDependencies
+} from './node-deps-service'
+import {
   extractStructuredResult,
   registerExternalChild,
   runPython,
@@ -390,6 +395,9 @@ function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): Plug
     entry: raw.entry ? String(raw.entry).trim() : undefined,
     pythonScript: raw.pythonScript,
     nodeScript: raw.nodeScript,
+    nodeDependencies: normalizeNodeDependencies(
+      (raw as { nodeDependencies?: unknown }).nodeDependencies
+    ),
     uiSchema: raw.uiSchema,
     actions: normalizeActions(raw.actions),
     mcpTools: normalizeMcpTools(raw.mcpTools, raw.uiSchema),
@@ -953,6 +961,7 @@ export async function uninstallExternalPlugin(
   for (const dir of matchingDirs) {
     await rm(dir, { recursive: true, force: true })
   }
+  await cleanupPluginNodeDepsCache(pluginId)
   await scanExternalPlugins()
   return { ok: true }
 }
@@ -963,7 +972,8 @@ async function runNodeScript(
   cwd: string,
   input: Record<string, unknown>,
   onStream: (event: PythonStreamEvent) => void,
-  extraEnv?: Record<string, string>
+  extraEnv?: Record<string, string>,
+  nodeModulesDir?: string
 ): Promise<ExternalPluginRunResult> {
   const startTime = Date.now()
   onStream({
@@ -978,6 +988,11 @@ async function runNodeScript(
       ...process.env,
       ...(extraEnv ?? {}),
       ELECTRON_RUN_AS_NODE: '1'
+    }
+    if (nodeModulesDir) {
+      nodeEnv.NODE_PATH = nodeEnv.NODE_PATH
+        ? `${nodeModulesDir}${path.delimiter}${nodeEnv.NODE_PATH}`
+        : nodeModulesDir
     }
     const bundledBinDir = getBundledBinDir()
     if (existsSync(bundledBinDir)) {
@@ -1124,13 +1139,33 @@ export async function runExternalPlugin(
         plugin.dirPath,
         request.scriptOverride || plugin.nodeScript!
       )
+      const depsRes = await ensureNodePluginDependencies({
+        pluginId: plugin.id,
+        pluginDir: plugin.dirPath,
+        manifestDeps: plugin.nodeDependencies,
+        runId: request.runId,
+        onStream
+      })
+      if (!depsRes.ok) {
+        return {
+          runId: request.runId,
+          ok: false,
+          cancelled: depsRes.cancelled,
+          durationMs: 0,
+          stdout: '',
+          stderr: depsRes.error || '',
+          engineUsed: 'node',
+          error: depsRes.error || 'Node 插件依赖安装失败'
+        }
+      }
       return await runNodeScript(
         request.runId,
         scriptPath,
         plugin.dirPath,
         request.input,
         onStream,
-        aiEnv
+        aiEnv,
+        depsRes.nodeModulesDir
       )
     }
 

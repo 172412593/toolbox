@@ -236,6 +236,21 @@ print("__TOOLBOX_RESULT__:" + json.dumps(result, ensure_ascii=False))
 
 若 `runtime` 为 `"node"`，配置 `"nodeScript": "main.mjs"`，同样从 `process.stdin` 读取 JSON，并以 `__TOOLBOX_RESULT__:{...}` 输出结构化结果。
 
+### Node (`main.mjs` + 内置 `pnpm` 按需自动装依赖) 协议
+- 若插件仅使用 Node 22 内置模块（如 `node:fs/promises`、`node:crypto`、`node:zlib`），无需声明依赖，零开销秒启动。
+- 若需要第三方 npm 包，可在 `manifest.json` 中声明 `nodeDependencies`（亦兼容插件根目录 `package.json` 中的 `dependencies`），打包 `.tbplugin` 时**无需包含 `node_modules/`**：
+```json
+{
+  "runtime": "node",
+  "nodeScript": "main.mjs",
+  "nodeDependencies": {
+    "marked": "^15.0.0",
+    "ali-oss": "^6.22.0"
+  }
+}
+```
+- 首次运行时，宿主会自动调用内置单文件 `pnpm`（默认走国内 `https://registry.npmmirror.com` 镜像与共享 `pnpm-store`；若旧版客户端未内置则自动回退到本机 `pnpm` / `bun` / `npm`），按依赖哈希安装到独立隔离缓存目录（`userData/node-deps/<pluginId>-<hash>/node_modules`），并通过目录联接挂载至插件目录供 ESM `import` / CJS `require` 直接加载。插件升级若依赖未变则毫秒级复用，卸载插件时自动回收对应缓存。
+
 ---
 
 ## 模式 C：内置 React 全自定义插件（仅源码仓内扩展）

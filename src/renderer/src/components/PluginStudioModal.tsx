@@ -127,8 +127,9 @@ function buildBackendSpec(kind: 'python' | 'node'): string {
 - **使用全局 AI 配置（当 \`manifest.usesAi === true\` 时）**：宿主会自动注入环境变量 \`TOOLBOX_AI_BASE_URL\`、\`TOOLBOX_AI_API_KEY\`、\`TOOLBOX_AI_MODEL\`、\`TOOLBOX_AI_PROVIDER\`（\`openai-compatible\` | \`anthropic\` | \`gemini\`）、\`TOOLBOX_AI_PROFILE_ID\`、\`TOOLBOX_AI_HEADERS_JSON\`；脚本优先读取这些环境变量，严禁把 \`TOOLBOX_AI_API_KEY\` 输出到日志或返回值。`
   }
 
-  return `## Node.js 后端脚本协议（\`main.mjs\`，Node 22 ESM）
-- 宿主以 \`ELECTRON_RUN_AS_NODE=1\` 隔离进程运行 \`main.mjs\`，仅使用 Node.js 22 内置模块（\`node:fs/promises\`、\`node:path\`、\`node:crypto\`、\`node:child_process\` 等，勿引入未安装的 npm 包）。
+  return `## Node.js 后端脚本协议（\`main.mjs\`，Node 22 ESM + 内置 \`pnpm\` 按需依赖托管）
+- 宿主以 \`ELECTRON_RUN_AS_NODE=1\` 隔离进程运行 \`main.mjs\`，原生支持 Node.js 22 全部内置模块（\`node:fs/promises\`、\`node:path\`、\`node:crypto\`、\`node:child_process\` 等）以及内置 \`ffmpeg\` / \`ffprobe\`。
+- **第三方 npm 依赖按需自动安装**：简单工具推荐零依赖开箱秒跑；若确实需要第三方 npm 包（如 \`ali-oss\`、\`marked\`、\`xlsx\`、\`sharp\` 等），只需在 \`manifest.json\` 中声明 \`"nodeDependencies": { "marked": "^15.0.0" }\`（或在插件目录附带 \`package.json\` 的 \`dependencies\`），**不要打包 \`node_modules/\`**。宿主首次运行会自动使用内置 \`pnpm\`（走国内 \`npmmirror\` 镜像）在独立缓存目录安装并通过目录联接挂载给 \`main.mjs\`，后续运行秒级复用。
 - 从 \`process.stdin\` 读取完整 UTF-8 JSON 字符串并 \`JSON.parse\`：
   \`\`\`js
   let raw = ''

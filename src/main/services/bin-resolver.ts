@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
-export type ManagedBinaryName = 'ffmpeg' | 'ffprobe' | 'uv'
+export type ManagedBinaryName = 'ffmpeg' | 'ffprobe' | 'uv' | 'pnpm'
 
 export interface ResolvedBinary {
   command: string
