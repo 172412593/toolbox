@@ -431,39 +431,47 @@ app.whenReady().then(() => {
   registerMediaProtocol()
   registerPluginProtocol()
 
-  const isTrustedLocalOrigin = (origin: string): boolean =>
-    !origin ||
-    origin.startsWith('toolbox-plugin://') ||
-    origin.startsWith('file://') ||
-    origin.startsWith('http://localhost') ||
-    origin.startsWith('http://127.0.0.1')
+  const isTrustedLocalUrl = (rawUrl: string): boolean => {
+    const u = String(rawUrl || '').trim()
+    return (
+      !u ||
+      u === 'null' ||
+      u.startsWith('toolbox-plugin://') ||
+      u.startsWith('file://') ||
+      u.startsWith('http://localhost') ||
+      u.startsWith('http://127.0.0.1')
+    )
+  }
 
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    if (
-      (permission === 'media' ||
-        permission === 'speaker-selection' ||
-        permission === 'clipboard-read' ||
-        permission === 'clipboard-sanitized-write') &&
-      isTrustedLocalOrigin(requestingOrigin)
-    ) {
-      return true
-    }
-    return false
+  const ALLOWED_LOCAL_PERMISSIONS = new Set<string>([
+    'media',
+    'display-capture',
+    'speaker-selection',
+    'clipboard-read',
+    'clipboard-sanitized-write',
+    'notifications',
+    'fullscreen',
+    'mediaKeySystem'
+  ])
+
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (!ALLOWED_LOCAL_PERMISSIONS.has(permission)) return false
+    const frameUrl = requestingOrigin && requestingOrigin !== 'null'
+      ? requestingOrigin
+      : (webContents?.getURL() || '')
+    return isTrustedLocalUrl(frameUrl)
   })
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    const origin = details?.requestingUrl || webContents?.getURL() || ''
-    if (
-      (permission === 'media' ||
-        permission === 'speaker-selection' ||
-        permission === 'clipboard-read' ||
-        permission === 'clipboard-sanitized-write') &&
-      isTrustedLocalOrigin(origin)
-    ) {
-      callback(true)
+    if (!ALLOWED_LOCAL_PERMISSIONS.has(permission)) {
+      callback(false)
       return
     }
-    callback(false)
+    const reqUrl =
+      details?.requestingUrl && details.requestingUrl !== 'null'
+        ? details.requestingUrl
+        : (webContents?.getURL() || '')
+    callback(isTrustedLocalUrl(reqUrl))
   })
 
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
