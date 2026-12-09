@@ -42,7 +42,7 @@ interface MarketplaceViewProps {
   installedExternal: PluginManifest[]
   initialAuthorFilter?: 'all' | 'mine'
   onRequireAuth: () => void
-  onPluginInstalled: (pluginId: string, pluginName: string) => Promise<void>
+  onPluginInstalled: (pluginId: string, pluginName: string, isUpdate: boolean) => Promise<void>
   onOpenPlugin: (pluginId: string) => void
 }
 
@@ -200,7 +200,10 @@ export function MarketplaceView({
   const installedById = useMemo(() => {
     const map = new Map<string, PluginManifest>()
     for (const p of installedExternal) {
-      map.set(p.id, p)
+      const prev = map.get(p.id)
+      if (!prev || compareSemver(p.version, prev.version) > 0) {
+        map.set(p.id, p)
+      }
     }
     return map
   }, [installedExternal])
@@ -320,16 +323,22 @@ export function MarketplaceView({
   }
 
   const handleInstall = async (item: MarketPluginItem) => {
+    const isUpdate = installedById.has(item.id)
     setInstallingId(item.id)
     setBanner(null)
     try {
       const res = await window.toolbox.hub.installMarketPlugin(item.id)
       if (res.ok && res.pluginId) {
-        await onPluginInstalled(res.pluginId, res.pluginName || item.name)
-        setBanner({ kind: 'ok', text: `已安装「${item.name}」v${item.version}` })
+        await onPluginInstalled(res.pluginId, res.pluginName || item.name, isUpdate)
+        setBanner({
+          kind: 'ok',
+          text: isUpdate
+            ? `已更新「${item.name}」至 v${item.version}`
+            : `已安装「${item.name}」v${item.version}`
+        })
         await fetchMarket()
       } else {
-        setBanner({ kind: 'err', text: res.error || '安装失败' })
+        setBanner({ kind: 'err', text: res.error || (isUpdate ? '更新失败' : '安装失败') })
       }
     } finally {
       setInstallingId(null)
@@ -648,7 +657,9 @@ export function MarketplaceView({
                           >
                             <Download className="h-3 w-3" />
                             {isInstalling
-                              ? '安装中...'
+                              ? hasUpdate
+                                ? '更新中...'
+                                : '安装中...'
                               : hasUpdate
                                 ? `更新 v${item.version}`
                                 : '安装'}

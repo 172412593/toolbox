@@ -142,6 +142,7 @@ export default function App() {
   const [pluginActionTriggers, setPluginActionTriggers] = useState<
     Record<string, PluginActionTrigger>
   >({})
+  const [pluginReloadVersions, setPluginReloadVersions] = useState<Record<string, number>>({})
   const actionSeqRef = useRef(0)
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -913,10 +914,18 @@ export default function App() {
                     installedExternal={externalPlugins.map((p) => p.manifest)}
                     initialAuthorFilter={activeView.filter}
                     onRequireAuth={() => setAuthModalOpen(true)}
-                    onPluginInstalled={async (pluginId, pluginName) => {
+                    onPluginInstalled={async (pluginId, pluginName, isUpdate) => {
                       await loadExternal(false)
-                      showToast(`已从插件广场安装「${pluginName}」`)
-                      openPluginTab(pluginId)
+                      if (isUpdate) {
+                        setPluginReloadVersions((prev) => ({
+                          ...prev,
+                          [pluginId]: (prev[pluginId] ?? 0) + 1
+                        }))
+                        showToast(`已更新「${pluginName}」`)
+                      } else {
+                        showToast(`已从插件广场安装「${pluginName}」`)
+                        openPluginTab(pluginId)
+                      }
                     }}
                     onOpenPlugin={openPluginTab}
                   />
@@ -979,7 +988,7 @@ export default function App() {
               const actionTrigger = pluginActionTriggers[tabId] ?? null
               return (
                 <MountedPluginPane
-                  key={tabId}
+                  key={`${tabId}:${pluginReloadVersions[tabId] ?? 0}`}
                   plugin={plugin}
                   isVisible={isVisible}
                   actionTrigger={actionTrigger}

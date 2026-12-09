@@ -94,14 +94,35 @@ export function syncBundledPluginsToDir(
   if (!existsSync(defaultDir)) return result
   mkdirSync(targetDir, { recursive: true })
 
-  // Index currently installed user plugins by manifest.id (handles folder-name differences cleanly)
+  // Index currently installed user plugins by manifest.id and clean up any stale duplicate folders
+  // (e.g. legacy short folder `python-text-stats` coexisting with marketplace folder `ext-python-text-stats`)
   const installedById = new Map<string, { folderPath: string; version: string }>()
   for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const folderPath = path.join(targetDir, entry.name)
     const brief = readManifestBrief(folderPath)
-    if (brief) {
+    if (!brief) continue
+    const prev = installedById.get(brief.id)
+    if (!prev) {
       installedById.set(brief.id, { folderPath, version: brief.version })
+      continue
+    }
+    const cmp = compareSemver(brief.version, prev.version)
+    const preferCurrent =
+      cmp > 0 || (cmp === 0 && path.basename(folderPath) === brief.id && path.basename(prev.folderPath) !== brief.id)
+    if (preferCurrent) {
+      try {
+        rmSync(prev.folderPath, { recursive: true, force: true })
+      } catch {
+        // Ignore cleanup failure
+      }
+      installedById.set(brief.id, { folderPath, version: brief.version })
+    } else {
+      try {
+        rmSync(folderPath, { recursive: true, force: true })
+      } catch {
+        // Ignore cleanup failure
+      }
     }
   }
 
@@ -378,7 +399,8 @@ function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): Plug
 
 export async function scanExternalPlugins(): Promise<ExternalPluginsSnapshot> {
   const pluginsDir = getExternalPluginsDir()
-  const plugins: PluginManifest[] = []
+  const byId = new Map<string, PluginManifest>()
+  const staleDirsToRemove: string[] = []
   const errors: ExternalPluginLoadError[] = []
 
   const entries = await readdir(pluginsDir, { withFileTypes: true })
@@ -393,7 +415,26 @@ export async function scanExternalPlugins(): Promise<ExternalPluginsSnapshot> {
       const raw = await readFile(manifestPath, 'utf-8')
       const parsed = JSON.parse(raw) as Partial<PluginManifest>
       const manifest = normalizeManifest(parsed, folderPath)
-      plugins.push(manifest)
+
+      const existing = byId.get(manifest.id)
+      if (!existing) {
+        byId.set(manifest.id, manifest)
+      } else {
+        // Deduplicate multiple folders declaring the same plugin ID: keep highest semver
+        // (tie-break: prefer canonical folder named `<manifest.id>`)
+        const cmp = compareSemver(manifest.version, existing.version)
+        const preferNew =
+          cmp > 0 ||
+          (cmp === 0 &&
+            path.basename(folderPath) === manifest.id &&
+            path.basename(existing.dirPath || '') !== manifest.id)
+        if (preferNew) {
+          if (existing.dirPath) staleDirsToRemove.push(existing.dirPath)
+          byId.set(manifest.id, manifest)
+        } else {
+          staleDirsToRemove.push(folderPath)
+        }
+      }
     } catch (err) {
       errors.push({
         folder: entry.name,
@@ -402,6 +443,22 @@ export async function scanExternalPlugins(): Promise<ExternalPluginsSnapshot> {
     }
   }
 
+  // Self-heal stale duplicate plugin folders in userData/plugins (never delete workspace repo folders in dev)
+  if (app.isPackaged && staleDirsToRemove.length > 0) {
+    const normalizedBase = path.resolve(pluginsDir) + path.sep
+    for (const staleDir of staleDirsToRemove) {
+      const resolved = path.resolve(staleDir)
+      if (resolved.startsWith(normalizedBase)) {
+        try {
+          await rm(resolved, { recursive: true, force: true })
+        } catch {
+          // Ignore cleanup errors (e.g. locked file)
+        }
+      }
+    }
+  }
+
+  const plugins = Array.from(byId.values())
   cachedPlugins = plugins
   return { pluginsDir, plugins, errors }
 }
@@ -694,6 +751,23 @@ async function installParsedPackage(payload: ParsedPackagePayload): Promise<Plug
     throw new Error('插件安装目标路径非法')
   }
 
+  // Remove any existing sibling folder(s) with the SAME manifest.id (e.g. legacy short folder
+  // `node-file-hasher/` or `python-text-stats/` when updating to `ext-node-file-hasher/`)
+  try {
+    const existingEntries = await readdir(pluginsDir, { withFileTypes: true })
+    for (const entry of existingEntries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      const siblingDir = path.resolve(pluginsDir, entry.name)
+      if (siblingDir === normalizedTarget || !siblingDir.startsWith(normalizedBase)) continue
+      const brief = readManifestBrief(siblingDir)
+      if (brief && brief.id.toLowerCase() === payload.manifest.id.toLowerCase()) {
+        await rm(siblingDir, { recursive: true, force: true })
+      }
+    }
+  } catch {
+    // Proceed even if directory pre-scan fails
+  }
+
   await rm(targetDir, { recursive: true, force: true })
   await mkdir(targetDir, { recursive: true })
 
@@ -844,19 +918,41 @@ export function getExternalPluginDirById(pluginId: string): string | null {
 export async function uninstallExternalPlugin(
   pluginId: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const snapshot = await scanExternalPlugins()
-  const plugin = snapshot.plugins.find((p) => p.id === pluginId)
-  if (!plugin || !plugin.dirPath) {
-    return { ok: false, error: `未找到外部插件: ${pluginId}` }
+  const pluginsDir = getExternalPluginsDir()
+  const normalizedBase = path.resolve(pluginsDir) + path.sep
+  const matchingDirs: string[] = []
+
+  try {
+    const entries = await readdir(pluginsDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      const folderPath = path.resolve(pluginsDir, entry.name)
+      if (!folderPath.startsWith(normalizedBase)) continue
+      const brief = readManifestBrief(folderPath)
+      if (brief && brief.id.toLowerCase() === pluginId.toLowerCase()) {
+        matchingDirs.push(folderPath)
+      }
+    }
+  } catch {
+    // Ignore scan failure
   }
 
-  const pluginsDir = path.resolve(getExternalPluginsDir()) + path.sep
-  const targetDir = path.resolve(plugin.dirPath)
-  if (!targetDir.startsWith(pluginsDir)) {
-    return { ok: false, error: '非法插件目录，拒绝删除' }
+  if (matchingDirs.length === 0) {
+    const snapshot = await scanExternalPlugins()
+    const plugin = snapshot.plugins.find((p) => p.id === pluginId)
+    if (!plugin || !plugin.dirPath) {
+      return { ok: false, error: `未找到外部插件: ${pluginId}` }
+    }
+    const resolved = path.resolve(plugin.dirPath)
+    if (!resolved.startsWith(normalizedBase)) {
+      return { ok: false, error: '非法插件目录，拒绝删除' }
+    }
+    matchingDirs.push(resolved)
   }
 
-  await rm(targetDir, { recursive: true, force: true })
+  for (const dir of matchingDirs) {
+    await rm(dir, { recursive: true, force: true })
+  }
   await scanExternalPlugins()
   return { ok: true }
 }
