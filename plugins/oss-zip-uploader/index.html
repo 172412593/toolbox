@@ -8,19 +8,13 @@
 </head>
 <body>
   <div class="app">
-    <!-- Compact Top Status & Quick Profile Switcher Strip -->
+    <!-- Compact Top Quick Profile Switcher Strip -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="profile-tabs" id="profileTabsBar" role="tablist" aria-label="OSS 配置方案快速切换"></div>
         <button class="btn btn-xs profile-add-tab" type="button" id="topNewProfileBtn" title="新建一套国内或海外 OSS 配置">+ 新建配置</button>
       </div>
       <div class="topbar-right">
-        <span class="pill pill-region" id="headerRegionBadge">
-          <span class="region-dot overseas" id="headerRegionDot"></span>
-          <span id="headerRegionText">海外 · oss-us-west-1</span>
-        </span>
-        <span class="pill pill-account hidden" id="headerAccountBadge"></span>
-        <span class="pill pill-status warn" id="headerConfigStatus">待完善配置</span>
         <button class="btn btn-ghost btn-xs" id="toggleHistoryBtn" type="button">
           历史记录 (<span id="historyCountBadge">0</span>)
         </button>
@@ -43,6 +37,16 @@
             <label class="mini-label" for="profileName">方案名称</label>
             <input type="text" id="profileName" class="input input-xs" placeholder="例如：国内杭州 CDN / 海外硅谷" />
             <span class="dirty-badge hidden" id="dirtyBadge">未保存</span>
+          </div>
+          <div class="profile-status-strip">
+            <div class="profile-status-row">
+              <span class="pill pill-region" id="headerRegionBadge">
+                <span class="region-dot overseas" id="headerRegionDot"></span>
+                <span id="headerRegionText">海外 · oss-us-west-1</span>
+              </span>
+              <span class="pill pill-status warn" id="headerConfigStatus">待完善配置</span>
+            </div>
+            <div class="profile-account-line hidden" id="headerAccountBadge"></div>
           </div>
         </div>
 

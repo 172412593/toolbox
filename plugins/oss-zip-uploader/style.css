@@ -266,6 +266,43 @@ html.dark .pill-status.warn { color: #fbbf24; }
   gap: 8px;
 }
 
+.profile-status-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--tb-border);
+}
+
+.profile-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.profile-status-strip .pill {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  max-width: 100%;
+}
+
+.profile-account-line {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--tb-text-3);
+  background: var(--tb-surface);
+  border: 1px solid var(--tb-border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mini-label {
   font-size: 11px;
   color: var(--tb-text-3);

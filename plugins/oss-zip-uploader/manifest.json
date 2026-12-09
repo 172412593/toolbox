@@ -2,7 +2,7 @@
   "id": "ext-oss-zip-uploader",
   "name": "阿里云 OSS 批量上传",
   "description": "阿里云 OSS（国内全地域 + 海外全地域）ZIP 压缩包与文件批量上传工具：免配 CORS 直连、支持 Windows GBK / macOS UTF-8 中文编码、自动过滤垃圾文件、自定义域名 + Path 实时预览、多账号方案切换与多格式 URL 一键导出",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "developer",
   "runtime": "node",
   "icon": "Server",

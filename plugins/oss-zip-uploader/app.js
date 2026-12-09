@@ -1372,6 +1372,18 @@
     els.duplicateProfileBtn.addEventListener('click', duplicateCurrentProfile)
     els.deleteProfileBtn.addEventListener('click', removeCurrentProfile)
     els.profileName.addEventListener('input', refreshHeaderAndDomainUI)
+    if (els.profileTabsBar) {
+      els.profileTabsBar.addEventListener(
+        'wheel',
+        (e) => {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            els.profileTabsBar.scrollLeft += e.deltaY
+            e.preventDefault()
+          }
+        },
+        { passive: false }
+      )
+    }
 
     // Config form
     els.configForm.addEventListener('submit', saveConfig)
