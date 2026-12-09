@@ -1,4 +1,14 @@
-import { app, BrowserWindow, desktopCapturer, protocol, session, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  Menu,
+  nativeImage,
+  protocol,
+  session,
+  shell,
+  Tray
+} from 'electron'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -10,6 +20,14 @@ import { consumePendingCaptureSource } from './services/media-service'
 import { stopAutoUpdater } from './services/updater-service'
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let isQuitting = false
+let hasShownTrayHint = false
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -373,10 +391,112 @@ function registerPluginProtocol(): void {
   })
 }
 
+function resolveResourceFile(fileName: string): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, fileName)
+    : path.join(process.cwd(), 'resources', fileName)
+}
+
+function loadTrayIcon(): Electron.NativeImage {
+  const icoPath = resolveResourceFile('icon.ico')
+  if (process.platform === 'win32' && existsSync(icoPath)) {
+    const img = nativeImage.createFromPath(icoPath)
+    if (!img.isEmpty()) return img
+  }
+  const pngPath = resolveResourceFile('icon.png')
+  if (existsSync(pngPath)) {
+    const img = nativeImage.createFromPath(pngPath)
+    if (!img.isEmpty()) {
+      return img.resize({ width: 32, height: 32, quality: 'best' })
+    }
+  }
+  return nativeImage.createEmpty()
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore()
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show()
+  }
+  mainWindow.focus()
+}
+
+function triggerSystemUiAction(action: 'command-palette' | 'open-settings'): void {
+  showMainWindow()
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('hotkeys:trigger', {
+    bindingId: `tray_${action}`,
+    targetKind: 'system',
+    systemAction: action,
+    focusWindow: true,
+    source: 'manual',
+    timestamp: Date.now()
+  })
+}
+
+function refreshTrayMenu(): void {
+  if (!tray || tray.isDestroyed()) return
+  const visible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
+  const menu = Menu.buildFromTemplate([
+    {
+      label: visible ? '聚焦主窗口' : '显示主窗口',
+      click: () => showMainWindow()
+    },
+    ...(visible
+      ? [
+          {
+            label: '隐藏到托盘',
+            click: () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.hide()
+              }
+            }
+          }
+        ]
+      : []),
+    { type: 'separator' },
+    {
+      label: '命令面板 (Ctrl+K)',
+      click: () => triggerSystemUiAction('command-palette')
+    },
+    {
+      label: '设置 / 全局热键 / MCP',
+      click: () => triggerSystemUiAction('open-settings')
+    },
+    { type: 'separator' },
+    {
+      label: '退出 ToolBox',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  ])
+  tray.setContextMenu(menu)
+}
+
+function createTray(): void {
+  if (tray && !tray.isDestroyed()) return
+  tray = new Tray(loadTrayIcon())
+  tray.setToolTip('ToolBox · 开发者工具箱')
+  refreshTrayMenu()
+
+  tray.on('click', () => {
+    showMainWindow()
+  })
+  tray.on('double-click', () => {
+    showMainWindow()
+  })
+}
+
 function createWindow(): void {
-  const iconPath = app.isPackaged
-    ? path.join(process.resourcesPath, 'icon.png')
-    : path.join(process.cwd(), 'resources', 'icon.png')
+  const iconPath = resolveResourceFile('icon.png')
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -409,6 +529,32 @@ function createWindow(): void {
     mainWindow?.show()
   })
 
+  mainWindow.on('show', () => {
+    refreshTrayMenu()
+  })
+
+  mainWindow.on('hide', () => {
+    refreshTrayMenu()
+  })
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault()
+      mainWindow?.hide()
+      if (!hasShownTrayHint && tray && !tray.isDestroyed() && process.platform === 'win32') {
+        hasShownTrayHint = true
+        try {
+          tray.displayBalloon({
+            title: 'ToolBox 已转入后台运行',
+            content: '全局热键与 MCP 服务保持在线；点击托盘图标可恢复窗口，右键托盘图标可退出。'
+          })
+        } catch {
+          // Ignore balloon failure on restricted OS environments
+        }
+      }
+    }
+  })
+
   mainWindow.on('closed', () => {
     mainWindow = null
   })
@@ -427,7 +573,12 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
+if (gotSingleInstanceLock) {
+  app.on('second-instance', () => {
+    showMainWindow()
+  })
+
+  app.whenReady().then(() => {
   registerMediaProtocol()
   registerPluginProtocol()
 
@@ -501,25 +652,31 @@ app.whenReady().then(() => {
   })
 
   registerIpcHandlers(() => mainWindow)
+  createTray()
   createWindow()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
-    }
+    showMainWindow()
   })
+  })
+}
+
+app.on('before-quit', () => {
+  isQuitting = true
 })
 
 app.on('will-quit', () => {
-  disposeHotkeyService()
-  void disposeMcpService()
-})
-
-app.on('window-all-closed', () => {
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy()
+    tray = null
+  }
   disposeHotkeyService()
   void disposeMcpService()
   stopAutoUpdater()
-  if (process.platform !== 'darwin') {
+})
+
+app.on('window-all-closed', () => {
+  if (isQuitting && process.platform !== 'darwin') {
     app.quit()
   }
 })
