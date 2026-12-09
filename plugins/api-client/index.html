@@ -671,11 +671,65 @@
       color: var(--tb-text);
       font-family: var(--mono);
       font-size: 12px;
-      line-height: 1.6;
+      line-height: 1.62;
       padding: 12px 14px;
       outline: none;
       resize: none;
       user-select: text;
+    }
+
+    /* Live Syntax-Highlighted JSON Editor */
+    .json-editor-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      min-height: 140px;
+      background: var(--tb-code-bg);
+      overflow: hidden;
+    }
+    .json-editor-layer {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      padding: 12px 14px;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.62;
+      tab-size: 2;
+      letter-spacing: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: break-word;
+      overflow: auto;
+      box-sizing: border-box;
+    }
+    .json-editor-layer::-webkit-scrollbar { width: 8px; height: 8px; }
+    .json-editor-backdrop {
+      pointer-events: none;
+      color: var(--tb-text);
+      background: transparent;
+      user-select: none;
+    }
+    .json-editor-backdrop::-webkit-scrollbar-thumb,
+    .json-editor-backdrop::-webkit-scrollbar-track { background: transparent; }
+    .json-editor-input {
+      background: transparent;
+      color: transparent;
+      -webkit-text-fill-color: transparent;
+      caret-color: var(--tb-text);
+      outline: none;
+      resize: none;
+      user-select: text;
+    }
+    .json-editor-input::placeholder {
+      color: var(--tb-text-3);
+      -webkit-text-fill-color: var(--tb-text-3);
+    }
+    .json-editor-input::selection {
+      background: rgba(56, 189, 248, 0.28);
     }
 
     /* Auth / Settings Forms */
@@ -764,7 +818,7 @@
       color: #09090b;
     }
 
-    /* Highlighted JSON / Response Output */
+    /* Highlighted Code / JSON / Markup Output */
     .code-view {
       margin: 0;
       padding: 12px 14px;
@@ -775,18 +829,58 @@
       word-break: break-word;
       user-select: text;
       background: var(--tb-code-bg);
+      color: var(--tb-text);
       min-height: 100%;
     }
-    .jk { color: #93c5fd; }
+    .code-export-pre {
+      margin: 0;
+      width: 100%;
+      min-height: 240px;
+      max-height: 52vh;
+      overflow: auto;
+      border-radius: 10px;
+      border: 1px solid var(--tb-border-strong);
+      background: var(--tb-code-bg);
+      color: var(--tb-text);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.62;
+      padding: 12px 14px;
+      white-space: pre;
+      user-select: text;
+      outline: none;
+    }
+    .code-export-pre:focus { border-color: var(--tb-text-2); }
+    .jk { color: #7dd3fc; }
     .js { color: #86efac; }
     .jn { color: #fcd34d; }
-    .jb { color: #f9a8d4; }
-    .jl { color: #a1a1aa; }
+    .jb { color: #c084fc; }
+    .jl { color: #fb7185; }
+    .tok-kw { color: #f472b6; font-weight: 500; }
+    .tok-fn { color: #60a5fa; }
+    .tok-cmt { color: #71717a; font-style: italic; }
+    .tok-tag { color: #f87171; }
+    .tok-punc { color: #94a3b8; }
+    .tok-var {
+      color: #fbbf24;
+      background: rgba(251, 191, 36, 0.14);
+      border-radius: 3px;
+    }
     html:not(.dark) .jk { color: #0369a1; }
     html:not(.dark) .js { color: #15803d; }
     html:not(.dark) .jn { color: #b45309; }
-    html:not(.dark) .jb { color: #be185d; }
-    html:not(.dark) .jl { color: #71717a; }
+    html:not(.dark) .jb { color: #7e22ce; }
+    html:not(.dark) .jl { color: #be123c; }
+    html:not(.dark) .tok-kw { color: #db2777; font-weight: 500; }
+    html:not(.dark) .tok-fn { color: #2563eb; }
+    html:not(.dark) .tok-cmt { color: #71717a; font-style: italic; }
+    html:not(.dark) .tok-tag { color: #dc2626; }
+    html:not(.dark) .tok-punc { color: #64748b; }
+    html:not(.dark) .tok-var {
+      color: #b45309;
+      background: rgba(245, 158, 11, 0.16);
+      border-radius: 3px;
+    }
 
     .resp-table {
       width: 100%;
@@ -1174,7 +1268,7 @@
             <span>展开当前环境变量</span>
           </label>
         </div>
-        <textarea id="codeExportArea" class="curl-textarea" readonly spellcheck="false" style="min-height:240px;"></textarea>
+        <pre id="codeExportArea" class="code-export-pre" tabindex="0"><code id="codeExportCode"></code></pre>
       </div>
       <div class="modal-foot">
         <span style="font-size:11px;color:var(--tb-text-3);">可直接复制到终端、前端项目或 Python 脚本中执行</span>

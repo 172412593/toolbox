@@ -422,7 +422,7 @@ async function run() {
     bodyKind = 'binary'
     savedTempPath = await saveTempResponse(decodedBuf, guessExt(contentType, 'binary'))
   } else {
-    const fullText = decodedBuf.toString('utf-8')
+    const fullText = decodedBuf.toString('utf-8').replace(/^\uFEFF/, '')
     const trimmed = fullText.trim()
     if (
       lowerCt.includes('json') ||

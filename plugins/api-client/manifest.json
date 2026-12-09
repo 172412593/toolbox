@@ -2,7 +2,7 @@
   "id": "ext-api-client",
   "name": "接口测试工作台",
   "description": "轻量级 HTTP/HTTPS 接口调试工具：支持多标签并行调试与一键新建空白请求、环境变量 {{var}} 切换、cURL 一键导入与 cURL/fetch/Python 代码导出、无跨域限制、可拖拽分栏、JSON 校验高亮、响应搜索、Multipart 文件上传与分组收藏",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "category": "developer",
   "runtime": "node",
   "icon": "Globe",

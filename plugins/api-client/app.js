@@ -1,4 +1,5 @@
 import { buildCurl, parseCurl, parseUrlParams } from './curl.js'
+import { escapeHtml, highlightCodeByLang, highlightJs, highlightJson, highlightMarkup } from './highlight.js'
 
 const STORAGE_SAVED = 'tb_api_client_saved_v1'
 const STORAGE_HISTORY = 'tb_api_client_history_v1'
@@ -176,6 +177,7 @@ let sideTab = 'saved'
 const collapsedGroups = new Set()
 let envEditingId = envState.list[0]?.id || ''
 let activeCodeLang = 'curl'
+let currentExportCode = ''
 
 // Restore open workbench tabs
 let tabs = []
@@ -233,14 +235,6 @@ function showToast(msg) {
   el.classList.add('show')
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => el.classList.remove('show'), 2100)
-}
-
-function escapeHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
 }
 
 function formatBytes(bytes) {
@@ -537,32 +531,7 @@ function renderWbTabs() {
   if (activeEl) activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
-// ---------------- JSON & Search Highlight ----------------
-function highlightJson(jsonText) {
-  const raw = String(jsonText ?? '')
-  const tokenRe = /("(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g
-  let out = ''
-  let lastIndex = 0
-  let m
-  while ((m = tokenRe.exec(raw)) !== null) {
-    if (m.index > lastIndex) out += escapeHtml(raw.slice(lastIndex, m.index))
-    const tok = m[0]
-    const safe = escapeHtml(tok)
-    if (tok.startsWith('"')) {
-      out += m[2] ? `<span class="jk">${safe}</span>` : `<span class="js">${safe}</span>`
-    } else if (tok === 'true' || tok === 'false') {
-      out += `<span class="jb">${safe}</span>`
-    } else if (tok === 'null') {
-      out += `<span class="jl">${safe}</span>`
-    } else {
-      out += `<span class="jn">${safe}</span>`
-    }
-    lastIndex = tokenRe.lastIndex
-  }
-  if (lastIndex < raw.length) out += escapeHtml(raw.slice(lastIndex))
-  return out
-}
-
+// ---------------- Search Highlight ----------------
 function renderTextWithSearch(rawText, query, activeIdx) {
   if (!query) return { html: escapeHtml(rawText), count: 0 }
   const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -1063,18 +1032,69 @@ function renderReqPane() {
 
     if (req.bodyMode === 'none') {
       content.innerHTML = `<div class="empty-state"><div>当前请求不发送 Body（适用于 GET / HEAD 等）</div></div>`
-    } else if (req.bodyMode === 'json' || req.bodyMode === 'raw') {
+    } else if (req.bodyMode === 'json') {
+      const editorWrap = document.createElement('div')
+      editorWrap.className = 'json-editor-wrap'
+
+      const backdrop = document.createElement('pre')
+      backdrop.className = 'json-editor-layer json-editor-backdrop'
+      backdrop.setAttribute('aria-hidden', 'true')
+
+      const ta = document.createElement('textarea')
+      ta.className = 'json-editor-layer json-editor-input'
+      ta.spellcheck = false
+      ta.value = req.bodyText || ''
+      ta.placeholder = '{\n  "key": "value"\n}'
+
+      const renderBackdrop = (val) => {
+        if (!val) {
+          backdrop.innerHTML = ''
+          return
+        }
+        const safeText = val.endsWith('\n') ? val + ' ' : val
+        backdrop.innerHTML =
+          val.length <= 80_000 ? highlightJson(safeText, { highlightVars: true }) : escapeHtml(safeText)
+      }
+      renderBackdrop(ta.value)
+
+      ta.onscroll = () => {
+        backdrop.scrollTop = ta.scrollTop
+        backdrop.scrollLeft = ta.scrollLeft
+      }
+      ta.oninput = () => {
+        req.bodyText = ta.value
+        renderBackdrop(ta.value)
+        if (jsonBadge) updateJsonBadge(jsonBadge, ta.value)
+        markActiveDirty()
+      }
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab') {
+          e.preventDefault()
+          const start = ta.selectionStart
+          const end = ta.selectionEnd
+          ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end)
+          ta.selectionStart = ta.selectionEnd = start + 2
+          req.bodyText = ta.value
+          renderBackdrop(ta.value)
+          if (jsonBadge) updateJsonBadge(jsonBadge, ta.value)
+          markActiveDirty()
+        }
+      })
+
+      editorWrap.appendChild(backdrop)
+      editorWrap.appendChild(ta)
+      content.style.overflow = 'hidden'
+      content.appendChild(editorWrap)
+    } else if (req.bodyMode === 'raw') {
       const ta = document.createElement('textarea')
       ta.className = 'code-area'
       ta.spellcheck = false
       ta.value = req.bodyText || ''
-      ta.placeholder = req.bodyMode === 'json' ? '{\n  "key": "value"\n}' : '输入原始文本内容...'
+      ta.placeholder = '输入原始文本内容...'
       ta.oninput = () => {
         req.bodyText = ta.value
-        if (jsonBadge) updateJsonBadge(jsonBadge, ta.value)
         markActiveDirty()
       }
-      // Tab inserts 2 spaces instead of moving focus out of JSON editor
       ta.addEventListener('keydown', (e) => {
         if (e.key === 'Tab') {
           e.preventDefault()
@@ -1421,10 +1441,17 @@ function renderRespPane() {
     }
 
     $('respMatchCount').textContent = '0 / 0'
-    if (r.bodyKind === 'json' && !r.previewTruncated && prettyText.length <= 180_000) {
+    const lowerCt = String(r.contentType || '').toLowerCase()
+    if (!prettyText) {
+      pre.textContent = '(空响应体)'
+    } else if (r.bodyKind === 'json' && !r.previewTruncated && prettyText.length <= 200_000) {
       pre.innerHTML = highlightJson(prettyText)
+    } else if ((r.bodyKind === 'html' || r.bodyKind === 'xml') && prettyText.length <= 200_000) {
+      pre.innerHTML = highlightMarkup(prettyText)
+    } else if ((lowerCt.includes('javascript') || lowerCt.includes('ecmascript')) && prettyText.length <= 200_000) {
+      pre.innerHTML = highlightJs(prettyText)
     } else {
-      pre.textContent = prettyText || '(空响应体)'
+      pre.textContent = prettyText
     }
     host.appendChild(pre)
     return
@@ -1750,7 +1777,8 @@ function refreshCodeExportModal() {
   if (activeCodeLang === 'curl') code = buildCurl(targetReq) || '# 请先填写请求 URL'
   else if (activeCodeLang === 'fetch') code = buildFetchSnippet(targetReq)
   else if (activeCodeLang === 'python') code = buildPythonSnippet(targetReq)
-  $('codeExportArea').value = code
+  currentExportCode = code
+  $('codeExportCode').innerHTML = highlightCodeByLang(code, activeCodeLang)
 }
 
 // ---------------- cURL Parse ----------------
@@ -2051,11 +2079,20 @@ $('codeLangGroup').querySelectorAll('[data-code-lang]').forEach((btn) => {
 })
 $('codeResolveEnv').onchange = refreshCodeExportModal
 $('copyCodeExportBtn').onclick = async () => {
-  const code = $('codeExportArea').value
-  if (!code) return
-  await window.toolboxPlugin.copyText(code)
+  if (!currentExportCode) return
+  await window.toolboxPlugin.copyText(currentExportCode)
   showToast('已复制代码到剪贴板')
 }
+$('codeExportArea').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault()
+    const range = document.createRange()
+    range.selectNodeContents($('codeExportCode'))
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
+})
 
 $('layoutToggleBtn').onclick = () => {
   uiPrefs.isHorizontal = !uiPrefs.isHorizontal
