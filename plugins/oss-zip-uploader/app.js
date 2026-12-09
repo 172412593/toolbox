@@ -28,8 +28,11 @@
     selectedIds: new Set(),
     fileStatuses: new Map(), // id -> { status, error?, result? }
     isUploading: false,
+    profileOpInFlight: false,
     lastBatchResult: null,
     activeResultTab: 'urls',
+    configFeedbackState: { type: '', message: '' },
+    workspacesByProfile: new Map(), // profileId -> isolated workspace snapshot
     history: [],
     streamLineBuffer: ''
   }
@@ -266,6 +269,7 @@
   }
 
   function setConfigFeedback(type, message) {
+    state.configFeedbackState = { type: type || '', message: message || '' }
     if (!message) {
       els.configFeedback.className = 'alert hidden'
       els.configFeedback.textContent = ''
@@ -384,23 +388,178 @@
 
     // Track unsaved changes badge
     if (els.dirtyBadge && state.config) {
-      const c = state.config
-      const isDirty =
-        els.profileName.value.trim() !== (c.name || '') ||
-        els.loginName.value.trim() !== (c.loginName || '') ||
-        els.accessKeyId.value.trim() !== (c.accessKeyId || '') ||
-        els.accessKeySecret.value.trim() !== '' ||
-        region !== normalizeRegion(c.region || 'oss-us-west-1') ||
-        els.bucket.value.trim() !== (c.bucket || '') ||
-        els.customDomain.value.trim() !== (c.customDomain || '') ||
-        els.accelerate.checked !== Boolean(c.accelerate) ||
-        Number(els.concurrency.value || 5) !== Number(c.concurrency || 5) ||
-        els.cacheControl.value !== (c.cacheControl || '') ||
-        els.forbidOverwrite.checked !== Boolean(c.forbidOverwrite)
-      els.dirtyBadge.classList.toggle('hidden', !isDirty)
+      els.dirtyBadge.classList.toggle('hidden', !isCurrentProfileDirty())
     }
 
     saveUiPrefs()
+  }
+
+  function isCurrentProfileDirty() {
+    if (!state.config) return false
+    const c = state.config
+    const region = getActiveRegion()
+    return (
+      els.profileName.value.trim() !== (c.name || '') ||
+      els.loginName.value.trim() !== (c.loginName || '') ||
+      els.accessKeyId.value.trim() !== (c.accessKeyId || '') ||
+      els.accessKeySecret.value.trim() !== '' ||
+      region !== normalizeRegion(c.region || 'oss-us-west-1') ||
+      els.bucket.value.trim() !== (c.bucket || '') ||
+      els.customDomain.value.trim() !== (c.customDomain || '') ||
+      normalizeFolder(els.targetFolder.value) !== normalizeFolder(c.defaultPrefix || '') ||
+      els.accelerate.checked !== Boolean(c.accelerate) ||
+      Number(els.concurrency.value || 5) !== Number(c.concurrency || 5) ||
+      els.cacheControl.value !== (c.cacheControl || '') ||
+      els.forbidOverwrite.checked !== Boolean(c.forbidOverwrite)
+    )
+  }
+
+  function createEmptyWorkspaceSnapshot() {
+    return {
+      sourceSession: null,
+      selectedIds: new Set(),
+      fileStatuses: new Map(),
+      lastBatchResult: null,
+      activeResultTab: 'urls',
+      fileSearch: '',
+      zipError: '',
+      configFeedback: { type: '', message: '' },
+      progress: { visible: false, text: '准备上传...', percent: '0%', width: '0%', done: false },
+      retryFailed: { visible: false, text: '仅重试失败项' },
+      optIgnoreJunk: els.optIgnoreJunk.checked,
+      optStripRoot: true,
+      optFlatten: els.optFlatten.checked,
+      optEncodeUrl: els.optEncodeUrl.checked
+    }
+  }
+
+  function captureCurrentWorkspaceSnapshot() {
+    return {
+      sourceSession: state.sourceSession,
+      selectedIds: new Set(state.selectedIds),
+      fileStatuses: new Map(state.fileStatuses),
+      lastBatchResult: state.lastBatchResult,
+      activeResultTab: state.activeResultTab,
+      fileSearch: els.fileSearchInput.value,
+      zipError: els.zipErrorAlert.classList.contains('hidden') ? '' : els.zipErrorAlert.textContent,
+      configFeedback: { ...state.configFeedbackState },
+      progress: {
+        visible: !els.progressWrap.classList.contains('hidden'),
+        text: els.progressText.textContent || '准备上传...',
+        percent: els.progressPercent.textContent || '0%',
+        width: els.progressBar.style.width || '0%',
+        done: els.progressBar.classList.contains('done')
+      },
+      retryFailed: {
+        visible: !els.retryFailedBtn.classList.contains('hidden'),
+        text: els.retryFailedBtn.textContent || '仅重试失败项'
+      },
+      optIgnoreJunk: els.optIgnoreJunk.checked,
+      optStripRoot: els.optStripRoot.checked,
+      optFlatten: els.optFlatten.checked,
+      optEncodeUrl: els.optEncodeUrl.checked
+    }
+  }
+
+  function applyWorkspaceSnapshot(wsInput) {
+    const ws = wsInput || createEmptyWorkspaceSnapshot()
+    state.sourceSession = ws.sourceSession
+    state.selectedIds = new Set(ws.selectedIds || [])
+    state.fileStatuses = new Map(ws.fileStatuses || [])
+    state.lastBatchResult = ws.lastBatchResult || null
+    state.activeResultTab = ws.activeResultTab || 'urls'
+
+    els.fileSearchInput.value = ws.fileSearch || ''
+    els.optIgnoreJunk.checked = typeof ws.optIgnoreJunk === 'boolean' ? ws.optIgnoreJunk : true
+    els.optFlatten.checked = Boolean(ws.optFlatten)
+    els.optEncodeUrl.checked = typeof ws.optEncodeUrl === 'boolean' ? ws.optEncodeUrl : true
+    setZipError(ws.zipError || '')
+    setConfigFeedback(ws.configFeedback?.type || '', ws.configFeedback?.message || '')
+
+    // Close transient sidebar popovers on tab switch
+    els.ramPasteBox.classList.add('hidden')
+    els.bucketPicker.classList.add('hidden')
+
+    if (ws.sourceSession) {
+      const data = ws.sourceSession
+      if (data.commonRootFolder) {
+        els.optStripRootWrap.classList.remove('hidden')
+        els.optStripRoot.disabled = false
+        els.optStripRoot.checked = typeof ws.optStripRoot === 'boolean' ? ws.optStripRoot : true
+        els.optStripRootLabel.textContent = `去除顶层单目录（${data.commonRootFolder}/）`
+      } else {
+        els.optStripRoot.checked = false
+        els.optStripRoot.disabled = true
+        els.optStripRootLabel.textContent = '去除顶层单目录（无统一顶层目录）'
+      }
+      els.sourceTypeTag.textContent = data.sourceType === 'zip' ? 'ZIP' : '本地文件'
+      els.zipFileName.textContent = data.zipName
+      const sizeText =
+        data.sourceType === 'zip'
+          ? `压缩包 ${formatBytes(data.zipSize)} · 有效文件 ${data.totalFiles} 个（解压后 ${formatBytes(data.totalUncompressedSize)}）`
+          : `有效文件 ${data.totalFiles} 个 · 共 ${formatBytes(data.totalUncompressedSize)}`
+      els.zipMetaText.textContent = `${sizeText}${data.junkCount ? ` · 忽略垃圾 ${data.junkCount} 个` : ''}`
+      els.zipSummary.classList.remove('hidden')
+      els.btnPrefixZipName.classList.remove('hidden')
+      els.previewPanel.classList.remove('hidden')
+      renderFileTable()
+    } else {
+      els.optStripRoot.checked = true
+      els.optStripRoot.disabled = false
+      els.optStripRootLabel.textContent = '去除顶层单目录'
+      els.zipSummary.classList.add('hidden')
+      els.btnPrefixZipName.classList.add('hidden')
+      els.previewPanel.classList.add('hidden')
+      els.collisionWarning.classList.add('hidden')
+      els.fileTableBody.innerHTML = ''
+    }
+
+    // Restore progress & retry button
+    if (ws.progress && ws.progress.visible) {
+      els.progressWrap.classList.remove('hidden')
+      els.progressText.textContent = ws.progress.text
+      els.progressPercent.textContent = ws.progress.percent
+      els.progressBar.style.width = ws.progress.width
+      els.progressBar.classList.toggle('done', Boolean(ws.progress.done))
+    } else {
+      els.progressWrap.classList.add('hidden')
+      els.progressBar.style.width = '0%'
+      els.progressBar.classList.remove('done')
+      els.progressPercent.textContent = '0%'
+      els.progressText.textContent = '准备上传...'
+    }
+
+    if (ws.retryFailed && ws.retryFailed.visible) {
+      els.retryFailedBtn.textContent = ws.retryFailed.text
+      els.retryFailedBtn.classList.remove('hidden')
+    } else {
+      els.retryFailedBtn.classList.add('hidden')
+    }
+
+    // Restore Card 3 result panel & active output tab
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === state.activeResultTab)
+    })
+    if (state.lastBatchResult) {
+      renderResultPanel(state.lastBatchResult)
+    } else {
+      els.resultPanel.classList.add('hidden')
+      els.resultOutputArea.value = ''
+      els.resultTableBody.innerHTML = ''
+    }
+  }
+
+  async function autoSaveCurrentProfileIfDirty() {
+    if (!state.activeProfileId || !isCurrentProfileDirty()) return false
+    const saved = await callBackend({
+      action: 'save_config',
+      profile: getCredentialsPayload()
+    })
+    if (saved && saved.config) {
+      state.config = saved.config
+      if (Array.isArray(saved.profiles)) state.profiles = saved.profiles
+    }
+    return true
   }
 
   function saveUiPrefs() {
@@ -429,9 +588,10 @@
     }
   }
 
-  function applyConfigState(data) {
+  function applyConfigState(data, { switchWorkspace = false } = {}) {
     if (!data || !data.config) return
-    state.activeProfileId = data.activeProfileId || data.config.id || 'default'
+    const nextProfileId = data.activeProfileId || data.config.id || 'default'
+    state.activeProfileId = nextProfileId
     state.profiles = Array.isArray(data.profiles) ? data.profiles : [data.config]
     state.config = data.config
 
@@ -481,6 +641,8 @@
     els.loginName.value = c.loginName || ''
     els.accessKeyId.value = c.accessKeyId || ''
     els.accessKeySecret.value = ''
+    els.accessKeySecret.type = 'password'
+    els.toggleSecretVisibility.textContent = '显示'
     if (c.hasAccessKeySecret) {
       els.accessKeySecret.placeholder = `已保存 (${c.accessKeySecretMasked})，留空保持不变`
       els.secretSavedBadge.classList.remove('hidden')
@@ -504,7 +666,12 @@
     }
 
     refreshHeaderAndDomainUI()
-    renderFileTable()
+    if (switchWorkspace) {
+      const savedWs = state.workspacesByProfile.get(nextProfileId)
+      applyWorkspaceSnapshot(savedWs || createEmptyWorkspaceSnapshot())
+    } else {
+      renderFileTable()
+    }
   }
 
   // ---------------- Config Actions ----------------
@@ -538,12 +705,21 @@
   }
 
   async function createNewProfile() {
+    if (state.isUploading) {
+      showToast('当前方案正在上传中，请等待完成或先停止上传后再新建')
+      return
+    }
+    if (state.profileOpInFlight) return
+    state.profileOpInFlight = true
+    const prevProfileId = state.activeProfileId
     const nextIdx = state.profiles.length + 1
     // Default new profile to domestic Hangzhou if current is overseas, else US Silicon Valley
     const suggestDomestic = !isDomesticRegion(getActiveRegion())
     const region = suggestDomestic ? 'oss-cn-hangzhou' : 'oss-us-west-1'
     const name = suggestDomestic ? `国内方案 ${nextIdx}` : `海外方案 ${nextIdx}`
     try {
+      state.workspacesByProfile.set(prevProfileId, captureCurrentWorkspaceSnapshot())
+      await autoSaveCurrentProfileIfDirty()
       const data = await callBackend({
         action: 'save_config',
         profile: {
@@ -559,25 +735,43 @@
           accelerate: false
         }
       })
-      applyConfigState(data)
+      applyConfigState(data, { switchWorkspace: true })
       setConfigFeedback('ok', `已新建方案「${name}」，请填入凭证后点击保存。`)
       els.profileName.focus()
       els.profileName.select()
     } catch (err) {
       setConfigFeedback('error', err.message)
+    } finally {
+      state.profileOpInFlight = false
     }
   }
 
   async function switchProfile(profileId) {
     if (!profileId || profileId === state.activeProfileId) return
-    setConfigFeedback('', '')
-    els.bucketPicker.classList.add('hidden')
+    if (state.isUploading) {
+      showToast('当前方案正在上传中，请等待完成或先停止上传后再切换')
+      els.profileSelect.value = state.activeProfileId
+      return
+    }
+    if (state.profileOpInFlight) return
+    state.profileOpInFlight = true
+    const prevProfileId = state.activeProfileId
+    const prevProfileName = els.profileName.value.trim() || state.config.name || '当前方案'
     try {
+      state.workspacesByProfile.set(prevProfileId, captureCurrentWorkspaceSnapshot())
+      const autoSaved = await autoSaveCurrentProfileIfDirty()
       const data = await callBackend({ action: 'switch_profile', profileId })
-      applyConfigState(data)
-      showToast(`已切换方案：${data.config.name}`)
+      applyConfigState(data, { switchWorkspace: true })
+      showToast(
+        autoSaved
+          ? `已自动保存「${prevProfileName}」，切换至「${data.config.name}」`
+          : `已切换方案：${data.config.name}`
+      )
     } catch (err) {
+      els.profileSelect.value = state.activeProfileId
       setConfigFeedback('error', err.message)
+    } finally {
+      state.profileOpInFlight = false
     }
   }
 
@@ -594,23 +788,38 @@
   }
 
   async function duplicateCurrentProfile() {
+    if (state.isUploading) {
+      showToast('当前方案正在上传中，请等待完成或先停止上传后再复制')
+      return
+    }
+    if (state.profileOpInFlight) return
+    state.profileOpInFlight = true
+    const prevProfileId = state.activeProfileId
     try {
+      state.workspacesByProfile.set(prevProfileId, captureCurrentWorkspaceSnapshot())
+      await autoSaveCurrentProfileIfDirty()
       const data = await callBackend({
         action: 'duplicate_profile',
-        profileId: state.activeProfileId
+        profileId: prevProfileId
       })
-      applyConfigState(data)
+      applyConfigState(data, { switchWorkspace: true })
       setConfigFeedback('ok', data.message || '已复制当前方案，可直接修改地域、Bucket 与域名后保存。')
       showToast(`已复制方案：${data.config.name}`)
       els.profileName.focus()
       els.profileName.select()
     } catch (err) {
       setConfigFeedback('error', err.message)
+    } finally {
+      state.profileOpInFlight = false
     }
   }
 
   async function removeCurrentProfile() {
     if (state.profiles.length <= 1) return
+    if (state.isUploading) {
+      showToast('当前方案正在上传中，请先停止上传后再删除')
+      return
+    }
     if (!deleteConfirmArmed) {
       deleteConfirmArmed = true
       els.deleteProfileBtn.textContent = '确认删除?'
@@ -621,15 +830,21 @@
       return
     }
     resetDeleteConfirm()
+    if (state.profileOpInFlight) return
+    state.profileOpInFlight = true
+    const deletingId = state.activeProfileId
     try {
       const data = await callBackend({
         action: 'delete_profile',
-        profileId: state.activeProfileId
+        profileId: deletingId
       })
-      applyConfigState(data)
+      state.workspacesByProfile.delete(deletingId)
+      applyConfigState(data, { switchWorkspace: true })
       showToast('已删除方案')
     } catch (err) {
       setConfigFeedback('error', err.message)
+    } finally {
+      state.profileOpInFlight = false
     }
   }
 
@@ -886,11 +1101,17 @@
     state.sourceSession = null
     state.selectedIds.clear()
     state.fileStatuses.clear()
+    state.lastBatchResult = null
     els.zipSummary.classList.add('hidden')
     els.btnPrefixZipName.classList.add('hidden')
     els.previewPanel.classList.add('hidden')
+    els.collisionWarning.classList.add('hidden')
     els.progressWrap.classList.add('hidden')
     els.retryFailedBtn.classList.add('hidden')
+    els.resultPanel.classList.add('hidden')
+    els.fileTableBody.innerHTML = ''
+    els.resultOutputArea.value = ''
+    els.resultTableBody.innerHTML = ''
     setZipError('')
   }
 
