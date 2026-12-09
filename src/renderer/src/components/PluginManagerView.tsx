@@ -185,11 +185,11 @@ export function PluginManagerView({
                 {updateStatus?.state === 'checking'
                   ? '检测中...'
                   : updateStatus?.state === 'downloading'
-                    ? `下载中 ${updateStatus.downloadPercent ?? 0}%`
+                    ? `${updateStatus.artifactKind === 'patch' ? '热更新' : '全量包'}下载中 ${updateStatus.downloadPercent ?? 0}%`
                     : updateStatus?.state === 'ready'
-                      ? `v${updateStatus.latestVersion} 待重启更新`
+                      ? `v${updateStatus.latestVersion} ${updateStatus.artifactKind === 'patch' ? '热更新' : '全量静默更新'}就绪`
                       : updateStatus?.state === 'available'
-                        ? `发现 v${updateStatus.latestVersion}`
+                        ? `发现 v${updateStatus.latestVersion} (${updateStatus.artifactKind === 'patch' ? '热更新' : '全量更新'})`
                         : updateStatus?.state === 'error'
                           ? '连接失败'
                           : '已是最新'}

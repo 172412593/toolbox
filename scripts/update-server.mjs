@@ -372,14 +372,22 @@ function computeFileSha256(filePath, size, mtimeMs) {
 }
 
 function readPatchMeta(distDir, version, zipPath) {
+  const extractMeta = (parsed) => ({
+    electronMajor: Number(parsed.electronMajor) || undefined,
+    electronVersion: parsed.electronVersion ? String(parsed.electronVersion) : undefined,
+    minFullVersion:
+      typeof parsed.minFullVersion === 'string' && parsed.minFullVersion.trim()
+        ? parsed.minFullVersion.trim()
+        : undefined,
+    requiredBins: Array.isArray(parsed.requiredBins)
+      ? parsed.requiredBins.map(String).filter(Boolean)
+      : undefined
+  })
+
   const sidecar = path.join(distDir, `ToolBox-${version}-Patch.json`)
   if (existsSync(sidecar)) {
     try {
-      const parsed = JSON.parse(readFileSync(sidecar, 'utf-8'))
-      return {
-        electronMajor: Number(parsed.electronMajor) || undefined,
-        electronVersion: parsed.electronVersion ? String(parsed.electronVersion) : undefined
-      }
+      return extractMeta(JSON.parse(readFileSync(sidecar, 'utf-8')))
     } catch {
       // fallback to reading zip
     }
@@ -388,16 +396,31 @@ function readPatchMeta(distDir, version, zipPath) {
     const entries = unzipSync(new Uint8Array(readFileSync(zipPath)))
     const mf = entries['patch-manifest.json']
     if (mf) {
-      const parsed = JSON.parse(strFromU8(mf))
-      return {
-        electronMajor: Number(parsed.electronMajor) || undefined,
-        electronVersion: parsed.electronVersion ? String(parsed.electronVersion) : undefined
-      }
+      return extractMeta(JSON.parse(strFromU8(mf)))
     }
   } catch {
     // ignore
   }
   return {}
+}
+
+function readFullReleaseMeta(distDir) {
+  const metaPath = path.join(distDir, 'full-release-meta.json')
+  if (!existsSync(metaPath)) return {}
+  try {
+    const parsed = JSON.parse(readFileSync(metaPath, 'utf-8'))
+    return {
+      minFullVersion:
+        typeof parsed.minFullVersion === 'string' && parsed.minFullVersion.trim()
+          ? parsed.minFullVersion.trim()
+          : undefined,
+      requiredBins: Array.isArray(parsed.requiredBins)
+        ? parsed.requiredBins.map(String).filter(Boolean)
+        : undefined
+    }
+  } catch {
+    return {}
+  }
 }
 
 async function scanLatestRelease() {
@@ -458,26 +481,38 @@ async function scanLatestRelease() {
   }
 
   const artifacts = await buildArtifactsMap(latest)
+  const fullMeta = readFullReleaseMeta(DIST_DIR)
 
   // If latest release is patch-only, also expose the newest full installer for brand-new users on /
+  // and for older clients whose installed version is below minFullVersion
   let latestFull = null
   if (!artifacts.setup && !artifacts.portable) {
     for (const ver of sortedVersions) {
       const candidate = releases.get(ver)
       if (candidate?.artifacts?.setup || candidate?.artifacts?.portable) {
+        const fullArtifacts = await buildArtifactsMap(candidate)
+        delete fullArtifacts.patch
         latestFull = {
           version: candidate.version,
-          artifacts: await buildArtifactsMap(candidate)
+          publishedAt: new Date(candidate.publishedAtMs).toISOString(),
+          artifacts: fullArtifacts
         }
         break
       }
     }
   }
 
+  const minFullVersion = fullMeta.minFullVersion || artifacts.patch?.minFullVersion || undefined
+  const requiredBins = fullMeta.requiredBins || artifacts.patch?.requiredBins || undefined
+  const updateMode = artifacts.patch ? 'patch' : 'full'
+
   return {
     version: latest.version,
     publishedAt: new Date(latest.publishedAtMs).toISOString(),
     notes,
+    updateMode,
+    ...(minFullVersion ? { minFullVersion } : {}),
+    ...(requiredBins ? { requiredBins } : {}),
     artifacts,
     latestFull
   }
@@ -1012,6 +1047,26 @@ const server = http.createServer(async (req, res) => {
       const release = await scanLatestRelease()
       if (!release) {
         return sendJson(res, 404, { error: '暂无可用安装包，请先在服务端执行 pnpm dist:win' })
+      }
+      // If client reports its currentVersion and is older than minFullVersion while latest is
+      // a patch-only release, serve latestFull first so it automatically runs full silent install.
+      const clientVer = (url.searchParams.get('currentVersion') || '').trim()
+      if (
+        clientVer &&
+        release.minFullVersion &&
+        compareSemver(clientVer, release.minFullVersion) < 0 &&
+        !release.artifacts.setup &&
+        !release.artifacts.portable &&
+        release.latestFull
+      ) {
+        return sendJson(res, 200, {
+          ...release,
+          version: release.latestFull.version,
+          publishedAt: release.latestFull.publishedAt || release.publishedAt,
+          updateMode: 'full',
+          forceFull: true,
+          artifacts: release.latestFull.artifacts
+        })
       }
       return sendJson(res, 200, release)
     }

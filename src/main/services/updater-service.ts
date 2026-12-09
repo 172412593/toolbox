@@ -27,17 +27,31 @@ interface RemoteArtifact {
   sha256?: string
   electronMajor?: number
   electronVersion?: string
+  minFullVersion?: string
+  requiredBins?: string[]
 }
 
 interface RemoteReleaseManifest {
   version: string
   publishedAt?: string
   notes?: string
+  updateMode?: 'full' | 'patch'
+  forceFull?: boolean
+  minFullVersion?: string
+  requiredBins?: string[]
   artifacts?: {
     setup?: RemoteArtifact
     portable?: RemoteArtifact
     patch?: RemoteArtifact
   }
+  latestFull?: {
+    version: string
+    publishedAt?: string
+    artifacts?: {
+      setup?: RemoteArtifact
+      portable?: RemoteArtifact
+    }
+  } | null
 }
 
 interface PersistedUpdaterConfig {
@@ -176,9 +190,35 @@ function fetchJson<T>(urlStr: string, timeoutMs = 8000): Promise<T> {
   })
 }
 
-function canApplyAsarPatch(patch: RemoteArtifact): boolean {
+function hasAllRequiredBins(requiredBins?: string[]): boolean {
+  if (!Array.isArray(requiredBins) || requiredBins.length === 0) return true
+  const binDir = path.join(process.resourcesPath, 'bin')
+  for (const name of requiredBins) {
+    const clean = String(name || '').trim()
+    if (!clean) continue
+    const exeName = process.platform === 'win32' && !clean.endsWith('.exe') ? `${clean}.exe` : clean
+    if (!existsSync(path.join(binDir, exeName))) {
+      return false
+    }
+  }
+  return true
+}
+
+function canApplyAsarPatch(patch: RemoteArtifact, manifest: RemoteReleaseManifest): boolean {
   if (!app.isPackaged) return false
   if (process.env.PORTABLE_EXECUTABLE_FILE) return false
+  if (manifest.forceFull || manifest.updateMode === 'full') return false
+
+  const minFullVersion = manifest.minFullVersion || patch.minFullVersion
+  if (minFullVersion && compareSemver(app.getVersion(), minFullVersion) < 0) {
+    return false
+  }
+
+  const requiredBins = manifest.requiredBins || patch.requiredBins
+  if (!hasAllRequiredBins(requiredBins)) {
+    return false
+  }
+
   const asarPath = path.join(process.resourcesPath, 'app.asar')
   if (!existsSync(asarPath)) return false
 
@@ -198,23 +238,39 @@ function canApplyAsarPatch(patch: RemoteArtifact): boolean {
 
 function pickPreferredArtifact(
   manifest: RemoteReleaseManifest
-): { kind: 'setup' | 'portable' | 'patch'; artifact: RemoteArtifact } | null {
+): { kind: 'setup' | 'portable' | 'patch'; artifact: RemoteArtifact; targetVersion: string } | null {
   const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE)
   const patch = manifest.artifacts?.patch
   const setup = manifest.artifacts?.setup
   const portable = manifest.artifacts?.portable
 
-  if (patch && canApplyAsarPatch(patch)) {
-    return { kind: 'patch', artifact: patch }
+  if (patch && canApplyAsarPatch(patch, manifest)) {
+    return { kind: 'patch', artifact: patch, targetVersion: manifest.version }
   }
 
   if (isPortable) {
-    if (portable) return { kind: 'portable', artifact: portable }
-    if (setup) return { kind: 'setup', artifact: setup }
-    return null
+    if (portable) return { kind: 'portable', artifact: portable, targetVersion: manifest.version }
+    if (setup) return { kind: 'setup', artifact: setup, targetVersion: manifest.version }
+  } else {
+    if (setup) return { kind: 'setup', artifact: setup, targetVersion: manifest.version }
+    if (portable) return { kind: 'portable', artifact: portable, targetVersion: manifest.version }
   }
-  if (setup) return { kind: 'setup', artifact: setup }
-  if (portable) return { kind: 'portable', artifact: portable }
+
+  // Fallback to newest full installer when latest is patch-only but this install requires full upgrade
+  // (e.g. missing newly bundled native binaries like pnpm.exe, or currentVersion < minFullVersion)
+  const full = manifest.latestFull
+  if (full?.artifacts && compareSemver(full.version, app.getVersion()) >= 0) {
+    const fullSetup = full.artifacts.setup
+    const fullPortable = full.artifacts.portable
+    if (isPortable) {
+      if (fullPortable) return { kind: 'portable', artifact: fullPortable, targetVersion: full.version }
+      if (fullSetup) return { kind: 'setup', artifact: fullSetup, targetVersion: full.version }
+    } else {
+      if (fullSetup) return { kind: 'setup', artifact: fullSetup, targetVersion: full.version }
+      if (fullPortable) return { kind: 'portable', artifact: fullPortable, targetVersion: full.version }
+    }
+  }
+
   return null
 }
 
@@ -326,7 +382,7 @@ export async function downloadAvailableUpdate(): Promise<UpdateStatusSnapshot> {
       if (sizeOk && shaOk) {
         return emitStatus({
           state: 'ready',
-          latestVersion: lastRemoteManifest.version,
+          latestVersion: picked.targetVersion,
           releaseNotes: lastRemoteManifest.notes,
           publishedAt: lastRemoteManifest.publishedAt,
           artifactKind: picked.kind,
@@ -343,7 +399,7 @@ export async function downloadAvailableUpdate(): Promise<UpdateStatusSnapshot> {
 
     emitStatus({
       state: 'downloading',
-      latestVersion: lastRemoteManifest.version,
+      latestVersion: picked.targetVersion,
       releaseNotes: lastRemoteManifest.notes,
       publishedAt: lastRemoteManifest.publishedAt,
       artifactKind: picked.kind,
@@ -381,7 +437,7 @@ export async function downloadAvailableUpdate(): Promise<UpdateStatusSnapshot> {
 
     return emitStatus({
       state: 'ready',
-      latestVersion: lastRemoteManifest.version,
+      latestVersion: picked.targetVersion,
       releaseNotes: lastRemoteManifest.notes,
       publishedAt: lastRemoteManifest.publishedAt,
       artifactKind: picked.kind,
@@ -422,16 +478,22 @@ export async function checkForUpdates(opts?: {
   }
 
   try {
-    const remote = await fetchJson<RemoteReleaseManifest>(`${baseUrl}/api/latest.json`)
+    const currentVersion = app.getVersion()
+    const remote = await fetchJson<RemoteReleaseManifest>(
+      `${baseUrl}/api/latest.json?currentVersion=${encodeURIComponent(currentVersion)}`
+    )
     if (!remote?.version) {
       throw new Error('更新清单缺少 version 字段')
     }
 
     lastRemoteManifest = remote
     const now = Date.now()
-    const currentVersion = app.getVersion()
+    const missingBins =
+      app.isPackaged &&
+      !process.env.PORTABLE_EXECUTABLE_FILE &&
+      !hasAllRequiredBins(remote.requiredBins)
 
-    if (compareSemver(remote.version, currentVersion) <= 0) {
+    if (compareSemver(remote.version, currentVersion) <= 0 && !missingBins) {
       return emitStatus({
         state: 'up-to-date',
         latestVersion: remote.version,
@@ -439,19 +501,6 @@ export async function checkForUpdates(opts?: {
         publishedAt: remote.publishedAt,
         lastCheckedAt: now,
         requiresRestart: false,
-        error: undefined
-      })
-    }
-
-    // Already downloaded and waiting for restart for this exact version
-    if (prevReadyVersion === remote.version && snapshot.downloadedPath && existsSync(snapshot.downloadedPath)) {
-      return emitStatus({
-        state: 'ready',
-        latestVersion: remote.version,
-        releaseNotes: remote.notes,
-        publishedAt: remote.publishedAt,
-        lastCheckedAt: now,
-        requiresRestart: true,
         error: undefined
       })
     }
@@ -468,9 +517,28 @@ export async function checkForUpdates(opts?: {
       })
     }
 
+    // Already downloaded and waiting for restart for this exact version & artifact
+    if (
+      prevReadyVersion === picked.targetVersion &&
+      snapshot.artifactKind === picked.kind &&
+      snapshot.downloadedPath &&
+      path.basename(snapshot.downloadedPath) === picked.artifact.fileName &&
+      existsSync(snapshot.downloadedPath)
+    ) {
+      return emitStatus({
+        state: 'ready',
+        latestVersion: picked.targetVersion,
+        releaseNotes: remote.notes,
+        publishedAt: remote.publishedAt,
+        lastCheckedAt: now,
+        requiresRestart: true,
+        error: undefined
+      })
+    }
+
     emitStatus({
       state: 'available',
-      latestVersion: remote.version,
+      latestVersion: picked.targetVersion,
       releaseNotes: remote.notes,
       publishedAt: remote.publishedAt,
       artifactKind: picked.kind,

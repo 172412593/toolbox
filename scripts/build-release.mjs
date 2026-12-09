@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 const mode = process.argv[2] || 'dir'
-const passArgs = process.argv.slice(3)
+const rawPassArgs = process.argv.slice(3)
+const withPatch = rawPassArgs.includes('--with-patch')
+const passArgs = rawPassArgs.filter((a) => a !== '--with-patch')
 
 const env = {
   ...process.env,
@@ -75,6 +77,57 @@ if (stagingOutDir) {
   }
 }
 
-if (mode === 'all' || mode === 'nsis') {
-  run('node', ['scripts/build-patch.mjs', '--skip-build'])
+if (mode === 'all' || mode === 'nsis' || mode === 'portable') {
+  const rootPkg = JSON.parse(readFileSync(path.resolve('package.json'), 'utf-8'))
+  const version = String(rootPkg.version || '0.0.0').trim()
+  const distDir = path.resolve('dist')
+  mkdirSync(distDir, { recursive: true })
+
+  // Record full-release baseline metadata so future Patch.zip releases still force
+  // older clients missing new native binaries (e.g. pnpm.exe) to take this full update first.
+  const binDir = path.resolve('resources', 'bin')
+  const requiredBins = []
+  for (const name of ['ffmpeg', 'ffprobe', 'uv', 'pnpm']) {
+    const exeName = process.platform === 'win32' ? `${name}.exe` : name
+    if (existsSync(path.join(binDir, exeName))) {
+      requiredBins.push(name)
+    }
+  }
+  const metaPath = path.join(distDir, 'full-release-meta.json')
+  writeFileSync(
+    metaPath,
+    JSON.stringify(
+      {
+        minFullVersion: version,
+        requiredBins,
+        updatedAt: new Date().toISOString()
+      },
+      null,
+      2
+    ),
+    'utf-8'
+  )
+  console.log(
+    `[build-release] 已写入全量更新基线: minFullVersion=v${version}, requiredBins=[${requiredBins.join(', ')}]`
+  )
+
+  if (withPatch) {
+    run('node', ['scripts/build-patch.mjs', '--skip-build'])
+  } else {
+    // Full releases omit Patch.zip by default so ALL existing clients automatically trigger
+    // in-app silent full installer upgrade (Setup / Portable) without manual browser downloads.
+    for (const stale of [`ToolBox-${version}-Patch.zip`, `ToolBox-${version}-Patch.json`]) {
+      const p = path.join(distDir, stale)
+      if (existsSync(p)) {
+        try {
+          rmSync(p, { force: true })
+        } catch {
+          // ignore
+        }
+      }
+    }
+    console.log(
+      `[build-release] 本次为全量发版（未生成 Patch.zip），所有旧版客户端将直接在应用内触发全量静默更新`
+    )
+  }
 }

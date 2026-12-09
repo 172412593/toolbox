@@ -185,11 +185,32 @@ async function main() {
     await asar.createPackage(appDir, asarPath)
     const asarBuf = readFileSync(asarPath)
 
+    // Carry forward full-release baseline requirements (if any) so clients on older
+    // base installs auto-upgrade via Setup/Portable first instead of applying an incomplete patch.
+    let minFullVersion
+    let requiredBins
+    const fullMetaPath = path.resolve('dist', 'full-release-meta.json')
+    if (existsSync(fullMetaPath)) {
+      try {
+        const meta = JSON.parse(readFileSync(fullMetaPath, 'utf-8'))
+        if (typeof meta.minFullVersion === 'string' && meta.minFullVersion.trim()) {
+          minFullVersion = meta.minFullVersion.trim()
+        }
+        if (Array.isArray(meta.requiredBins) && meta.requiredBins.length > 0) {
+          requiredBins = meta.requiredBins.map(String)
+        }
+      } catch {
+        // ignore invalid metadata
+      }
+    }
+
     // Assemble lightweight Patch ZIP (app.asar + default-plugins + patch-manifest.json)
     const patchManifest = {
       version,
       electronVersion,
       electronMajor,
+      ...(minFullVersion ? { minFullVersion } : {}),
+      ...(requiredBins ? { requiredBins } : {}),
       builtAt: new Date().toISOString(),
       asarSizeBytes: asarBuf.length,
       includesDefaultPlugins: true
