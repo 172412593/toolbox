@@ -13,7 +13,21 @@ import {
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createGitService } from './git-http.mjs'
+import { renderHubLandingPage } from './hub-page.mjs'
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
+const HUB_ASSETS_DIR = path.join(SCRIPT_DIR, 'hub-assets')
+const RESOURCES_DIR = path.resolve(SCRIPT_DIR, '..', 'resources')
+const ASSET_MIME_MAP = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon'
+}
 
 function parseArg(flag, fallback) {
   const idx = process.argv.indexOf(flag)
@@ -555,121 +569,14 @@ function readJsonBody(req) {
   })
 }
 
-function formatMB(bytes) {
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
 function renderHtmlPage(release, hostHeader, gitRepos = []) {
-  const baseUrl = `http://${hostHeader}`
-  const kindLabel = (kind) =>
-    kind === 'setup'
-      ? 'Windows 标准安装包 (Setup)'
-      : kind === 'portable'
-        ? 'Windows 单文件便携版 (Portable)'
-        : '极速热更新差量包 (Patch · 自动更新专用)'
-
-  const renderArtifactCards = (arts) =>
-    Object.entries(arts)
-      .map(
-        ([kind, item]) => `
-        <div class="card">
-          <div>
-            <div class="title">${kindLabel(kind)}</div>
-            <div class="meta">${item.fileName} · ${formatMB(item.sizeBytes)}${item.electronVersion ? ` · Electron v${item.electronVersion}` : ''}</div>
-            <div class="hash">SHA-256: ${item.sha256}</div>
-          </div>
-          <a class="btn" href="${item.url}">下载</a>
-        </div>`
-      )
-      .join('')
-
-  const rows = release
-    ? renderArtifactCards(release.artifacts) +
-      (release.latestFull
-        ? `<div class="notes" style="margin-top:12px;">新电脑首次安装可下载基础安装包 v${release.latestFull.version}（安装启动后将自动 2 秒热更新至 v${release.version}）：</div>${renderArtifactCards(release.latestFull.artifacts)}`
-        : '')
-    : '<div class="empty">dist/ 目录中暂未发现打包好的安装包，请先执行 pnpm dist:win 或 pnpm dist:patch。</div>'
-
-  const gitHtml =
-    gitRepos.length > 0
-      ? gitRepos
-          .map(
-            (r) => `
-          <div class="card">
-            <div>
-              <div class="title">${r.name}.git <span class="ver">${r.empty ? '空仓库' : `${r.branchCount} 分支 · ${r.commitCount} 提交`}</span></div>
-              <div class="meta">${r.description || '局域网 Git 协作仓库（克隆免密，推送需 ToolBox 账号）'}</div>
-              <div class="hash">git clone ${baseUrl}${r.clonePath}</div>
-            </div>
-            <a class="btn" href="/git?repo=${encodeURIComponent(r.name)}">浏览代码</a>
-          </div>`
-          )
-          .join('')
-      : '<div class="empty">暂无 Git 仓库，可前往 <a href="/git" style="color:#f4f4f6;text-decoration:underline;">Git 协作中心</a> 创建。</div>'
-
-  const marketHtml =
-    marketStore.length > 0
-      ? marketStore
-          .map(
-            (p) => `
-          <div class="card">
-            <div>
-              <div class="title">${p.name} <span class="ver">v${p.version}</span></div>
-              <div class="meta">${p.description}</div>
-              <div class="hash">作者: ${p.authorName} (@${p.authorUsername}) · 运行时: ${p.runtime} · 下载 ${p.downloads} 次</div>
-            </div>
-            <a class="btn" href="/api/market/plugins/${encodeURIComponent(p.id)}/download">下载 .tbplugin</a>
-          </div>`
-          )
-          .join('')
-      : '<div class="empty">插件广场暂无插件。</div>'
-
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ToolBox 局域网中心 · 更新、插件广场与 Git 服务</title>
-  <style>
-    body { margin: 0; background: #09090b; color: #f4f4f6; font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif; }
-    .wrap { max-width: 760px; margin: 44px auto; padding: 0 20px 60px; }
-    h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.02em; }
-    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: #9e9ea9; margin: 28px 0 12px; display: flex; align-items: center; justify-content: space-between; }
-    .sub { color: #9e9ea9; font-size: 13px; margin-bottom: 20px; }
-    .badge { display: inline-flex; align-items: center; gap: 6px; font-family: monospace; font-size: 12px; padding: 3px 10px; border-radius: 6px; background: #141418; border: 1px solid rgba(255,255,255,0.09); margin-bottom: 16px; }
-    .dot { width: 7px; height: 7px; border-radius: 99px; background: #10b981; }
-    .card { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: #131317; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 14px 18px; margin-bottom: 10px; }
-    .title { font-size: 14px; font-weight: 600; }
-    .ver { font-family: monospace; font-size: 11px; color: #9e9ea9; font-weight: 400; margin-left: 6px; }
-    .meta { font-size: 12px; color: #a1a1aa; margin-top: 4px; }
-    .hash { font-family: monospace; font-size: 10.5px; color: #63636e; margin-top: 6px; word-break: break-all; }
-    .btn { flex-shrink: 0; text-decoration: none; background: #f4f4f6; color: #09090b; font-size: 12px; font-weight: 600; padding: 7px 14px; border-radius: 8px; }
-    .btn:hover { background: #ffffff; }
-    .link-sm { text-transform: none; letter-spacing: 0; font-size: 12px; color: #e4e4e7; text-decoration: none; }
-    .link-sm:hover { text-decoration: underline; }
-    .notes { background: #0e0e11; border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: #d4d4d8; margin-bottom: 14px; white-space: pre-wrap; }
-    .empty { background: #131317; border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; padding: 24px; text-align: center; color: #9e9ea9; font-size: 13px; }
-    code { font-family: monospace; color: #e4e4e7; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="badge"><span class="dot"></span>${release ? `APP v${release.version}` : 'NO APP BUILD'} · ${marketStore.length} PLUGINS · ${gitRepos.length} GIT REPOS · ${usersStore.length} USERS</div>
-    <h1>ToolBox 局域网中心服务</h1>
-    <div class="sub">客户端服务器地址：<code>${baseUrl}</code> · Git 网页浏览器：<a href="/git" style="color:#f4f4f6;text-decoration:underline;"><code>${baseUrl}/git</code></a></div>
-
-    <h2><span>本地 Git 代码仓库 (${gitRepos.length})</span><a class="link-sm" href="/git">进入 Git 协作中心 →</a></h2>
-    ${gitHtml}
-
-    <h2>客户端下载</h2>
-    ${release ? `<div class="notes">${release.notes}</div>` : ''}
-    ${rows}
-
-    <h2>插件广场 (${marketStore.length})</h2>
-    ${marketHtml}
-  </div>
-</body>
-</html>`
+  return renderHubLandingPage({
+    release,
+    hostHeader,
+    gitRepos,
+    marketStore,
+    usersCount: usersStore.length
+  })
 }
 
 // ============================================================================
@@ -1123,6 +1030,61 @@ const server = http.createServer(async (req, res) => {
         return
       }
       createReadStream(targetPath).pipe(res)
+      return
+    }
+
+    // Static Hub Assets (/assets/* and /favicon.ico)
+    if ((pathname === '/favicon.ico' || pathname === '/assets/icon.png') && (req.method === 'GET' || req.method === 'HEAD')) {
+      const target =
+        pathname === '/favicon.ico' && existsSync(path.join(RESOURCES_DIR, 'icon.ico'))
+          ? path.join(RESOURCES_DIR, 'icon.ico')
+          : path.join(RESOURCES_DIR, 'icon.png')
+      if (!existsSync(target)) {
+        res.writeHead(404)
+        res.end('Not Found')
+        return
+      }
+      const st = statSync(target)
+      const mime = target.endsWith('.ico') ? 'image/x-icon' : 'image/png'
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': String(st.size),
+        'Cache-Control': 'public, max-age=3600'
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(target).pipe(res)
+      return
+    }
+
+    if (pathname.startsWith('/assets/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      const rel = decodeURIComponent(pathname.slice('/assets/'.length)).replace(/\\/g, '/')
+      if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
+        res.writeHead(400)
+        res.end('Invalid asset path')
+        return
+      }
+      const resolved = path.resolve(HUB_ASSETS_DIR, rel)
+      const baseWithSep = path.resolve(HUB_ASSETS_DIR) + path.sep
+      if (!resolved.startsWith(baseWithSep) || !existsSync(resolved) || !statSync(resolved).isFile()) {
+        res.writeHead(404)
+        res.end('Asset not found')
+        return
+      }
+      const st = statSync(resolved)
+      const ext = path.extname(resolved).toLowerCase()
+      res.writeHead(200, {
+        'Content-Type': ASSET_MIME_MAP[ext] || 'application/octet-stream',
+        'Content-Length': String(st.size),
+        'Cache-Control': 'public, max-age=3600'
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(resolved).pipe(res)
       return
     }
 
