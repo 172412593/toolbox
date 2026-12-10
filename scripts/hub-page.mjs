@@ -85,7 +85,8 @@ export function renderHubLandingPage({
   hostHeader,
   gitRepos = [],
   marketStore = [],
-  usersCount = 0
+  usersCount = 0,
+  contributors = []
 }) {
   const baseUrl = `http://${hostHeader}`
   const primarySetup =
@@ -183,6 +184,68 @@ export function renderHubLandingPage({
            <div class="dl-grid">${renderArtifactCards(release.latestFull.artifacts, release.latestFull.version)}</div>`
         : '')
     : `<div class="empty-panel"><code>dist/</code> 目录中暂未发现已打包的安装包，请在服务端执行 <code>pnpm dist:win</code> 构建发布。</div>`
+
+  const accentGrad = (accent) => {
+    const map = {
+      amber: 'linear-gradient(135deg, rgba(245,158,11,0.42), rgba(217,119,6,0.16))',
+      emerald: 'linear-gradient(135deg, rgba(16,185,129,0.42), rgba(5,150,105,0.16))',
+      sky: 'linear-gradient(135deg, rgba(56,189,248,0.42), rgba(2,132,199,0.16))',
+      violet: 'linear-gradient(135deg, rgba(168,85,247,0.44), rgba(126,34,206,0.16))',
+      rose: 'linear-gradient(135deg, rgba(251,113,133,0.42), rgba(225,29,72,0.16))'
+    }
+    return map[accent] || map.amber
+  }
+
+  const contributorsGridClass =
+    contributors.length === 1
+      ? 'ctb-grid ctb-cols-1'
+      : contributors.length === 2
+        ? 'ctb-grid ctb-cols-2'
+        : 'ctb-grid ctb-cols-3'
+
+  const contributorsHtml =
+    contributors.length > 0
+      ? `<div class="${contributorsGridClass}">${contributors
+          .map((c) => {
+            const accent = ['amber', 'emerald', 'sky', 'violet', 'rose'].includes(c.accent) ? c.accent : 'amber'
+            const initials = String(c.name || 'TB').trim().slice(0, 2).toUpperCase() || 'TB'
+            const avatarInner = c.avatarUrl
+              ? `<img src="${escapeHtml(c.avatarUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" />`
+              : `<span>${escapeHtml(initials)}</span>`
+            const tagsHtml =
+              Array.isArray(c.tags) && c.tags.length > 0
+                ? `<div class="ctb-tags">${c.tags.slice(0, 4).map((t) => `<span class="ctb-tag">${escapeHtml(t)}</span>`).join('')}</div>`
+                : ''
+            const statsHtml =
+              c.pluginCount > 0
+                ? `<span class="ctb-stat-chip"><strong>${c.pluginCount}</strong> 款插件</span><span class="ctb-stat-chip"><strong>${c.pluginDownloads}</strong> 次下载</span>`
+                : `<span class="ctb-stat-chip">ToolBox 核心共建</span>`
+
+            return `
+          <article class="ctb-card ctb-accent-${accent}">
+            <div class="ctb-card-top">
+              <div class="ctb-avatar-ring">
+                <div class="ctb-avatar" style="background:${accentGrad(accent)};">${avatarInner}</div>
+                ${c.featured !== false ? '<span class="ctb-verified-dot" title="核心贡献者"></span>' : ''}
+              </div>
+              <div class="ctb-identity">
+                <div class="ctb-name-row">
+                  <h3 class="ctb-name">${escapeHtml(c.name)}</h3>
+                  ${c.featured !== false ? '<span class="ctb-core-badge">CORE</span>' : ''}
+                </div>
+                <div class="ctb-role">${escapeHtml(c.role || '核心贡献者')}</div>
+                ${c.handle ? `<div class="ctb-handle">@${escapeHtml(c.handle)}</div>` : ''}
+              </div>
+            </div>
+            ${c.bio ? `<p class="ctb-bio">${escapeHtml(c.bio)}</p>` : ''}
+            ${tagsHtml}
+            <div class="ctb-foot">
+              <div class="ctb-stats">${statsHtml}</div>
+            </div>
+          </article>`
+          })
+          .join('')}</div>`
+      : `<div class="empty-panel">暂未配置核心贡献者，前往 <a href="/admin">管理后台</a> 上传头像与昵称即可展示在这里。</div>`
 
   const gitHtml =
     gitRepos.length > 0
@@ -776,6 +839,161 @@ export function renderHubLandingPage({
       border: 1px solid rgba(255, 255, 255, 0.07);
     }
 
+    /* Core Contributors Showcase */
+    .ctb-grid {
+      display: grid;
+      gap: 16px;
+      margin: 0 auto;
+    }
+    .ctb-cols-1 { grid-template-columns: 1fr; max-width: 460px; }
+    .ctb-cols-2 { grid-template-columns: repeat(2, 1fr); max-width: 860px; }
+    .ctb-cols-3 { grid-template-columns: repeat(3, 1fr); }
+    .ctb-card {
+      position: relative;
+      padding: 24px;
+      border-radius: 18px;
+      background: linear-gradient(180deg, rgba(22, 22, 30, 0.84) 0%, rgba(11, 11, 16, 0.95) 100%);
+      border: 1px solid var(--border);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 18px 40px rgba(0, 0, 0, 0.32);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+    }
+    .ctb-card:hover {
+      transform: translateY(-3px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 24px 52px rgba(0, 0, 0, 0.48);
+    }
+    .ctb-card::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 126px;
+      pointer-events: none;
+    }
+    .ctb-accent-amber { border-color: rgba(245, 158, 11, 0.28); }
+    .ctb-accent-amber:hover { border-color: rgba(245, 158, 11, 0.5); }
+    .ctb-accent-amber::before { background: radial-gradient(300px 115px at 18% 0%, rgba(245, 158, 11, 0.2), transparent 74%); }
+    .ctb-accent-emerald { border-color: rgba(16, 185, 129, 0.28); }
+    .ctb-accent-emerald:hover { border-color: rgba(16, 185, 129, 0.48); }
+    .ctb-accent-emerald::before { background: radial-gradient(300px 115px at 18% 0%, rgba(16, 185, 129, 0.2), transparent 74%); }
+    .ctb-accent-sky { border-color: rgba(56, 189, 248, 0.28); }
+    .ctb-accent-sky:hover { border-color: rgba(56, 189, 248, 0.48); }
+    .ctb-accent-sky::before { background: radial-gradient(300px 115px at 18% 0%, rgba(56, 189, 248, 0.2), transparent 74%); }
+    .ctb-accent-violet { border-color: rgba(168, 85, 247, 0.28); }
+    .ctb-accent-violet:hover { border-color: rgba(168, 85, 247, 0.5); }
+    .ctb-accent-violet::before { background: radial-gradient(300px 115px at 18% 0%, rgba(168, 85, 247, 0.22), transparent 74%); }
+    .ctb-accent-rose { border-color: rgba(251, 113, 133, 0.28); }
+    .ctb-accent-rose:hover { border-color: rgba(251, 113, 133, 0.5); }
+    .ctb-accent-rose::before { background: radial-gradient(300px 115px at 18% 0%, rgba(251, 113, 133, 0.2), transparent 74%); }
+
+    .ctb-card-top {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .ctb-avatar-ring {
+      position: relative;
+      padding: 3px;
+      border-radius: 999px;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.04));
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+      flex-shrink: 0;
+    }
+    .ctb-avatar {
+      width: 64px;
+      height: 64px;
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 21px;
+      font-weight: 700;
+      color: #ffffff;
+      letter-spacing: -0.02em;
+      background: #171720;
+    }
+    .ctb-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ctb-verified-dot {
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: #10b981;
+      border: 2.5px solid #0e0e13;
+      box-shadow: 0 0 10px rgba(16, 185, 129, 0.6);
+    }
+    .ctb-identity { min-width: 0; flex: 1; }
+    .ctb-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ctb-name {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .ctb-core-badge {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      color: #fbbf24;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.34);
+    }
+    .ctb-role { font-size: 12.5px; color: #d4d4d8; margin-top: 3px; font-weight: 500; }
+    .ctb-handle { font-family: var(--mono); font-size: 11px; color: var(--text-3); margin-top: 2px; }
+    .ctb-bio {
+      position: relative;
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.68;
+      color: var(--text-2);
+    }
+    .ctb-tags {
+      position: relative;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .ctb-tag {
+      font-size: 11px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      color: var(--text-2);
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .ctb-foot {
+      position: relative;
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ctb-stats { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .ctb-stat-chip {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-3);
+    }
+    .ctb-stat-chip strong { color: var(--text); font-weight: 600; }
+
     /* Downloads Section */
     .release-notes-box {
       margin-bottom: 18px;
@@ -1278,13 +1496,13 @@ export function renderHubLandingPage({
     .toast.show { opacity: 1; transform: translateY(0); }
 
     @media (max-width: 960px) {
-      .bento-grid, .market-grid { grid-template-columns: repeat(2, 1fr); }
+      .bento-grid, .market-grid, .ctb-cols-3 { grid-template-columns: repeat(2, 1fr); }
       .dl-grid, .git-grid, .quickstart-strip { grid-template-columns: 1fr; }
       .thumb-strip { grid-template-columns: repeat(3, 1fr); }
       .nav-links { display: none; }
     }
     @media (max-width: 620px) {
-      .bento-grid, .market-grid { grid-template-columns: 1fr; }
+      .bento-grid, .market-grid, .ctb-cols-2, .ctb-cols-3 { grid-template-columns: 1fr; }
       .thumb-strip { grid-template-columns: repeat(2, 1fr); }
       .hero { padding-top: 44px; }
     }
@@ -1314,13 +1532,15 @@ export function renderHubLandingPage({
       <nav class="nav-links" aria-label="主导航">
         <a href="#showcase">界面预览</a>
         <a href="#features">核心特性</a>
+        <a href="#contributors">核心贡献</a>
         <a href="#downloads">客户端下载</a>
         <a href="#marketplace">插件广场</a>
         <a href="#git">Git 协作</a>
       </nav>
 
       <div class="nav-actions">
-        <a class="btn btn-sm btn-glass" href="/git">Git 协作中心 ↗</a>
+        <a class="btn btn-sm btn-glass" href="/git">Git 协作 ↗</a>
+        <a class="btn btn-sm btn-glass" href="/admin">管理后台</a>
         <a class="btn btn-sm btn-primary" href="${primaryDownload ? escapeHtml(primaryDownload.url) : '#downloads'}">下载客户端</a>
       </div>
     </div>
@@ -1496,6 +1716,22 @@ export function renderHubLandingPage({
       </div>
     </section>
 
+    <!-- Core Contributors Showcase -->
+    <section id="contributors" class="section">
+      <div class="container">
+        <div class="sec-head">
+          <div>
+            <div class="sec-kicker">CORE CONTRIBUTORS</div>
+            <h2 class="sec-title">核心贡献者 (${contributors.length})</h2>
+            <p class="sec-sub">致谢持续共建 ToolBox 桌面底座与团队插件生态的核心成员，插件贡献数据随广场发布实时同步。</p>
+          </div>
+          <a class="btn btn-sm btn-glass" href="/admin">后台配置成员与头像 →</a>
+        </div>
+
+        ${contributorsHtml}
+      </div>
+    </section>
+
     <!-- Downloads -->
     <section id="downloads" class="section">
       <div class="container">
@@ -1582,7 +1818,9 @@ export function renderHubLandingPage({
         <span>ToolBox LAN Hub · ${escapeHtml(baseUrl)}</span>
       </div>
       <div class="footer-links">
+        <a href="/admin">/admin</a>
         <a href="/health">/health</a>
+        <a href="/api/contributors">/api/contributors</a>
         <a href="/api/latest.json">/api/latest.json</a>
         <a href="/api/market/plugins">/api/market/plugins</a>
         <a href="/git">/git</a>

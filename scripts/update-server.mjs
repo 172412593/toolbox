@@ -15,6 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createGitService } from './git-http.mjs'
+import { renderAdminPage } from './admin-page.mjs'
 import { renderHubLandingPage } from './hub-page.mjs'
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -25,6 +26,7 @@ const ASSET_MIME_MAP = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon'
 }
@@ -40,11 +42,15 @@ const HOST = parseArg('--host', process.env.HOST || '0.0.0.0')
 const DIST_DIR = path.resolve(parseArg('--dir', process.env.UPDATE_DIR || 'dist'))
 const DATA_DIR = path.resolve(parseArg('--data', process.env.DATA_DIR || 'server-data'))
 const PACKAGES_DIR = path.join(DATA_DIR, 'packages')
+const AVATARS_DIR = path.join(DATA_DIR, 'uploads', 'avatars')
 const USERS_FILE = path.join(DATA_DIR, 'users.json')
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
 const MARKET_FILE = path.join(DATA_DIR, 'marketplace.json')
+const CONTRIBUTORS_FILE = path.join(DATA_DIR, 'contributors.json')
+const ADMIN_CONFIG_FILE = path.join(DATA_DIR, 'admin-config.json')
 
 mkdirSync(PACKAGES_DIR, { recursive: true })
+mkdirSync(AVATARS_DIR, { recursive: true })
 
 const shaCache = new Map()
 const MAX_BODY_BYTES = 25 * 1024 * 1024 // 25 MB
@@ -71,6 +77,68 @@ let usersStore = readJsonStore(USERS_FILE, [])
 let sessionsStore = readJsonStore(SESSIONS_FILE, {})
 let marketStore = readJsonStore(MARKET_FILE, [])
 
+const VALID_ACCENTS = new Set(['amber', 'emerald', 'sky', 'violet', 'rose'])
+const AVATAR_MIME_TO_EXT = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif'
+}
+
+let adminConfig = (() => {
+  const envAdmins = String(process.env.TOOLBOX_ADMIN_USERS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+  const loaded = readJsonStore(ADMIN_CONFIG_FILE, null)
+  if (loaded && Array.isArray(loaded.adminUsernames) && loaded.adminUsernames.length > 0) {
+    const merged = Array.from(new Set([...loaded.adminUsernames.map((s) => String(s).trim().toLowerCase()), ...envAdmins]))
+    return { adminUsernames: merged }
+  }
+  const defaults = ['172412593', 'zenghaoran', ...envAdmins]
+  if (usersStore.length > 0 && !usersStore.some((u) => defaults.includes(String(u.username).toLowerCase()))) {
+    defaults.unshift(String(usersStore[0].username).toLowerCase())
+  }
+  const init = { adminUsernames: Array.from(new Set(defaults)) }
+  writeJsonStore(ADMIN_CONFIG_FILE, init)
+  return init
+})()
+
+let contributorsStore = (() => {
+  if (existsSync(CONTRIBUTORS_FILE)) {
+    const loaded = readJsonStore(CONTRIBUTORS_FILE, [])
+    return Array.isArray(loaded) ? loaded : []
+  }
+  // Bootstrap cleanly from top real plugin contributors (editable anytime in /admin)
+  const counts = new Map()
+  for (const p of marketStore) {
+    if (!p.authorUsername || p.authorUsername === 'toolbox') continue
+    const key = String(p.authorUsername).toLowerCase()
+    const prev = counts.get(key) || { handle: p.authorUsername, name: p.authorName || p.authorUsername, count: 0 }
+    prev.count += 1
+    counts.set(key, prev)
+  }
+  const sorted = Array.from(counts.values()).sort((a, b) => b.count - a.count).slice(0, 4)
+  const now = new Date().toISOString()
+  const seeded = sorted.map((item, idx) => ({
+    id: `ctb_${crypto.randomBytes(6).toString('hex')}`,
+    name: item.name,
+    handle: item.handle,
+    role: idx === 0 ? '核心作者 · 架构维护' : '核心贡献者 · 插件研发',
+    bio: idx === 0 ? '主导 ToolBox 桌面底座架构、运行环境与高频效率插件开发。' : '参与 ToolBox 团队效率插件生态共建与体验打磨。',
+    avatarUrl: '',
+    accent: idx === 0 ? 'amber' : idx === 1 ? 'sky' : 'emerald',
+    featured: true,
+    order: idx,
+    tags: idx === 0 ? ['核心架构', '插件生态', '自动更新'] : ['插件贡献', '团队效率'],
+    createdAt: now,
+    updatedAt: now
+  }))
+  writeJsonStore(CONTRIBUTORS_FILE, seeded)
+  return seeded
+})()
+
 function saveUsers() {
   writeJsonStore(USERS_FILE, usersStore)
 }
@@ -79,6 +147,104 @@ function saveSessions() {
 }
 function saveMarket() {
   writeJsonStore(MARKET_FILE, marketStore)
+}
+function saveContributors() {
+  writeJsonStore(CONTRIBUTORS_FILE, contributorsStore)
+}
+function saveAdminConfig() {
+  writeJsonStore(ADMIN_CONFIG_FILE, adminConfig)
+}
+
+function isAdminUser(user) {
+  if (!user || !user.username) return false
+  return adminConfig.adminUsernames.includes(String(user.username).trim().toLowerCase())
+}
+
+function authenticateAdmin(req, res) {
+  const auth = authenticateRequest(req)
+  if (!auth) {
+    sendJson(res, 401, { error: '请先登录管理员账号' })
+    return null
+  }
+  if (!isAdminUser(auth.user)) {
+    sendJson(res, 403, { error: `账号 @${auth.user.username} 没有后台管理权限，请联系管理员授权` })
+    return null
+  }
+  return auth
+}
+
+function enrichContributors(list = contributorsStore) {
+  const statsByHandle = new Map()
+  for (const p of marketStore) {
+    const key = String(p.authorUsername || '').trim().toLowerCase()
+    if (!key) continue
+    const cur = statsByHandle.get(key) || { pluginCount: 0, pluginDownloads: 0 }
+    cur.pluginCount += 1
+    cur.pluginDownloads += Number(p.downloads) || 0
+    statsByHandle.set(key, cur)
+  }
+  return [...list]
+    .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+    .map((c) => {
+      const stats = statsByHandle.get(String(c.handle || '').trim().toLowerCase()) || {
+        pluginCount: 0,
+        pluginDownloads: 0
+      }
+      return {
+        ...c,
+        tags: Array.isArray(c.tags) ? c.tags : [],
+        pluginCount: stats.pluginCount,
+        pluginDownloads: stats.pluginDownloads
+      }
+    })
+}
+
+function sanitizeContributorInput(body, existing = null) {
+  const name = String(body.name ?? existing?.name ?? '').trim().slice(0, 32)
+  if (!name) throw new Error('展示昵称不能为空')
+  const handle = String(body.handle ?? existing?.handle ?? '')
+    .trim()
+    .replace(/^@+/, '')
+    .slice(0, 32)
+  const role = String(body.role ?? existing?.role ?? '核心贡献者').trim().slice(0, 48)
+  const bio = String(body.bio ?? existing?.bio ?? '').trim().slice(0, 140)
+  const rawAvatar = String(body.avatarUrl ?? existing?.avatarUrl ?? '').trim().slice(0, 500)
+  const avatarUrl =
+    !rawAvatar ||
+    rawAvatar.startsWith('/uploads/avatars/') ||
+    /^https?:\/\//i.test(rawAvatar)
+      ? rawAvatar
+      : existing?.avatarUrl || ''
+  const accentRaw = String(body.accent ?? existing?.accent ?? 'amber').trim()
+  const accent = VALID_ACCENTS.has(accentRaw) ? accentRaw : 'amber'
+  const featured = typeof body.featured === 'boolean' ? body.featured : existing ? existing.featured !== false : true
+  const rawTags = Array.isArray(body.tags)
+    ? body.tags
+    : typeof body.tags === 'string'
+      ? body.tags.split(/[,，]/)
+      : existing?.tags || []
+  const tags = rawTags
+    .map((t) => String(t || '').trim().slice(0, 16))
+    .filter(Boolean)
+    .slice(0, 4)
+
+  return { name, handle, role, bio, avatarUrl, accent, featured, tags }
+}
+
+function cleanupLocalAvatarIfUnused(avatarUrl, excludingId = null) {
+  if (!avatarUrl || !avatarUrl.startsWith('/uploads/avatars/')) return
+  const stillUsed = contributorsStore.some((c) => c.id !== excludingId && c.avatarUrl === avatarUrl)
+  if (stillUsed) return
+  const fileName = path.basename(avatarUrl)
+  const fullPath = path.resolve(AVATARS_DIR, fileName)
+  const baseWithSep = path.resolve(AVATARS_DIR) + path.sep
+  if (fullPath.startsWith(baseWithSep) && existsSync(fullPath)) {
+    try {
+      unlinkSync(fullPath)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function publicUser(u) {
@@ -575,7 +741,8 @@ function renderHtmlPage(release, hostHeader, gitRepos = []) {
     hostHeader,
     gitRepos,
     marketStore,
-    usersCount: usersStore.length
+    usersCount: usersStore.length,
+    contributors: enrichContributors(contributorsStore)
   })
 }
 
@@ -1033,6 +1200,234 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    // Web Admin Portal UI
+    if ((pathname === '/admin' || pathname === '/admin/') && req.method === 'GET') {
+      const hint = adminConfig.adminUsernames.slice(0, 3).map((u) => `@${u}`).join(' / ')
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store'
+      })
+      res.end(renderAdminPage({ hostHeader: req.headers.host || `172.168.1.52:${PORT}`, adminHint: hint }))
+      return
+    }
+
+    // Uploaded Contributor Avatars (/uploads/avatars/<file>)
+    if (pathname.startsWith('/uploads/avatars/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      const fileName = decodeURIComponent(pathname.slice('/uploads/avatars/'.length))
+      if (!fileName || fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) {
+        res.writeHead(400)
+        res.end('Invalid avatar path')
+        return
+      }
+      const resolved = path.resolve(AVATARS_DIR, fileName)
+      const baseWithSep = path.resolve(AVATARS_DIR) + path.sep
+      if (!resolved.startsWith(baseWithSep) || !existsSync(resolved) || !statSync(resolved).isFile()) {
+        res.writeHead(404)
+        res.end('Avatar not found')
+        return
+      }
+      const st = statSync(resolved)
+      const ext = path.extname(resolved).toLowerCase()
+      res.writeHead(200, {
+        'Content-Type': ASSET_MIME_MAP[ext] || 'application/octet-stream',
+        'Content-Length': String(st.size),
+        'Cache-Control': 'public, max-age=86400'
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(resolved).pipe(res)
+      return
+    }
+
+    // Public Contributors API
+    if (pathname === '/api/contributors' && req.method === 'GET') {
+      return sendJson(res, 200, { contributors: enrichContributors(contributorsStore) })
+    }
+
+    // ======================================================================
+    // Admin Management API Endpoints (/api/admin/*)
+    // ======================================================================
+    if (pathname === '/api/admin/bootstrap' && req.method === 'GET') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const [release, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
+      const totalDownloads = marketStore.reduce((s, p) => s + (Number(p.downloads) || 0), 0)
+      return sendJson(res, 200, {
+        me: publicUser(auth.user),
+        overview: {
+          uptimeSeconds: Math.round(process.uptime()),
+          latestVersion: release?.version ?? null,
+          updateMode: release?.updateMode ?? 'full',
+          releaseNotes: release?.notes ?? '',
+          pluginsCount: marketStore.length,
+          totalDownloads,
+          usersCount: usersStore.length,
+          gitReposCount: gitRepos.length
+        },
+        contributors: enrichContributors(contributorsStore),
+        plugins: marketStore.map((p) => {
+          const copy = { ...p }
+          delete copy.packageFile
+          return copy
+        }),
+        users: usersStore.map(publicUser),
+        adminUsernames: adminConfig.adminUsernames
+      })
+    }
+
+    if (pathname === '/api/admin/upload-avatar' && req.method === 'POST') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const body = await readJsonBody(req)
+      const dataUrl = String(body.dataUrl || '').trim()
+      const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i)
+      if (!match) {
+        return sendJson(res, 400, { error: '仅支持上传 PNG / JPG / WEBP / GIF 格式图片' })
+      }
+      const mime = match[1].toLowerCase()
+      const ext = AVATAR_MIME_TO_EXT[mime] || 'png'
+      const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64')
+      if (buf.length === 0 || buf.length > 4 * 1024 * 1024) {
+        return sendJson(res, 400, { error: '头像图片大小需在 4 MB 以内' })
+      }
+      const fileName = `av_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}.${ext}`
+      writeFileSync(path.join(AVATARS_DIR, fileName), buf)
+      return sendJson(res, 200, { ok: true, avatarUrl: `/uploads/avatars/${fileName}`, sizeBytes: buf.length })
+    }
+
+    if (pathname === '/api/admin/contributors' && req.method === 'POST') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const body = await readJsonBody(req)
+      let clean
+      try {
+        clean = sanitizeContributorInput(body)
+      } catch (err) {
+        return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) })
+      }
+      const now = new Date().toISOString()
+      const maxOrder = contributorsStore.reduce((m, c) => Math.max(m, Number(c.order) || 0), -1)
+      const record = {
+        id: `ctb_${crypto.randomBytes(6).toString('hex')}`,
+        ...clean,
+        order: maxOrder + 1,
+        createdAt: now,
+        updatedAt: now
+      }
+      contributorsStore.push(record)
+      saveContributors()
+      return sendJson(res, 201, { ok: true, contributor: record, contributors: enrichContributors(contributorsStore) })
+    }
+
+    if (pathname === '/api/admin/contributors/reorder' && req.method === 'POST') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const body = await readJsonBody(req)
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+      const rank = new Map(ids.map((id, i) => [id, i]))
+      let tail = ids.length
+      for (const c of contributorsStore) {
+        c.order = rank.has(c.id) ? rank.get(c.id) : tail++
+      }
+      contributorsStore.sort((a, b) => a.order - b.order)
+      saveContributors()
+      return sendJson(res, 200, { ok: true, contributors: enrichContributors(contributorsStore) })
+    }
+
+    const adminCtbMatch = pathname.match(/^\/api\/admin\/contributors\/([^/]+)$/)
+    if (adminCtbMatch && req.method === 'PATCH') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const id = decodeURIComponent(adminCtbMatch[1])
+      const idx = contributorsStore.findIndex((c) => c.id === id)
+      if (idx === -1) return sendJson(res, 404, { error: '未找到该核心贡献者' })
+      const body = await readJsonBody(req)
+      const existing = contributorsStore[idx]
+      let clean
+      try {
+        clean = sanitizeContributorInput(body, existing)
+      } catch (err) {
+        return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) })
+      }
+      const oldAvatar = existing.avatarUrl
+      const updated = {
+        ...existing,
+        ...clean,
+        updatedAt: new Date().toISOString()
+      }
+      contributorsStore[idx] = updated
+      saveContributors()
+      if (oldAvatar && oldAvatar !== updated.avatarUrl) {
+        cleanupLocalAvatarIfUnused(oldAvatar, updated.id)
+      }
+      return sendJson(res, 200, { ok: true, contributor: updated, contributors: enrichContributors(contributorsStore) })
+    }
+
+    if (adminCtbMatch && req.method === 'DELETE') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const id = decodeURIComponent(adminCtbMatch[1])
+      const idx = contributorsStore.findIndex((c) => c.id === id)
+      if (idx === -1) return sendJson(res, 404, { error: '未找到该核心贡献者' })
+      const [removed] = contributorsStore.splice(idx, 1)
+      contributorsStore.forEach((c, i) => {
+        c.order = i
+      })
+      saveContributors()
+      if (removed?.avatarUrl) cleanupLocalAvatarIfUnused(removed.avatarUrl, null)
+      return sendJson(res, 200, { ok: true, contributors: enrichContributors(contributorsStore) })
+    }
+
+    const adminDelPluginMatch = pathname.match(/^\/api\/admin\/plugins\/([^/]+)$/)
+    if (adminDelPluginMatch && req.method === 'DELETE') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const pluginId = decodeURIComponent(adminDelPluginMatch[1])
+      const idx = marketStore.findIndex((p) => p.id === pluginId)
+      if (idx === -1) return sendJson(res, 404, { error: '插件不存在' })
+      const item = marketStore[idx]
+      if (item.packageFile) {
+        const pkgPath = path.join(PACKAGES_DIR, item.packageFile)
+        if (existsSync(pkgPath)) {
+          try {
+            unlinkSync(pkgPath)
+          } catch {
+            // ignore
+          }
+        }
+      }
+      marketStore.splice(idx, 1)
+      saveMarket()
+      return sendJson(res, 200, { ok: true })
+    }
+
+    const adminUserRoleMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/role$/)
+    if (adminUserRoleMatch && req.method === 'PATCH') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const uid = decodeURIComponent(adminUserRoleMatch[1])
+      const targetUser = usersStore.find((u) => u.id === uid)
+      if (!targetUser) return sendJson(res, 404, { error: '用户不存在' })
+      const body = await readJsonBody(req)
+      const uname = String(targetUser.username).toLowerCase()
+      const nextAdmin = Boolean(body.isAdmin)
+      if (nextAdmin) {
+        if (!adminConfig.adminUsernames.includes(uname)) {
+          adminConfig.adminUsernames.push(uname)
+        }
+      } else {
+        const remaining = adminConfig.adminUsernames.filter((x) => x !== uname)
+        if (remaining.length === 0) {
+          return sendJson(res, 400, { error: '至少需要保留一位后台管理员' })
+        }
+        adminConfig.adminUsernames = remaining
+      }
+      saveAdminConfig()
+      return sendJson(res, 200, { ok: true, adminUsernames: adminConfig.adminUsernames })
+    }
+
     // Static Hub Assets (/assets/* and /favicon.ico)
     if ((pathname === '/favicon.ico' || pathname === '/assets/icon.png') && (req.method === 'GET' || req.method === 'HEAD')) {
       const target =
@@ -1122,7 +1517,8 @@ server.listen(PORT, HOST, async () => {
     `[ToolBox Hub Server] Git Service: ${gitService.available ? 'enabled' : 'unavailable'} | Repos: ${gitService.reposDir} (${gitRepos.map((r) => `${r.name}.git`).join(', ') || 'none'})`
   )
   for (const ip of lanIps) {
-    console.log(`  → Hub: http://${ip}:${PORT}/`)
-    console.log(`  → Git: http://${ip}:${PORT}/git  (clone: http://${ip}:${PORT}/git/tool-box.git)`)
+    console.log(`  → Hub:   http://${ip}:${PORT}/`)
+    console.log(`  → Admin: http://${ip}:${PORT}/admin`)
+    console.log(`  → Git:   http://${ip}:${PORT}/git  (clone: http://${ip}:${PORT}/git/tool-box.git)`)
   }
 })
