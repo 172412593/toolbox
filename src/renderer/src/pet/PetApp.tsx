@@ -181,6 +181,18 @@ export function PetApp() {
 
   // AI Chat drawer state
   const [chatOpen, setChatOpen] = useState(false)
+  const chatOpenRef = useRef(false)
+  chatOpenRef.current = chatOpen
+  const [chatAutoHide, setChatAutoHide] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('toolbox.pet.chatAutoHide') === '1'
+    } catch {
+      return false
+    }
+  })
+  const chatAutoHideRef = useRef(chatAutoHide)
+  chatAutoHideRef.current = chatAutoHide
+  const chatLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [chatInput, setChatInput] = useState('')
   const [chatSending, setChatSending] = useState(false)
   const [messages, setMessages] = useState<ChatItem[]>([
@@ -228,6 +240,37 @@ export function PetApp() {
       // Ignore offline errors
     }
   }, [])
+
+  const cancelChatAutoHide = useCallback(() => {
+    if (chatLeaveTimerRef.current) {
+      clearTimeout(chatLeaveTimerRef.current)
+      chatLeaveTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleChatAutoHide = useCallback(() => {
+    cancelChatAutoHide()
+    if (!chatAutoHideRef.current || !chatOpenRef.current) return
+    chatLeaveTimerRef.current = setTimeout(() => {
+      chatLeaveTimerRef.current = null
+      if (chatAutoHideRef.current && chatOpenRef.current) {
+        setChatOpen(false)
+      }
+    }, 380)
+  }, [cancelChatAutoHide])
+
+  const toggleChatAutoHide = useCallback(() => {
+    setChatAutoHide((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('toolbox.pet.chatAutoHide', next ? '1' : '0')
+      } catch {
+        // Ignore storage quota errors
+      }
+      if (!next) cancelChatAutoHide()
+      return next
+    })
+  }, [cancelChatAutoHide])
 
   const setIgnoreMouse = useCallback((ignore: boolean, force = false) => {
     if (!force && lastIgnoreRef.current === ignore) return
@@ -357,8 +400,10 @@ export function PetApp() {
     if (chatOpen) {
       setBubbleText(null)
       setTimeout(() => chatInputRef.current?.focus(), 40)
+    } else {
+      cancelChatAutoHide()
     }
-  }, [chatOpen])
+  }, [chatOpen, cancelChatAutoHide])
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -478,6 +523,9 @@ export function PetApp() {
       if (!isDraggingRef.current) {
         setHoverOnPet(false)
         setIgnoreMouse(true, true)
+        if (chatAutoHideRef.current && chatOpenRef.current) {
+          scheduleChatAutoHide()
+        }
       }
     }
 
@@ -492,8 +540,9 @@ export function PetApp() {
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mouseleave', onMouseLeave)
+      cancelChatAutoHide()
     }
-  }, [sayBubble, setIgnoreMouse])
+  }, [sayBubble, setIgnoreMouse, scheduleChatAutoHide, cancelChatAutoHide])
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const hitPixel = engineRef.current?.hitTestCanvasPixel(e.clientX, e.clientY) ?? false
@@ -697,6 +746,11 @@ export function PetApp() {
           { id: `a_${Date.now()}`, role: 'assistant', content: finalText, reactionBadge }
         ])
 
+        // If chat drawer auto-hid while waiting for AI, surface the reply in Manbo's floating bubble!
+        if (!chatOpenRef.current) {
+          sayBubble(finalText, Math.min(9000, Math.max(4500, finalText.length * 140)))
+        }
+
         // Fallback expression inference when model didn't emit a tool_call
         if (!reactionBadge) {
           const inferred = inferExpressionFromText(`${raw} ${finalText}`)
@@ -805,7 +859,15 @@ export function PetApp() {
         <section
           className="pet-chat-panel"
           data-pet-interactive="true"
-          onMouseEnter={() => setIgnoreMouse(false, true)}
+          onMouseEnter={() => {
+            cancelChatAutoHide()
+            setIgnoreMouse(false, true)
+          }}
+          onMouseLeave={() => {
+            if (chatAutoHideRef.current) {
+              scheduleChatAutoHide()
+            }
+          }}
         >
           <header className="pet-chat-head">
             <div className="pet-chat-title">
@@ -825,6 +887,18 @@ export function PetApp() {
                   配置 AI
                 </button>
               )}
+              <button
+                type="button"
+                className={`pet-icon-btn ${chatAutoHide ? 'active' : ''}`}
+                title={
+                  chatAutoHide
+                    ? '移出自动隐藏：已开启（点击关闭）'
+                    : '移出自动隐藏：已关闭（开启后鼠标离开对话窗口将自动收起）'
+                }
+                onClick={toggleChatAutoHide}
+              >
+                移出隐藏
+              </button>
               <button
                 type="button"
                 className="pet-icon-btn"

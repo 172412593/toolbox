@@ -146,7 +146,7 @@ body,
   background: rgba(255, 255, 255, 0.07);
   padding: 1px 6px;
   border-radius: 99px;
-  max-width: 148px;
+  max-width: 108px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -160,20 +160,27 @@ body,
 }
 
 .pet-icon-btn {
-  border: none;
+  border: 1px solid transparent;
   background: rgba(255, 255, 255, 0.06);
   color: #d4d4d8;
   border-radius: 6px;
   height: 22px;
   padding: 0 7px;
   font-size: 11px;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 
 .pet-icon-btn:hover {
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
+}
+
+.pet-icon-btn.active {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
 }
 
 .pet-chat-messages {
