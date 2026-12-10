@@ -1,10 +1,13 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ChevronRight,
   Cpu,
   Download,
   FileArchive,
   LayoutGrid,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   RotateCcw,
   Search,
@@ -71,6 +74,8 @@ type ActiveView =
 
 const FAVORITES_KEY = 'toolbox.favorites.v1'
 const THEME_KEY = 'toolbox.theme.v1'
+const SIDEBAR_COLLAPSED_KEY = 'toolbox.sidebar.collapsed.v1'
+const SIDEBAR_GROUPS_KEY = 'toolbox.sidebar.groups.v1'
 
 function BrandMark() {
   return (
@@ -156,6 +161,24 @@ export default function App() {
       return raw ? (JSON.parse(raw) as string[]) : []
     } catch {
       return []
+    }
+  })
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(SIDEBAR_GROUPS_KEY)
+      const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {}
+      return parsed && typeof parsed === 'object' ? parsed : {}
+    } catch {
+      return {}
     }
   })
 
@@ -401,6 +424,26 @@ export default function App() {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites))
   }, [favorites])
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0')
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [sidebarCollapsed])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_GROUPS_KEY, JSON.stringify(collapsedGroups))
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [collapsedGroups])
+
+  const toggleSidebarGroup = useCallback((groupKey: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }))
+  }, [])
+
   const openPluginStudio = useCallback((tab: StudioTab = 'prompt') => {
     setDropPreview(null)
     setStudioTab(tab)
@@ -497,6 +540,9 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPaletteOpen((open) => !open)
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        setSidebarCollapsed((prev) => !prev)
       } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
         e.preventDefault()
         setActiveView({ kind: 'settings' })
@@ -560,8 +606,23 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--shell-bg)] text-[var(--text-1)]">
       {/* 38px Seamless Chassis Titlebar */}
-      <header className="app-drag flex h-[38px] shrink-0 items-center justify-between pl-3.5 pr-[140px] select-none">
-        <div className="flex items-center gap-2.5">
+      <header className="app-drag flex h-[38px] shrink-0 items-center justify-between pl-2.5 pr-[140px] select-none">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+            title={sidebarCollapsed ? '展开左侧栏 (Ctrl+B)' : '收起左侧栏 (Ctrl+B)'}
+            aria-label={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
+            aria-expanded={!sidebarCollapsed}
+            className="app-no-drag flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-3)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] cursor-pointer"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+            ) : (
+              <PanelLeftClose className="h-3.5 w-3.5" strokeWidth={1.75} />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveView({ kind: 'home' })}
@@ -646,8 +707,16 @@ export default function App() {
 
       {/* Main Split: Recessed Sidebar + Inset Elevated Canvas */}
       <div className="flex min-h-0 flex-1">
-        {/* 216px Seamless Sidebar */}
-        <aside className="flex w-[216px] shrink-0 flex-col px-2.5 pb-2 pt-1 select-none">
+        {/* 216px Seamless Collapsible Sidebar */}
+        <aside
+          aria-hidden={sidebarCollapsed}
+          className={cn(
+            'flex shrink-0 flex-col overflow-hidden pb-2 pt-1 select-none transition-[width,padding,opacity] duration-200 ease-out',
+            sidebarCollapsed
+              ? 'w-0 px-0 opacity-0 pointer-events-none'
+              : 'w-[216px] px-2.5 opacity-100'
+          )}
+        >
           <div className="space-y-0.5">
             <button
               onClick={() => setActiveView({ kind: 'home' })}
@@ -705,40 +774,75 @@ export default function App() {
           <div className="my-2.5 border-t border-[var(--border-hairline)]" />
 
           {/* Sidebar Navigation List */}
-          <nav className="flex-1 space-y-4 overflow-y-auto pr-0.5">
+          <nav className="flex-1 space-y-3 overflow-y-auto pr-0.5">
             {favoritePlugins.length > 0 && (
               <div className="space-y-0.5">
-                <div className="flex items-center gap-1.5 px-2.5 pb-1 text-[10.5px] font-medium tracking-wider text-[var(--text-3)] uppercase">
-                  <span>收藏</span>
-                </div>
-                {favoritePlugins.map((plugin) => (
-                  <SidebarPluginRow
-                    key={`fav-${plugin.manifest.id}`}
-                    plugin={plugin}
-                    active={activeView.kind === 'plugin' && activeView.id === plugin.manifest.id}
-                    isOpen={openTabs.includes(plugin.manifest.id)}
-                    onClick={() => openPluginTab(plugin.manifest.id)}
+                <button
+                  type="button"
+                  onClick={() => toggleSidebarGroup('__favorites__')}
+                  aria-expanded={!collapsedGroups['__favorites__']}
+                  className="group flex w-full items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium tracking-wider text-[var(--text-3)] uppercase transition-colors hover:bg-[var(--surface-2)]/50 hover:text-[var(--text-2)] cursor-pointer"
+                >
+                  <ChevronRight
+                    className={cn(
+                      'h-3 w-3 shrink-0 opacity-70 transition-transform duration-150',
+                      !collapsedGroups['__favorites__'] && 'rotate-90'
+                    )}
+                    strokeWidth={2}
                   />
-                ))}
+                  <span>收藏</span>
+                  <span className="ml-auto font-mono text-[10px] tabular-nums opacity-60">
+                    {favoritePlugins.length}
+                  </span>
+                </button>
+                {!collapsedGroups['__favorites__'] &&
+                  favoritePlugins.map((plugin) => (
+                    <SidebarPluginRow
+                      key={`fav-${plugin.manifest.id}`}
+                      plugin={plugin}
+                      active={activeView.kind === 'plugin' && activeView.id === plugin.manifest.id}
+                      isOpen={openTabs.includes(plugin.manifest.id)}
+                      onClick={() => openPluginTab(plugin.manifest.id)}
+                    />
+                  ))}
               </div>
             )}
 
-            {groupedPlugins.map(([cat, list]) => (
-              <div key={cat} className="space-y-0.5">
-                <div className="px-2.5 pb-1 text-[10.5px] font-medium tracking-wider text-[var(--text-3)] uppercase">
-                  {CATEGORY_META[cat]?.label ?? cat}
+            {groupedPlugins.map(([cat, list]) => {
+              const isCollapsed = Boolean(collapsedGroups[cat])
+              return (
+                <div key={cat} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleSidebarGroup(cat)}
+                    aria-expanded={!isCollapsed}
+                    className="group flex w-full items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium tracking-wider text-[var(--text-3)] uppercase transition-colors hover:bg-[var(--surface-2)]/50 hover:text-[var(--text-2)] cursor-pointer"
+                  >
+                    <ChevronRight
+                      className={cn(
+                        'h-3 w-3 shrink-0 opacity-70 transition-transform duration-150',
+                        !isCollapsed && 'rotate-90'
+                      )}
+                      strokeWidth={2}
+                    />
+                    <span>{CATEGORY_META[cat]?.label ?? cat}</span>
+                    <span className="ml-auto font-mono text-[10px] tabular-nums opacity-60">
+                      {list.length}
+                    </span>
+                  </button>
+                  {!isCollapsed &&
+                    list.map((plugin) => (
+                      <SidebarPluginRow
+                        key={plugin.manifest.id}
+                        plugin={plugin}
+                        active={activeView.kind === 'plugin' && activeView.id === plugin.manifest.id}
+                        isOpen={openTabs.includes(plugin.manifest.id)}
+                        onClick={() => openPluginTab(plugin.manifest.id)}
+                      />
+                    ))}
                 </div>
-                {list.map((plugin) => (
-                  <SidebarPluginRow
-                    key={plugin.manifest.id}
-                    plugin={plugin}
-                    active={activeView.kind === 'plugin' && activeView.id === plugin.manifest.id}
-                    isOpen={openTabs.includes(plugin.manifest.id)}
-                    onClick={() => openPluginTab(plugin.manifest.id)}
-                  />
-                ))}
-              </div>
-            ))}
+              )
+            })}
           </nav>
 
           {/* Sidebar Bottom Account Card + Settings Trigger */}
@@ -795,7 +899,12 @@ export default function App() {
         </aside>
 
         {/* Inset Elevated Workspace Plane */}
-        <main className="mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--canvas-bg)] shadow-[var(--card-shadow)]">
+        <main
+          className={cn(
+            'mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--canvas-bg)] shadow-[var(--card-shadow)] transition-[margin] duration-200 ease-out',
+            sidebarCollapsed && 'ml-2'
+          )}
+        >
           {/* Persistent IDE Tab Strip (shown whenever any tool tab is open) */}
           {openTabs.length > 0 && (
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--shell-bg)]/45 px-2 select-none">
