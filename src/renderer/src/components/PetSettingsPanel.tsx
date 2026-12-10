@@ -42,11 +42,11 @@ const ANIM_ACTIONS: { id: PetAnimState; label: string }[] = [
 ]
 
 const DANCE_CHOICES: { value: PetDanceId; label: string; description: string }[] = [
-  { value: 'shakeit', label: 'Shake It (MMD)', description: '活力动感招牌舞蹈' },
-  { value: 'mmd1', label: '元气宅舞 (MMD)', description: '轻快偶像舞步' },
-  { value: 'robot', label: '机械舞 (Robot)', description: '节拍机械舞动作' },
-  { value: 'walk', label: '轻快漫步 (MMD)', description: '优雅节拍走步' },
-  { value: 'procedural', label: '内置节拍舞', description: '程序化 120 BPM 舞蹈' }
+  { value: 'procedural', label: '曼波偶像舞 (推荐)', description: '16 拍 Q 版专编活力偶像舞，含转圈与飘逸动态' },
+  { value: 'shakeit', label: 'Shake It (MMD)', description: 'Q 版骨骼适配版动感招牌舞蹈' },
+  { value: 'mmd1', label: '元气宅舞 (MMD)', description: 'Q 版骨骼适配版轻快偶像舞步' },
+  { value: 'robot', label: '机械舞 (Robot)', description: 'Q 版骨骼适配版节拍机械舞' },
+  { value: 'walk', label: '轻快漫步 (MMD)', description: '补全步态腿部的节拍走步' }
 ]
 
 export function PetSettingsPanel({

@@ -35,11 +35,11 @@ const ANIM_BUTTONS: { id: PetAnimState; label: string }[] = [
 ]
 
 const DANCE_OPTIONS: { id: PetDanceId; label: string }[] = [
+  { id: 'procedural', label: '偶像舞' },
   { id: 'shakeit', label: 'ShakeIt' },
   { id: 'mmd1', label: '元气宅舞' },
   { id: 'robot', label: '机械舞' },
-  { id: 'walk', label: '轻快漫步' },
-  { id: 'procedural', label: '节拍舞' }
+  { id: 'walk', label: '轻快漫步' }
 ]
 
 function detectCommandAnimFromText(text: string): PetAnimState | null {

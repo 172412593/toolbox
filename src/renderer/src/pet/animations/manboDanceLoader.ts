@@ -50,8 +50,8 @@ export const PET_DANCE_META: Record<
     description: '优雅节拍走步动作'
   },
   procedural: {
-    label: '内置节拍舞',
-    description: '轻量程序化 120 BPM 舞蹈'
+    label: '曼波偶像舞 (Q版专编)',
+    description: '16 拍专为 Q 版骨骼编排的活力偶像舞（含转圈、裙摆与丝带跟随）'
   }
 }
 

@@ -1,25 +1,23 @@
 import * as THREE from 'three'
 import type { PetAnimState } from '@shared/types'
 import { type ParsedManboDance, sampleDanceChannel } from './manboDanceLoader'
+import {
+  IDLE_ROUTINES,
+  type IdleRoutineId,
+  type PoseMoodOutput,
+  type PoseTargets,
+  applyFingerCurls,
+  buildActionPose,
+  buildIdleRoutinePose
+} from './manboPoses'
+import {
+  type BoneRigInfo,
+  softClampQuatAngle,
+  worldDegToParentSpace
+} from './rigHelper'
+import { ManboSecondaryPhysics } from './springPhysics'
 
-const BONES = {
-  armL: 'Arm_L',
-  armR: 'Arm_R',
-  foreArmL: 'Elbow_L',
-  foreArmR: 'Elbow_R',
-  wristL: 'Wrist_L',
-  wristR: 'Wrist_R',
-  thighL: 'Thigh_L',
-  thighR: 'Thigh_R',
-  calfL: 'Knee_L',
-  calfR: 'Knee_R',
-  head: 'Head',
-  spine: 'Chest',
-  root: 'Hip',
-  eye: 'M_Eye',
-  mayuL: 'M_Mayu_L',
-  mayuR: 'M_Mayu_R'
-} as const
+const DEG = Math.PI / 180
 
 interface AnimProps {
   defaultSpeed: number
@@ -29,96 +27,102 @@ interface AnimProps {
 }
 
 const ANIM_PROPS: Record<PetAnimState, AnimProps> = {
-  idle: { defaultSpeed: 1.0, transitionDuration: 0.45, defaultLoop: true, oneShotDuration: 0 },
-  walk: { defaultSpeed: 1.0, transitionDuration: 0.25, defaultLoop: true, oneShotDuration: 0 },
-  run: { defaultSpeed: 1.2, transitionDuration: 0.2, defaultLoop: true, oneShotDuration: 0 },
-  jump: { defaultSpeed: 1.0, transitionDuration: 0.15, defaultLoop: false, oneShotDuration: 2.0 },
-  wave: { defaultSpeed: 1.0, transitionDuration: 0.2, defaultLoop: false, oneShotDuration: 2.6 },
-  sit: { defaultSpeed: 0.8, transitionDuration: 0.4, defaultLoop: true, oneShotDuration: 0 },
-  dance: { defaultSpeed: 1.0, transitionDuration: 0.3, defaultLoop: true, oneShotDuration: 0 },
-  victory: { defaultSpeed: 1.0, transitionDuration: 0.2, defaultLoop: false, oneShotDuration: 2.5 },
-  hurt: { defaultSpeed: 1.0, transitionDuration: 0.1, defaultLoop: false, oneShotDuration: 1.1 },
-  sleep: { defaultSpeed: 0.5, transitionDuration: 0.75, defaultLoop: true, oneShotDuration: 0 },
-  thinking: { defaultSpeed: 0.85, transitionDuration: 0.3, defaultLoop: true, oneShotDuration: 0 },
-  talking: { defaultSpeed: 1.15, transitionDuration: 0.2, defaultLoop: true, oneShotDuration: 0 }
+  idle: { defaultSpeed: 1.0, transitionDuration: 0.55, defaultLoop: true, oneShotDuration: 0 },
+  walk: { defaultSpeed: 1.0, transitionDuration: 0.30, defaultLoop: true, oneShotDuration: 0 },
+  run: { defaultSpeed: 1.15, transitionDuration: 0.25, defaultLoop: true, oneShotDuration: 0 },
+  jump: { defaultSpeed: 1.0, transitionDuration: 0.18, defaultLoop: false, oneShotDuration: 2.0 },
+  wave: { defaultSpeed: 1.0, transitionDuration: 0.28, defaultLoop: false, oneShotDuration: 2.8 },
+  sit: { defaultSpeed: 0.9, transitionDuration: 0.45, defaultLoop: true, oneShotDuration: 0 },
+  dance: { defaultSpeed: 1.0, transitionDuration: 0.38, defaultLoop: true, oneShotDuration: 0 },
+  victory: { defaultSpeed: 1.0, transitionDuration: 0.24, defaultLoop: false, oneShotDuration: 2.6 },
+  hurt: { defaultSpeed: 1.0, transitionDuration: 0.12, defaultLoop: false, oneShotDuration: 1.15 },
+  sleep: { defaultSpeed: 0.7, transitionDuration: 0.80, defaultLoop: true, oneShotDuration: 0 },
+  thinking: { defaultSpeed: 0.95, transitionDuration: 0.35, defaultLoop: true, oneShotDuration: 0 },
+  talking: { defaultSpeed: 1.05, transitionDuration: 0.26, defaultLoop: true, oneShotDuration: 0 }
 }
 
-interface BindTransform {
-  position: THREE.Vector3
-  quaternion: THREE.Quaternion
-  scale: THREE.Vector3
-}
-
-interface PoseOverride {
-  mode: 'pivot' | 'direct'
-  position: THREE.Vector3
-  quaternion: THREE.Quaternion
-  scale: THREE.Vector3
+/**
+ * Chibi-safe joint conditioning limits for baked adult-rig `.manbodance` tracks.
+ * Soft hyperbolic clamping preserves rhythm and direction while preventing arms/torso/legs
+ * from twisting backward or clipping through Manbo's large chibi head and hair.
+ */
+const CHIBI_DANCE_LIMITS: Record<string, { maxDeg: number; gain: number }> = {
+  Hip: { maxDeg: 32, gain: 0.65 },
+  Waist: { maxDeg: 28, gain: 0.52 },
+  Chest: { maxDeg: 30, gain: 0.56 },
+  Neck: { maxDeg: 20, gain: 0.55 },
+  Head: { maxDeg: 28, gain: 0.68 },
+  Shoulder_L: { maxDeg: 28, gain: 0.45 },
+  Shoulder_R: { maxDeg: 28, gain: 0.45 },
+  Arm_L: { maxDeg: 82, gain: 0.76 },
+  Arm_R: { maxDeg: 82, gain: 0.76 },
+  Elbow_L: { maxDeg: 92, gain: 0.72 },
+  Elbow_R: { maxDeg: 92, gain: 0.72 },
+  Wrist_L: { maxDeg: 38, gain: 0.62 },
+  Wrist_R: { maxDeg: 38, gain: 0.62 },
+  Thigh_L: { maxDeg: 40, gain: 0.56 },
+  Thigh_R: { maxDeg: 40, gain: 0.56 },
+  Knee_L: { maxDeg: 58, gain: 0.74 },
+  Knee_R: { maxDeg: 58, gain: 0.74 },
+  Ankle_L: { maxDeg: 28, gain: 0.58 },
+  Ankle_R: { maxDeg: 28, gain: 0.58 }
 }
 
 interface EyeVertexEntry {
   mesh: THREE.SkinnedMesh
   index: number
-  baseY: number
   baseZ: number
   influence: number
 }
 
-const DEG = Math.PI / 180
-const AXIS_X = new THREE.Vector3(1, 0, 0)
-const AXIS_Y = new THREE.Vector3(0, 1, 0)
-const AXIS_Z = new THREE.Vector3(0, 0, 1)
-
-function smoothstep01(v: number): number {
-  const c = Math.max(0, Math.min(1, v))
-  return c * c * (3 - 2 * c)
+interface SolvedPose {
+  /** Final local quaternion per bone name (already combined with bind pose) */
+  quats: Map<string, THREE.Quaternion>
+  /** Optional local position override per bone name (already combined with bind pos) */
+  positions: Map<string, THREE.Vector3>
+  mood: PoseMoodOutput
 }
 
-function qRx(rad: number): THREE.Quaternion {
-  return new THREE.Quaternion().setFromAxisAngle(AXIS_X, rad)
-}
-function qRy(rad: number): THREE.Quaternion {
-  return new THREE.Quaternion().setFromAxisAngle(AXIS_Y, rad)
-}
-function qRz(rad: number): THREE.Quaternion {
-  return new THREE.Quaternion().setFromAxisAngle(AXIS_Z, rad)
-}
-function mulQ(...qs: THREE.Quaternion[]): THREE.Quaternion {
-  const out = new THREE.Quaternion()
-  for (const q of qs) out.multiply(q)
-  return out
-}
-
-function makePivotPose(quat: THREE.Quaternion, pos?: THREE.Vector3): PoseOverride {
-  return {
-    mode: 'pivot',
-    position: pos ? pos.clone() : new THREE.Vector3(),
-    quaternion: quat,
-    scale: new THREE.Vector3(1, 1, 1)
-  }
+function easeInOutCubic(v: number): number {
+  const t = Math.max(0, Math.min(1, v))
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 }
 
 export class ManboAnimator {
-  private bonesByName = new Map<string, THREE.Bone[]>()
-  private bindPose = new Map<THREE.Bone, BindTransform>()
+  private rigByName = new Map<string, BoneRigInfo>()
+  private secondaryPhysics = new ManboSecondaryPhysics()
+
   private eyeVertices: EyeVertexEntry[] = []
   private eyeMeshes = new Set<THREE.SkinnedMesh>()
   private lastEyeOpenness = 1.0
 
-  // Animation state machine
+  // Main animation state machine
   public currentState: PetAnimState = 'idle'
   private prevState: PetAnimState = 'idle'
   private localTime = 0
   private prevLocalTime = 0
+  private globalTime = 0
   private transitionTime = 0
-  private transitionDuration = 0.35
+  private transitionDuration = 0.45
   private inTransition = false
   private isLooping = true
   private oneShotDuration = 0
   private speedMultiplier = 1.0
 
-  // External baked dance
+  // Multi-routine automatic idle switcher
+  private idleRoutine: IdleRoutineId = 'breathe'
+  private prevIdleRoutine: IdleRoutineId = 'breathe'
+  private idleRoutineTime = 0
+  private prevIdleRoutineTime = 0
+  private idleRoutineDuration = 7.5
+  private prevIdleRoutineDuration = 7.5
+  private idleBlendTime = 1.0
+  private readonly idleBlendDuration = 0.75
+
+  // External baked dance + channel health flags
   private externalDance: ParsedManboDance | null = null
+  private danceStaticKnees = false
+  private danceStaticThighs = false
 
   // Blink system
   private blinkTimer = 0
@@ -134,20 +138,27 @@ export class ManboAnimator {
   private currentHeadYaw = 0
   private currentHeadPitch = 0
 
-  // Reusable scratch objects (avoid per-frame GC churn)
+  // Velocity tracking for natural secondary physics follow-through
+  private currentWholeBodyY = 0
+  private prevWholeBodyY = 0
+  private prevHeadYawEff = 0
+  private prevHeadPitchEff = 0
+  private prevBodyYawEff = 0
+
+  // Reusable scratch objects (zero per-frame allocations in hot loops)
   private scratchPos = new THREE.Vector3()
   private scratchQuat = new THREE.Quaternion()
   private scratchScale = new THREE.Vector3(1, 1, 1)
   private scratchTmpVec = new THREE.Vector3()
-  private scratchFinalQuat = new THREE.Quaternion()
-  private scratchPrevPose = new Map<string, PoseOverride>()
-  private scratchCurPose = new Map<string, PoseOverride>()
+  private scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ')
+  private scratchParentDelta = new THREE.Quaternion()
 
   public bindModel(root: THREE.Object3D): void {
-    this.bonesByName.clear()
-    this.bindPose.clear()
+    this.rigByName.clear()
     this.eyeVertices = []
     this.eyeMeshes.clear()
+
+    root.updateMatrixWorld(true)
 
     const skinnedMeshes: THREE.SkinnedMesh[] = []
 
@@ -156,18 +167,30 @@ export class ManboAnimator {
         const bone = obj as THREE.Bone
         // FBXLoader attaches zero-offset clone child bones with the SAME name under each real
         // armature bone when multiple SkinnedMeshes share one FBX armature. Driving only the
-        // canonical parent bone ensures every mesh moves 1x in exact lockstep without 2x doubling.
+        // canonical parent bone keeps every mesh 1x in exact lockstep.
         if (bone.parent && bone.parent.name === bone.name) {
           return
         }
-        const list = this.bonesByName.get(bone.name)
-        if (list) list.push(bone)
-        else this.bonesByName.set(bone.name, [bone])
+        if (this.rigByName.has(bone.name)) {
+          return
+        }
 
-        this.bindPose.set(bone, {
-          position: bone.position.clone(),
-          quaternion: bone.quaternion.clone(),
-          scale: bone.scale.clone()
+        const bindWorldQ = new THREE.Quaternion()
+        bone.getWorldQuaternion(bindWorldQ)
+        const parentBindWorldQ = new THREE.Quaternion()
+        if (bone.parent) {
+          bone.parent.getWorldQuaternion(parentBindWorldQ)
+        }
+
+        this.rigByName.set(bone.name, {
+          bone,
+          bindPos: bone.position.clone(),
+          bindQuat: bone.quaternion.clone(),
+          bindScale: bone.scale.clone(),
+          parentBindWorldQ,
+          parentBindWorldQInv: parentBindWorldQ.clone().invert(),
+          bindWorldQ,
+          bindWorldQInv: bindWorldQ.clone().invert()
         })
       }
       if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
@@ -175,11 +198,13 @@ export class ManboAnimator {
       }
     })
 
-    // Collect vertices influenced by M_Eye bone for authentic eyelid blink displacement
+    this.secondaryPhysics.bind(this.rigByName)
+
+    // Collect vertices influenced by M_Eye bone for eyelid blink displacement
     for (const mesh of skinnedMeshes) {
       const skeleton = mesh.skeleton
       if (!skeleton) continue
-      const eyeBoneIdx = skeleton.bones.findIndex((b) => b.name === BONES.eye)
+      const eyeBoneIdx = skeleton.bones.findIndex((b) => b.name === 'M_Eye')
       if (eyeBoneIdx < 0) continue
 
       const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined
@@ -200,7 +225,6 @@ export class ManboAnimator {
           this.eyeVertices.push({
             mesh,
             index: i,
-            baseY: posAttr.getY(i),
             baseZ: posAttr.getZ(i),
             influence: eyeW
           })
@@ -212,11 +236,22 @@ export class ManboAnimator {
 
   public setExternalDance(dance: ParsedManboDance | null): void {
     this.externalDance = dance
+    this.danceStaticKnees = false
+    this.danceStaticThighs = false
+    if (dance) {
+      const chMap = new Map(dance.channels.map((c) => [c.boneName, c]))
+      const kl = chMap.get('Knee_L')
+      const kr = chMap.get('Knee_R')
+      const tl = chMap.get('Thigh_L')
+      const tr = chMap.get('Thigh_R')
+      this.danceStaticKnees = (!kl || kl.count <= 2) && (!kr || kr.count <= 2)
+      this.danceStaticThighs = (!tl || tl.count <= 2) && (!tr || tr.count <= 2)
+    }
   }
 
   public setHeadLookTarget(yawRad: number, pitchRad: number): void {
-    this.targetHeadYaw = Math.max(-34 * DEG, Math.min(34 * DEG, yawRad))
-    this.targetHeadPitch = Math.max(-18 * DEG, Math.min(22 * DEG, pitchRad))
+    this.targetHeadYaw = Math.max(-30 * DEG, Math.min(30 * DEG, yawRad))
+    this.targetHeadPitch = Math.max(-16 * DEG, Math.min(20 * DEG, pitchRad))
   }
 
   public clearHeadLookTarget(): void {
@@ -230,10 +265,19 @@ export class ManboAnimator {
       this.blinkProgress = 0
       this.blinkTimer = 0
     }
+    this.secondaryPhysics.triggerEarTwitch('both')
+  }
+
+  public triggerEarTwitch(side: 'L' | 'R' | 'both' = 'both'): void {
+    this.secondaryPhysics.triggerEarTwitch(side)
+  }
+
+  public getActiveIdleRoutine(): IdleRoutineId {
+    return this.idleRoutine
   }
 
   public setState(nextState: PetAnimState, options?: { loop?: boolean; duration?: number }): void {
-    if (this.currentState === nextState && this.isLooping) return
+    if (this.currentState === nextState && this.isLooping && nextState !== 'idle') return
     const props = ANIM_PROPS[nextState] ?? ANIM_PROPS.idle
 
     this.prevState = this.currentState
@@ -247,78 +291,450 @@ export class ManboAnimator {
     this.localTime = 0
     this.inTransition = true
     this.transitionTime = 0
+
+    if (nextState === 'idle') {
+      // Return smoothly to calm breathing before cycling into playful idle variations
+      this.prevIdleRoutine = this.idleRoutine
+      this.prevIdleRoutineTime = this.idleRoutineTime
+      this.prevIdleRoutineDuration = this.idleRoutineDuration
+      this.idleRoutine = 'breathe'
+      this.idleRoutineTime = 0
+      this.idleRoutineDuration = 5.5 + Math.random() * 3.5
+      this.idleBlendTime = this.idleBlendDuration
+    }
   }
 
   public getWholeBodyYOffset(): number {
-    const cur = this.computeWholeBodyYOffset(this.currentState, this.localTime)
-    if (!this.inTransition) return cur
-    const blend = smoothstep01(this.transitionTime / Math.max(0.001, this.transitionDuration))
-    const prev = this.computeWholeBodyYOffset(this.prevState, this.prevLocalTime)
-    return prev * (1 - blend) + cur * blend
+    return this.currentWholeBodyY
   }
 
-  private computeWholeBodyYOffset(state: PetAnimState, t: number): number {
-    switch (state) {
-      case 'sit':
-        return -0.2
-      case 'sleep':
-        return -0.18
-      case 'jump': {
-        const cycle = ((t % 2.0) + 2.0) % 2.0
-        if (cycle < 0.3) return -0.1 * smoothstep01(cycle / 0.3)
-        if (cycle < 0.6) return -0.1 + 0.28 * smoothstep01((cycle - 0.3) / 0.3)
-        if (cycle < 1.5) return 0.18 + 0.14 * Math.sin(((cycle - 0.6) / 0.9) * Math.PI)
-        return 0.18 * (1 - smoothstep01((cycle - 1.5) / 0.5))
-      }
-      case 'victory':
-        return 0.07 * Math.abs(Math.sin(t * 4.0))
-      case 'hurt':
-        return -0.07
-      case 'dance':
-        if (this.externalDance?.hasRootMotion) return 0
-        return 0.04 * Math.abs(Math.sin(t * 4.0))
-      default:
-        return 0
-    }
-  }
+  public update(dt: number, headFollowsCursor: boolean): void {
+    const safeDt = Math.min(0.05, Math.max(0.001, dt))
+    this.globalTime += safeDt
+    this.localTime += safeDt * this.speedMultiplier
+    this.prevLocalTime += safeDt
 
-  public update(dtRaw: number, headFollowsCursor: boolean): void {
-    const dt = Math.min(Math.max(dtRaw, 0), 0.05)
-
-    // 1. Update blink cycle
-    this.updateBlink(dt)
-
-    // 2. Update transition & animation timer
-    if (this.inTransition) {
-      this.transitionTime += dt
-      this.prevLocalTime += dt * (ANIM_PROPS[this.prevState]?.defaultSpeed ?? 1)
-      if (this.transitionTime >= this.transitionDuration) {
-        this.inTransition = false
-        this.transitionTime = this.transitionDuration
-      }
-    }
-
-    this.localTime += dt * this.speedMultiplier
+    // 1. Auto-return to idle after one-shot animations finish
     if (!this.isLooping && this.oneShotDuration > 0 && this.localTime >= this.oneShotDuration) {
       this.setState('idle', { loop: true })
     }
 
-    // 3. Build current pose overrides
-    this.scratchCurPose.clear()
-    this.buildPoseForState(this.currentState, this.localTime, this.scratchCurPose)
-
-    // 4. Blend with previous pose during transition
+    // 2. Step state-transition crossfade
+    let stateBlend = 1.0
     if (this.inTransition) {
-      this.scratchPrevPose.clear()
-      this.buildPoseForState(this.prevState, this.prevLocalTime, this.scratchPrevPose)
-      const alpha = smoothstep01(this.transitionTime / Math.max(0.001, this.transitionDuration))
-      this.applyBlendedPoses(this.scratchPrevPose, this.scratchCurPose, alpha, headFollowsCursor, dt)
-    } else {
-      this.applySinglePose(this.scratchCurPose, headFollowsCursor, dt)
+      this.transitionTime += safeDt
+      if (this.transitionTime >= this.transitionDuration) {
+        this.inTransition = false
+        stateBlend = 1.0
+      } else {
+        stateBlend = easeInOutCubic(this.transitionTime / this.transitionDuration)
+      }
     }
 
-    // 5. Apply eyelid vertex blink
+    // 3. Step multi-routine idle scheduler when idling
+    if (this.currentState === 'idle') {
+      this.stepIdleScheduler(safeDt)
+    }
+
+    // 4. Blink state machine
+    this.updateBlink(safeDt)
+
+    // 5. Solve current (and previous if transitioning) full-body bone poses
+    const curSolved = this.solveStatePose(this.currentState, this.localTime)
+    let finalMood = curSolved.mood
+
+    if (this.inTransition && stateBlend < 0.999) {
+      const prevSolved = this.solveStatePose(this.prevState, this.prevLocalTime)
+      this.applyBlendedSolvedPoses(prevSolved, curSolved, stateBlend)
+      finalMood = this.lerpMood(prevSolved.mood, curSolved.mood, stateBlend)
+    } else {
+      this.applySingleSolvedPose(curSolved)
+    }
+
+    // 6. Apply smooth cursor head-follow & blink brow drop on top of solved Head/Brows
+    this.applyHeadFollowAndBrows(headFollowsCursor, safeDt)
+
+    // 7. Compute body/head motion cues & drive real-time secondary physics (ears, hair, ribbons, skirt)
+    this.prevWholeBodyY = this.currentWholeBodyY
+    this.currentWholeBodyY = finalMood.wholeBodyY
+
+    const bodyYVel = (this.currentWholeBodyY - this.prevWholeBodyY) / safeDt
+
+    let headYawEff = 0
+    let headPitchEff = 0
+    let headRollEff = 0
+    const headRig = this.rigByName.get('Head')
+    if (headRig) {
+      // Measure head delta relative to bind pose in world space
+      this.scratchQuat.copy(headRig.bone.quaternion).multiply(
+        this.scratchParentDelta.copy(headRig.bindQuat).invert()
+      )
+      // Transform parent-space delta into world space
+      this.scratchQuat
+        .premultiply(headRig.parentBindWorldQ)
+        .multiply(headRig.parentBindWorldQInv)
+      this.scratchEuler.setFromQuaternion(this.scratchQuat, 'YXZ')
+      headYawEff = this.scratchEuler.y
+      headPitchEff = this.scratchEuler.x
+      headRollEff = this.scratchEuler.z
+    }
+
+    let bodyYawEff = 0
+    const hipRig = this.rigByName.get('Hip')
+    if (hipRig) {
+      this.scratchQuat.copy(hipRig.bone.quaternion).multiply(
+        this.scratchParentDelta.copy(hipRig.bindQuat).invert()
+      )
+      this.scratchQuat
+        .premultiply(hipRig.parentBindWorldQ)
+        .multiply(hipRig.parentBindWorldQInv)
+      this.scratchEuler.setFromQuaternion(this.scratchQuat, 'YXZ')
+      bodyYawEff = this.scratchEuler.y
+    }
+
+    // Wrap angle differences cleanly across +-PI (important during 360° pirouettes!)
+    const wrapDiff = (a: number, b: number) => {
+      let d = a - b
+      while (d > Math.PI) d -= Math.PI * 2
+      while (d < -Math.PI) d += Math.PI * 2
+      return d
+    }
+
+    const headYawVel = wrapDiff(headYawEff, this.prevHeadYawEff) / safeDt
+    const headPitchVel = wrapDiff(headPitchEff, this.prevHeadPitchEff) / safeDt
+    const bodyYawVel = wrapDiff(bodyYawEff, this.prevBodyYawEff) / safeDt
+
+    this.prevHeadYawEff = headYawEff
+    this.prevHeadPitchEff = headPitchEff
+    this.prevBodyYawEff = bodyYawEff
+
+    this.secondaryPhysics.update({
+      dt: safeDt,
+      time: this.globalTime,
+      headYawVel,
+      headPitchVel,
+      headRoll: headRollEff,
+      bodyYawVel,
+      bodyYVel,
+      skirtFlare: finalMood.skirtFlare,
+      sitSkirtLift: finalMood.sitSkirtLift,
+      earPerk: finalMood.earPerk,
+      earExcitement: finalMood.earExcitement
+    })
+
+    // 8. Apply eyelid vertex blink
     this.applyEyeVertexBlink()
+  }
+
+  private stepIdleScheduler(dt: number): void {
+    this.idleRoutineTime += dt
+    this.prevIdleRoutineTime += dt
+    if (this.idleBlendTime < this.idleBlendDuration) {
+      this.idleBlendTime = Math.min(this.idleBlendDuration, this.idleBlendTime + dt)
+    }
+
+    if (this.idleRoutineTime >= this.idleRoutineDuration) {
+      this.pickNextIdleRoutine()
+    }
+  }
+
+  private pickNextIdleRoutine(): void {
+    // Alternate nicely between calm breathing and expressive little idle behaviors
+    const candidates = IDLE_ROUTINES.filter((r) => {
+      if (r.id === this.idleRoutine) return false
+      // After an expressive routine, gently favor returning to calm breathe ~50% of the time
+      return true
+    })
+
+    let totalW = 0
+    for (const c of candidates) {
+      totalW += this.idleRoutine !== 'breathe' && c.id === 'breathe' ? c.weight * 1.45 : c.weight
+    }
+
+    let roll = Math.random() * totalW
+    let chosen = candidates[0] ?? IDLE_ROUTINES[0]
+    for (const c of candidates) {
+      const w = this.idleRoutine !== 'breathe' && c.id === 'breathe' ? c.weight * 1.45 : c.weight
+      roll -= w
+      if (roll <= 0) {
+        chosen = c
+        break
+      }
+    }
+
+    this.prevIdleRoutine = this.idleRoutine
+    this.prevIdleRoutineTime = this.idleRoutineTime
+    this.prevIdleRoutineDuration = this.idleRoutineDuration
+
+    this.idleRoutine = chosen.id
+    this.idleRoutineTime = 0
+    this.idleRoutineDuration =
+      chosen.minDuration + Math.random() * (chosen.maxDuration - chosen.minDuration)
+    this.idleBlendTime = 0
+
+    if (chosen.id === 'ear_groom' || chosen.id === 'look_around') {
+      this.secondaryPhysics.triggerEarTwitch(Math.random() < 0.5 ? 'L' : 'R')
+    }
+  }
+
+  private solveStatePose(state: PetAnimState, t: number): SolvedPose {
+    if (state === 'idle') {
+      const curTargets: PoseTargets = {}
+      const curMood = buildIdleRoutinePose(
+        this.idleRoutine,
+        this.idleRoutineTime,
+        this.idleRoutineDuration,
+        curTargets
+      )
+      applyFingerCurls(curTargets, curMood.fingerCurlL, curMood.fingerCurlR)
+      const curSolved = this.targetsToSolvedPose(curTargets, curMood)
+
+      if (this.idleBlendTime < this.idleBlendDuration) {
+        const alpha = easeInOutCubic(this.idleBlendTime / this.idleBlendDuration)
+        const prevTargets: PoseTargets = {}
+        const prevMood = buildIdleRoutinePose(
+          this.prevIdleRoutine,
+          this.prevIdleRoutineTime,
+          this.prevIdleRoutineDuration,
+          prevTargets
+        )
+        applyFingerCurls(prevTargets, prevMood.fingerCurlL, prevMood.fingerCurlR)
+        const prevSolved = this.targetsToSolvedPose(prevTargets, prevMood)
+        return this.blendTwoSolvedPoses(prevSolved, curSolved, alpha)
+      }
+      return curSolved
+    }
+
+    if (state === 'dance' && this.externalDance && this.externalDance.channels.length > 0) {
+      return this.solveBakedDancePose(t, this.externalDance)
+    }
+
+    const targets: PoseTargets = {}
+    const mood = buildActionPose(state, t, targets)
+    applyFingerCurls(targets, mood.fingerCurlL, mood.fingerCurlR)
+    return this.targetsToSolvedPose(targets, mood)
+  }
+
+  private targetsToSolvedPose(targets: PoseTargets, mood: PoseMoodOutput): SolvedPose {
+    const quats = new Map<string, THREE.Quaternion>()
+    const positions = new Map<string, THREE.Vector3>()
+
+    for (const [name, deg] of Object.entries(targets)) {
+      const rig = this.rigByName.get(name)
+      if (!rig) continue
+      const parentDelta = worldDegToParentSpace(rig, deg.p, deg.y, deg.r)
+      const localQ = parentDelta.multiply(rig.bindQuat).normalize()
+      quats.set(name, localQ)
+    }
+
+    return { quats, positions, mood }
+  }
+
+  /**
+   * Solve external baked `.manbodance` with chibi-aware joint conditioning,
+   * automatic static-leg synthesis (for `mmd1` / `walk`), soft fingers, and dynamic secondary mood.
+   */
+  private solveBakedDancePose(t: number, dance: ParsedManboDance): SolvedPose {
+    const quats = new Map<string, THREE.Quaternion>()
+    const positions = new Map<string, THREE.Vector3>()
+
+    const ticks = ((t * dance.ticksPerSecond) % dance.duration + dance.duration) % dance.duration
+    let hipBounceY = 0
+
+    for (const ch of dance.channels) {
+      const rig = this.rigByName.get(ch.boneName)
+      if (!rig) continue
+      if (this.danceStaticKnees && (ch.boneName === 'Knee_L' || ch.boneName === 'Knee_R')) {
+        continue
+      }
+      if (this.danceStaticThighs && (ch.boneName === 'Thigh_L' || ch.boneName === 'Thigh_R')) {
+        continue
+      }
+
+      sampleDanceChannel(ch, ticks, this.scratchPos, this.scratchQuat, this.scratchScale)
+
+      // Condition baked joint rotation for chibi proportions (prevents giant-head/arm clipping
+      // and extreme 170° backward torso twists while keeping full rhythmic character!)
+      const limit = CHIBI_DANCE_LIMITS[ch.boneName]
+      const conditioned = limit
+        ? softClampQuatAngle(this.scratchQuat, limit.maxDeg * DEG, limit.gain, new THREE.Quaternion())
+        : this.scratchQuat.clone()
+
+      const localQ = rig.bindQuat.clone().multiply(conditioned).normalize()
+      quats.set(ch.boneName, localQ)
+
+      if (ch.hasTranslation) {
+        // Keep vertical groove bounce lively while gently centering horizontal drift
+        const tx = ch.boneName === 'Hip' ? this.scratchPos.x * 0.32 : this.scratchPos.x * 0.6
+        const ty = ch.boneName === 'Hip' ? this.scratchPos.y * 0.85 : this.scratchPos.y * 0.6
+        const tz = ch.boneName === 'Hip' ? this.scratchPos.z * 0.32 : this.scratchPos.z * 0.6
+        this.scratchTmpVec.set(tx, ty, tz).applyQuaternion(rig.bindQuat)
+        positions.set(ch.boneName, rig.bindPos.clone().add(this.scratchTmpVec))
+        if (ch.boneName === 'Hip') {
+          hipBounceY = Math.max(-0.04, Math.min(0.06, this.scratchTmpVec.y * 0.5))
+        }
+      }
+    }
+
+    // Synthesize natural rhythmic leg motion if the baked track had frozen MMD IK knees/thighs
+    const synthTargets: PoseTargets = {}
+    if (this.danceStaticThighs) {
+      // e.g. `walk` baked file had static thighs & knees -> supply clean walking legs
+      const phase = t * 5.2
+      const s = Math.sin(phase)
+      const c = Math.cos(phase)
+      synthTargets.Thigh_L = { p: -s * 20, y: 4, r: 2.5 }
+      synthTargets.Thigh_R = { p: s * 20, y: -4, r: -2.5 }
+      synthTargets.Knee_L = { p: Math.max(4, 26 * Math.max(0, c) + Math.max(0, s) * 12), y: 0, r: 0 }
+      synthTargets.Knee_R = { p: Math.max(4, 26 * Math.max(0, -c) + Math.max(0, -s) * 12), y: 0, r: 0 }
+    } else if (this.danceStaticKnees) {
+      // e.g. `mmd1` had static knees -> add musical knee flex synced to beat
+      const bounce = Math.abs(Math.sin(t * 4.2))
+      synthTargets.Knee_L = { p: 6 + bounce * 18, y: 0, r: 0 }
+      synthTargets.Knee_R = { p: 6 + (1 - bounce) * 18, y: 0, r: 0 }
+    }
+
+    // Always add soft cute finger curl during baked dances so palms aren't stiff flat paddles
+    applyFingerCurls(synthTargets, 0.24, 0.24)
+
+    for (const [name, deg] of Object.entries(synthTargets)) {
+      const rig = this.rigByName.get(name)
+      if (!rig) continue
+      const parentDelta = worldDegToParentSpace(rig, deg.p, deg.y, deg.r)
+      quats.set(name, parentDelta.multiply(rig.bindQuat).normalize())
+    }
+
+    const groovePulse = Math.abs(Math.sin(t * 4.1))
+    const mood: PoseMoodOutput = {
+      wholeBodyY: dance.hasRootMotion ? hipBounceY * 0.35 : groovePulse * 0.025,
+      skirtFlare: 0.32 + groovePulse * 0.25,
+      sitSkirtLift: 0,
+      earPerk: 0.45 + groovePulse * 0.15,
+      earExcitement: 0.65,
+      fingerCurlL: 0.24,
+      fingerCurlR: 0.24
+    }
+
+    return { quats, positions, mood }
+  }
+
+  private blendTwoSolvedPoses(a: SolvedPose, b: SolvedPose, alpha: number): SolvedPose {
+    const quats = new Map<string, THREE.Quaternion>()
+    const positions = new Map<string, THREE.Vector3>()
+
+    const allQuatKeys = new Set<string>([...a.quats.keys(), ...b.quats.keys()])
+    for (const name of allQuatKeys) {
+      const rig = this.rigByName.get(name)
+      if (!rig) continue
+      const qa = a.quats.get(name) ?? rig.bindQuat
+      const qb = b.quats.get(name) ?? rig.bindQuat
+      quats.set(name, qa.clone().slerp(qb, alpha).normalize())
+    }
+
+    const allPosKeys = new Set<string>([...a.positions.keys(), ...b.positions.keys()])
+    for (const name of allPosKeys) {
+      const rig = this.rigByName.get(name)
+      if (!rig) continue
+      const pa = a.positions.get(name) ?? rig.bindPos
+      const pb = b.positions.get(name) ?? rig.bindPos
+      positions.set(name, pa.clone().lerp(pb, alpha))
+    }
+
+    return { quats, positions, mood: this.lerpMood(a.mood, b.mood, alpha) }
+  }
+
+  private lerpMood(a: PoseMoodOutput, b: PoseMoodOutput, t: number): PoseMoodOutput {
+    const lerp = (x: number, y: number) => x + (y - x) * t
+    return {
+      wholeBodyY: lerp(a.wholeBodyY, b.wholeBodyY),
+      skirtFlare: lerp(a.skirtFlare, b.skirtFlare),
+      sitSkirtLift: lerp(a.sitSkirtLift, b.sitSkirtLift),
+      earPerk: lerp(a.earPerk, b.earPerk),
+      earExcitement: lerp(a.earExcitement, b.earExcitement),
+      fingerCurlL: lerp(a.fingerCurlL, b.fingerCurlL),
+      fingerCurlR: lerp(a.fingerCurlR, b.fingerCurlR)
+    }
+  }
+
+  private applySingleSolvedPose(solved: SolvedPose): void {
+    for (const [name, rig] of this.rigByName.entries()) {
+      const q = solved.quats.get(name)
+      const p = solved.positions.get(name)
+      rig.bone.position.copy(p ?? rig.bindPos)
+      rig.bone.quaternion.copy(q ?? rig.bindQuat)
+      rig.bone.scale.copy(rig.bindScale)
+    }
+  }
+
+  private applyBlendedSolvedPoses(a: SolvedPose, b: SolvedPose, alpha: number): void {
+    for (const [name, rig] of this.rigByName.entries()) {
+      const qa = a.quats.get(name) ?? rig.bindQuat
+      const qb = b.quats.get(name) ?? rig.bindQuat
+      rig.bone.quaternion.copy(qa).slerp(qb, alpha).normalize()
+
+      const pa = a.positions.get(name) ?? rig.bindPos
+      const pb = b.positions.get(name) ?? rig.bindPos
+      rig.bone.position.copy(pa).lerp(pb, alpha)
+      rig.bone.scale.copy(rig.bindScale)
+    }
+  }
+
+  private applyHeadFollowAndBrows(headFollowsCursor: boolean, dt: number): void {
+    const allowFollow =
+      headFollowsCursor &&
+      this.currentState !== 'sleep' &&
+      this.currentState !== 'hurt' &&
+      this.currentState !== 'dance'
+
+    const followWeight =
+      !allowFollow
+        ? 0
+        : this.currentState === 'idle' && this.idleRoutine === 'look_around'
+          ? 0.45
+          : 1.0
+
+    const goalYaw = this.targetHeadYaw * followWeight
+    const goalPitch = this.targetHeadPitch * followWeight
+    const smooth = 1 - Math.exp(-dt * 8.5)
+    this.currentHeadYaw += (goalYaw - this.currentHeadYaw) * smooth
+    this.currentHeadPitch += (goalPitch - this.currentHeadPitch) * smooth
+
+    if (Math.abs(this.currentHeadYaw) > 0.001 || Math.abs(this.currentHeadPitch) > 0.001) {
+      // Distribute cursor gaze organically across Neck (30%) and Head (70%)!
+      const neckRig = this.rigByName.get('Neck')
+      if (neckRig) {
+        worldDegToParentSpace(
+          neckRig,
+          (this.currentHeadPitch / DEG) * 0.3,
+          (this.currentHeadYaw / DEG) * 0.3,
+          0,
+          this.scratchParentDelta
+        )
+        neckRig.bone.quaternion.premultiply(this.scratchParentDelta).normalize()
+      }
+      const headRig = this.rigByName.get('Head')
+      if (headRig) {
+        worldDegToParentSpace(
+          headRig,
+          (this.currentHeadPitch / DEG) * 0.7,
+          (this.currentHeadYaw / DEG) * 0.7,
+          -(this.currentHeadYaw / DEG) * 0.12, // Tiny charming head tilt when looking aside!
+          this.scratchParentDelta
+        )
+        headRig.bone.quaternion.premultiply(this.scratchParentDelta).normalize()
+      }
+    }
+
+    // Subtle expressive brow drop on blink / sleep
+    const browDropDeg = (1.0 - this.eyeOpenness) * 9.0
+    if (browDropDeg > 0.05) {
+      for (const bName of ['M_Mayu_L', 'M_Mayu_R']) {
+        const rig = this.rigByName.get(bName)
+        if (!rig) continue
+        worldDegToParentSpace(rig, browDropDeg, 0, 0, this.scratchParentDelta)
+        rig.bone.quaternion.premultiply(this.scratchParentDelta).normalize()
+      }
+    }
   }
 
   private updateBlink(dt: number): void {
@@ -334,7 +750,7 @@ export class ManboAnimator {
         this.blinkProgress = 0
         this.eyeOpenness = 1.0
         this.blinkTimer = 0
-        this.nextBlinkTime = 2.0 + Math.random() * 4.0
+        this.nextBlinkTime = 2.2 + Math.random() * 4.2
       } else {
         this.eyeOpenness = (Math.cos(this.blinkProgress * Math.PI * 2) + 1.0) * 0.5
       }
@@ -353,8 +769,6 @@ export class ManboAnimator {
     this.lastEyeOpenness = this.eyeOpenness
 
     const closeAmount = 1.0 - this.eyeOpenness
-    // Model coordinates are ~100x normalized units (BBox height ~118), so 0.04 in normalized units = ~4.0 in local units
-    // Checking manbo-pet: maxZOffset = 0.04 in raw FBX units (with flipZDirection = true -> -0.04)
     const zMove = -0.04 * closeAmount
 
     for (const ev of this.eyeVertices) {
@@ -365,427 +779,5 @@ export class ManboAnimator {
       const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute
       posAttr.needsUpdate = true
     }
-  }
-
-  private applySinglePose(
-    poseMap: Map<string, PoseOverride>,
-    headFollowsCursor: boolean,
-    dt: number
-  ): void {
-    const headFollowQ = this.computeHeadFollowQuat(headFollowsCursor, dt)
-    const browDrop = (1.0 - this.eyeOpenness) * 0.15
-
-    for (const [name, bones] of this.bonesByName.entries()) {
-      const ov = poseMap.get(name)
-      const isHead = name === BONES.head && headFollowQ !== null
-      const isBrow = (name === BONES.mayuL || name === BONES.mayuR) && browDrop > 0.001
-
-      for (const bone of bones) {
-        const bind = this.bindPose.get(bone)
-        if (!bind) continue
-
-        if (!ov && !isHead && !isBrow) {
-          bone.position.copy(bind.position)
-          bone.quaternion.copy(bind.quaternion)
-          bone.scale.copy(bind.scale)
-          continue
-        }
-
-        if (ov && ov.mode === 'direct') {
-          // Baked .manbodance channel: local = bindLocal * directLocal
-          this.scratchTmpVec.copy(ov.position).applyQuaternion(bind.quaternion)
-          bone.position.copy(bind.position).add(this.scratchTmpVec)
-          bone.quaternion.copy(bind.quaternion).multiply(ov.quaternion)
-          bone.scale.copy(bind.scale).multiply(ov.scale)
-        } else {
-          // Procedural pivot override: local = T(bindPos) * over * R_bind * S_bind
-          bone.position.copy(bind.position)
-          if (ov) bone.position.add(ov.position)
-          this.scratchFinalQuat.copy(ov ? ov.quaternion : this.scratchQuat.identity())
-          if (isBrow) {
-            this.scratchFinalQuat.premultiply(qRx(browDrop))
-          }
-          bone.quaternion.copy(this.scratchFinalQuat).multiply(bind.quaternion)
-          bone.scale.copy(bind.scale)
-          if (ov) bone.scale.multiply(ov.scale)
-        }
-
-        if (isHead && headFollowQ) {
-          bone.quaternion.premultiply(headFollowQ)
-        }
-      }
-    }
-  }
-
-  private applyBlendedPoses(
-    prevMap: Map<string, PoseOverride>,
-    curMap: Map<string, PoseOverride>,
-    alpha: number,
-    headFollowsCursor: boolean,
-    dt: number
-  ): void {
-    const headFollowQ = this.computeHeadFollowQuat(headFollowsCursor, dt)
-    const browDrop = (1.0 - this.eyeOpenness) * 0.15
-    const qPrev = new THREE.Quaternion()
-    const qCur = new THREE.Quaternion()
-    const pPrev = new THREE.Vector3()
-    const pCur = new THREE.Vector3()
-    const sPrev = new THREE.Vector3()
-    const sCur = new THREE.Vector3()
-
-    for (const [name, bones] of this.bonesByName.entries()) {
-      const ovPrev = prevMap.get(name)
-      const ovCur = curMap.get(name)
-      const isHead = name === BONES.head && headFollowQ !== null
-      const isBrow = (name === BONES.mayuL || name === BONES.mayuR) && browDrop > 0.001
-
-      for (const bone of bones) {
-        const bind = this.bindPose.get(bone)
-        if (!bind) continue
-
-        if (!ovPrev && !ovCur && !isHead && !isBrow) {
-          bone.position.copy(bind.position)
-          bone.quaternion.copy(bind.quaternion)
-          bone.scale.copy(bind.scale)
-          continue
-        }
-
-        // Resolve prev bone-local transform
-        if (ovPrev?.mode === 'direct') {
-          this.scratchTmpVec.copy(ovPrev.position).applyQuaternion(bind.quaternion)
-          pPrev.copy(bind.position).add(this.scratchTmpVec)
-          qPrev.copy(bind.quaternion).multiply(ovPrev.quaternion)
-          sPrev.copy(bind.scale).multiply(ovPrev.scale)
-        } else if (ovPrev) {
-          pPrev.copy(bind.position).add(ovPrev.position)
-          qPrev.copy(ovPrev.quaternion).multiply(bind.quaternion)
-          sPrev.copy(bind.scale).multiply(ovPrev.scale)
-        } else {
-          pPrev.copy(bind.position)
-          qPrev.copy(bind.quaternion)
-          sPrev.copy(bind.scale)
-        }
-
-        // Resolve current bone-local transform
-        if (ovCur?.mode === 'direct') {
-          this.scratchTmpVec.copy(ovCur.position).applyQuaternion(bind.quaternion)
-          pCur.copy(bind.position).add(this.scratchTmpVec)
-          qCur.copy(bind.quaternion).multiply(ovCur.quaternion)
-          sCur.copy(bind.scale).multiply(ovCur.scale)
-        } else if (ovCur) {
-          pCur.copy(bind.position).add(ovCur.position)
-          qCur.copy(ovCur.quaternion).multiply(bind.quaternion)
-          sCur.copy(bind.scale).multiply(ovCur.scale)
-        } else {
-          pCur.copy(bind.position)
-          qCur.copy(bind.quaternion)
-          sCur.copy(bind.scale)
-        }
-
-        bone.position.lerpVectors(pPrev, pCur, alpha)
-        bone.quaternion.slerpQuaternions(qPrev, qCur, alpha)
-        bone.scale.lerpVectors(sPrev, sCur, alpha)
-
-        if (isBrow) {
-          bone.quaternion.premultiply(qRx(browDrop))
-        }
-        if (isHead && headFollowQ) {
-          bone.quaternion.premultiply(headFollowQ)
-        }
-      }
-    }
-  }
-
-  private computeHeadFollowQuat(enabled: boolean, dt: number): THREE.Quaternion | null {
-    const active = enabled && this.currentState !== 'sleep' && this.currentState !== 'dance'
-    const goalYaw = active ? this.targetHeadYaw : 0
-    const goalPitch = active ? this.targetHeadPitch : 0
-    const factor = 1 - Math.exp(-dt * 10.0)
-    this.currentHeadYaw += (goalYaw - this.currentHeadYaw) * factor
-    this.currentHeadPitch += (goalPitch - this.currentHeadPitch) * factor
-
-    if (Math.abs(this.currentHeadYaw) < 0.001 && Math.abs(this.currentHeadPitch) < 0.001) {
-      return null
-    }
-    return mulQ(qRy(this.currentHeadYaw), qRx(this.currentHeadPitch))
-  }
-
-  // ==========================================================================
-  // 12 Procedural States + Baked .manbodance Sampler (Ported from manbo-pet)
-  // ==========================================================================
-
-  private buildPoseForState(state: PetAnimState, t: number, out: Map<string, PoseOverride>): void {
-    switch (state) {
-      case 'idle':
-        this.buildIdle(t, out)
-        break
-      case 'walk':
-        this.buildWalkRun(t, false, out)
-        break
-      case 'run':
-        this.buildWalkRun(t, true, out)
-        break
-      case 'jump':
-        this.buildJump(t, out)
-        break
-      case 'wave':
-        this.buildWave(t, out)
-        break
-      case 'sit':
-        this.buildSit(out)
-        break
-      case 'dance':
-        if (!this.buildExternalDance(t, out)) {
-          this.buildProceduralDance(t, out)
-        }
-        break
-      case 'victory':
-        this.buildVictory(t, out)
-        break
-      case 'hurt':
-        this.buildHurt(t, out)
-        break
-      case 'sleep':
-        this.buildSleep(t, out)
-        break
-      case 'thinking':
-        this.buildThinking(t, out)
-        break
-      case 'talking':
-        this.buildTalking(t, out)
-        break
-      default:
-        this.buildIdle(t, out)
-    }
-  }
-
-  private buildIdle(t: number, out: Map<string, PoseOverride>): void {
-    const breathMain = Math.sin(t * 1.9) * 0.035
-    const breathSub = Math.sin(t * 2.7 + 0.8) * 0.015
-    const deepPhase = (t * 0.12) % 1.0
-    const deepBreath = deepPhase > 0.75 ? Math.sin((deepPhase - 0.75) * 4 * Math.PI) * 0.025 : 0
-    const breathe = breathMain + breathSub + deepBreath
-
-    const bodySway = Math.sin(t * 0.45) * 0.03 + Math.sin(t * 0.28 + 1.2) * 0.015
-
-    out.set(BONES.spine, makePivotPose(mulQ(qRy(bodySway * 0.8), qRx(breathe * 1.2))))
-
-    // Relaxed idol standing arms beside body (not T-pose)
-    const baseArm = -52 * DEG
-    const armL = baseArm + Math.sin(t * 1.9 + 0.3) * 0.04 + Math.sin(t * 0.4 + 0.8) * 0.03
-    const armR = baseArm + Math.sin(t * 1.9 + 0.5) * 0.04 + Math.sin(t * 0.35 + 2.1) * 0.03
-    out.set(BONES.armL, makePivotPose(mulQ(qRx(armL), qRz(8 * DEG))))
-    out.set(BONES.armR, makePivotPose(mulQ(qRx(armR), qRz(-8 * DEG))))
-
-    const foreBend = 12 * DEG
-    out.set(BONES.foreArmL, makePivotPose(qRx(foreBend + Math.sin(t * 0.5 + 0.2) * 0.06)))
-    out.set(BONES.foreArmR, makePivotPose(qRx(foreBend + Math.sin(t * 0.55 + 0.7) * 0.06)))
-
-    out.set(BONES.root, makePivotPose(qRy(Math.sin(t * 0.6) * 0.02)))
-
-    const kneeBend = 6 * DEG
-    const legSway = Math.sin(t * 0.5 + 0.5) * 0.04
-    out.set(BONES.thighL, makePivotPose(qRx(-kneeBend + legSway)))
-    out.set(BONES.thighR, makePivotPose(qRx(-kneeBend * 0.8 - legSway * 0.7)))
-
-    const lookAround = Math.sin(t * 0.18) * 0.15
-    const headBob = Math.sin(t * 1.9) * 0.04
-    const headTilt = Math.sin(t * 0.25 + 0.9) * 0.08
-    out.set(BONES.head, makePivotPose(mulQ(qRy(lookAround), qRx(headBob), qRz(headTilt))))
-
-    out.set(BONES.wristL, makePivotPose(qRz(Math.sin(t * 0.7 + 0.3) * 0.1)))
-    out.set(BONES.wristR, makePivotPose(qRz(-Math.sin(t * 0.75 + 0.8) * 0.1)))
-  }
-
-  private buildWalkRun(t: number, isRunning: boolean, out: Map<string, PoseOverride>): void {
-    const freq = isRunning ? 2.2 : 1.0
-    const phase = t * freq * Math.PI * 2
-    const armAmp = (isRunning ? 55 : 30) * DEG
-    const legAmp = (isRunning ? 65 : 35) * DEG
-
-    const armPhaseL = phase - 0.15
-    const armPhaseR = phase + 0.15
-    out.set(BONES.armL, makePivotPose(qRz(Math.sin(armPhaseL) * armAmp)))
-    out.set(BONES.armR, makePivotPose(qRz(-Math.sin(armPhaseR) * armAmp)))
-    out.set(BONES.foreArmL, makePivotPose(qRx(Math.sin(armPhaseL - 0.3) * armAmp * 0.4 + 10 * DEG)))
-    out.set(BONES.foreArmR, makePivotPose(qRx(-Math.sin(armPhaseR - 0.3) * armAmp * 0.4 + 10 * DEG)))
-
-    out.set(BONES.thighL, makePivotPose(qRx(-Math.sin(phase) * legAmp)))
-    out.set(BONES.thighR, makePivotPose(qRx(Math.sin(phase) * legAmp)))
-
-    const kneeL = Math.max(0, Math.sin(phase + Math.PI))
-    const kneeR = Math.max(0, Math.sin(phase))
-    out.set(BONES.calfL, makePivotPose(qRx(kneeL * legAmp * 0.9)))
-    out.set(BONES.calfR, makePivotPose(qRx(kneeR * legAmp * 0.9)))
-
-    if (isRunning) {
-      const twist = Math.sin(phase) * 5 * DEG
-      const bob = Math.sin(phase * 2) * 3 * DEG
-      out.set(BONES.spine, makePivotPose(mulQ(qRx(18 * DEG + bob), qRy(twist))))
-      out.set(BONES.head, makePivotPose(mulQ(qRy(-twist * 0.7), qRx(-5 * DEG))))
-    } else {
-      const twist = Math.sin(phase) * 3 * DEG
-      const bob = Math.sin(phase * 2) * 1.5 * DEG
-      out.set(BONES.spine, makePivotPose(mulQ(qRx(bob), qRy(twist))))
-      out.set(BONES.head, makePivotPose(qRy(-twist * 0.5)))
-    }
-  }
-
-  private buildJump(t: number, out: Map<string, PoseOverride>): void {
-    const cycle = ((t % 2.0) + 2.0) % 2.0
-    const maxArm = 55 * DEG
-    if (cycle < 0.3) {
-      const c = cycle / 0.3
-      out.set(BONES.thighL, makePivotPose(qRx(45 * DEG * c)))
-      out.set(BONES.thighR, makePivotPose(qRx(45 * DEG * c)))
-      out.set(BONES.calfL, makePivotPose(qRx(60 * DEG * c)))
-      out.set(BONES.calfR, makePivotPose(qRx(60 * DEG * c)))
-      out.set(BONES.armL, makePivotPose(qRz(-30 * DEG * c)))
-      out.set(BONES.armR, makePivotPose(qRz(30 * DEG * c)))
-    } else if (cycle < 0.6) {
-      const j = (cycle - 0.3) / 0.3
-      out.set(BONES.thighL, makePivotPose(qRx(-30 * DEG * j)))
-      out.set(BONES.thighR, makePivotPose(qRx(-30 * DEG * j)))
-      out.set(BONES.calfL, makePivotPose(qRx(10 * DEG)))
-      out.set(BONES.calfR, makePivotPose(qRx(10 * DEG)))
-      out.set(BONES.armL, makePivotPose(qRz(-maxArm * j)))
-      out.set(BONES.armR, makePivotPose(qRz(maxArm * j)))
-    } else if (cycle < 1.5) {
-      out.set(BONES.thighL, makePivotPose(qRx(-30 * DEG)))
-      out.set(BONES.thighR, makePivotPose(qRx(-30 * DEG)))
-      out.set(BONES.armL, makePivotPose(qRz(-maxArm)))
-      out.set(BONES.armR, makePivotPose(qRz(maxArm)))
-    } else {
-      const land = (cycle - 1.5) / 0.5
-      out.set(BONES.thighL, makePivotPose(qRx(30 * DEG * (1 - land))))
-      out.set(BONES.thighR, makePivotPose(qRx(30 * DEG * (1 - land))))
-      out.set(BONES.calfL, makePivotPose(qRx(40 * DEG * (1 - land))))
-      out.set(BONES.calfR, makePivotPose(qRx(40 * DEG * (1 - land))))
-    }
-  }
-
-  private buildWave(t: number, out: Map<string, PoseOverride>): void {
-    const wave = Math.sin(t * 8.0) * 15 * DEG
-    out.set(BONES.armR, makePivotPose(qRz(-55 * DEG)))
-    out.set(BONES.foreArmR, makePivotPose(qRz(-20 * DEG + wave)))
-    out.set(BONES.armL, makePivotPose(mulQ(qRx(-45 * DEG), qRz(10 * DEG))))
-    out.set(BONES.spine, makePivotPose(qRy(Math.sin(t * 2.0) * 0.1)))
-    out.set(BONES.head, makePivotPose(qRz(Math.sin(t * 4.0) * 4 * DEG)))
-  }
-
-  private buildSit(out: Map<string, PoseOverride>): void {
-    out.set(BONES.thighL, makePivotPose(qRx(-90 * DEG)))
-    out.set(BONES.thighR, makePivotPose(qRx(-90 * DEG)))
-    out.set(BONES.calfL, makePivotPose(qRx(90 * DEG)))
-    out.set(BONES.calfR, makePivotPose(qRx(90 * DEG)))
-    out.set(BONES.armL, makePivotPose(mulQ(qRx(-35 * DEG), qRz(18 * DEG))))
-    out.set(BONES.armR, makePivotPose(mulQ(qRx(-35 * DEG), qRz(-18 * DEG))))
-    out.set(BONES.foreArmL, makePivotPose(qRx(-45 * DEG)))
-    out.set(BONES.foreArmR, makePivotPose(qRx(-45 * DEG)))
-    out.set(BONES.spine, makePivotPose(qRx(5 * DEG)))
-    out.set(BONES.head, makePivotPose(qRx(10 * DEG)))
-  }
-
-  private buildProceduralDance(t: number, out: Map<string, PoseOverride>): void {
-    const beat = t * 4.0
-    const maxArm = 55 * DEG
-    out.set(BONES.armL, makePivotPose(qRz(-maxArm + Math.sin(beat) * 15 * DEG)))
-    out.set(BONES.armR, makePivotPose(qRz(maxArm - Math.sin(beat) * 15 * DEG)))
-    out.set(BONES.foreArmL, makePivotPose(qRz(Math.sin(beat * 2) * 25 * DEG)))
-    out.set(BONES.foreArmR, makePivotPose(qRz(-Math.sin(beat * 2) * 25 * DEG)))
-    out.set(BONES.thighL, makePivotPose(qRx((-10 + Math.sin(beat) * 18) * DEG)))
-    out.set(BONES.thighR, makePivotPose(qRx((-10 - Math.sin(beat) * 18) * DEG)))
-    out.set(BONES.root, makePivotPose(qRy(Math.sin(t * 2.0) * 25 * DEG)))
-    out.set(BONES.head, makePivotPose(qRx(Math.sin(beat * 2) * 10 * DEG)))
-  }
-
-  private buildExternalDance(t: number, out: Map<string, PoseOverride>): boolean {
-    const dance = this.externalDance
-    if (!dance || dance.channels.length === 0 || dance.duration <= 0) return false
-
-    let ticks = (t * dance.ticksPerSecond) % dance.duration
-    if (ticks < 0) ticks += dance.duration
-
-    for (const ch of dance.channels) {
-      if (!this.bonesByName.has(ch.boneName)) continue
-      sampleDanceChannel(ch, ticks, this.scratchPos, this.scratchQuat, this.scratchScale)
-      out.set(ch.boneName, {
-        mode: 'direct',
-        position: this.scratchPos.clone(),
-        quaternion: this.scratchQuat.clone(),
-        scale: this.scratchScale.clone()
-      })
-    }
-    return out.size > 0
-  }
-
-  private buildVictory(t: number, out: Map<string, PoseOverride>): void {
-    const bounce = Math.abs(Math.sin(t * 4.0)) * 0.1
-    const maxArm = 55 * DEG
-    out.set(BONES.armL, makePivotPose(qRz(-maxArm)))
-    out.set(BONES.armR, makePivotPose(qRz(maxArm)))
-    out.set(BONES.foreArmL, makePivotPose(qRz(-15 * DEG)))
-    out.set(BONES.foreArmR, makePivotPose(qRz(15 * DEG)))
-    out.set(BONES.thighL, makePivotPose(qRx((-20 + bounce * 100) * DEG)))
-    out.set(BONES.thighR, makePivotPose(qRx((-20 + bounce * 100) * DEG)))
-    out.set(BONES.calfL, makePivotPose(qRx(40 * DEG)))
-    out.set(BONES.calfR, makePivotPose(qRx(40 * DEG)))
-    out.set(BONES.head, makePivotPose(qRx(-10 * DEG)))
-    out.set(BONES.spine, makePivotPose(qRy(Math.sin(t * 3.0) * 0.1)))
-  }
-
-  private buildHurt(t: number, out: Map<string, PoseOverride>): void {
-    const shake = Math.sin(t * 30.0) * 0.15
-    out.set(BONES.spine, makePivotPose(mulQ(qRx(20 * DEG), qRy(shake))))
-    out.set(BONES.armL, makePivotPose(qRz(-45 * DEG + shake * 60 * DEG)))
-    out.set(BONES.armR, makePivotPose(qRz(45 * DEG - shake * 60 * DEG)))
-    out.set(BONES.head, makePivotPose(qRx(25 * DEG + shake * 30 * DEG)))
-    out.set(BONES.thighL, makePivotPose(qRx(10 * DEG)))
-    out.set(BONES.thighR, makePivotPose(qRx(10 * DEG)))
-  }
-
-  private buildSleep(t: number, out: Map<string, PoseOverride>): void {
-    const breathe = Math.sin(t * 0.8) * 0.05
-    const snore = Math.sin(t * 3.0) * 0.02 * (Math.sin(t * 0.5) > 0.8 ? 1 : 0)
-    out.set(BONES.thighL, makePivotPose(qRx(-80 * DEG)))
-    out.set(BONES.thighR, makePivotPose(qRx(-80 * DEG)))
-    out.set(BONES.calfL, makePivotPose(qRx(85 * DEG)))
-    out.set(BONES.calfR, makePivotPose(qRx(85 * DEG)))
-    out.set(BONES.armL, makePivotPose(mulQ(qRx(-35 * DEG), qRz(26 * DEG + breathe * 10 * DEG))))
-    out.set(BONES.armR, makePivotPose(mulQ(qRx(-35 * DEG), qRz(-26 * DEG - breathe * 10 * DEG))))
-    out.set(BONES.head, makePivotPose(qRx(28 * DEG + snore * 5 * DEG)))
-    out.set(BONES.spine, makePivotPose(qRx(10 * DEG + breathe * 5 * DEG)))
-  }
-
-  private buildThinking(t: number, out: Map<string, PoseOverride>): void {
-    const ponder = Math.sin(t * 1.5)
-    const scratch = Math.sin(t * 3.0)
-    out.set(BONES.head, makePivotPose(mulQ(qRy(15 * DEG + ponder * 3 * DEG), qRx(5 * DEG))))
-    out.set(BONES.armR, makePivotPose(qRz(-45 * DEG + scratch * 2 * DEG)))
-    out.set(BONES.foreArmR, makePivotPose(mulQ(qRx(-90 * DEG), qRz(30 * DEG))))
-    out.set(BONES.wristR, makePivotPose(qRy(20 * DEG)))
-    out.set(BONES.armL, makePivotPose(mulQ(qRx(-45 * DEG), qRz(22 * DEG + ponder * 5 * DEG))))
-    out.set(BONES.foreArmL, makePivotPose(qRx(-20 * DEG)))
-    out.set(BONES.spine, makePivotPose(mulQ(qRy(ponder * 3 * DEG), qRx(2 * DEG))))
-    out.set(BONES.thighL, makePivotPose(qRx((-5 + ponder * 2) * DEG)))
-    out.set(BONES.thighR, makePivotPose(qRx((-8 - ponder * 2) * DEG)))
-  }
-
-  private buildTalking(t: number, out: Map<string, PoseOverride>): void {
-    const speech = Math.sin(t * 8.0)
-    const emphasis = Math.sin(t * 3.0)
-    const nod = Math.sin(t * 6.0)
-    out.set(BONES.armR, makePivotPose(mulQ(qRx(-30 * DEG), qRz(-32 * DEG + speech * 14 * DEG))))
-    out.set(BONES.armL, makePivotPose(mulQ(qRx(-30 * DEG), qRz(24 * DEG - speech * 10 * DEG))))
-    out.set(BONES.foreArmR, makePivotPose(qRx(-30 * DEG + speech * 18 * DEG)))
-    out.set(BONES.foreArmL, makePivotPose(qRx(-20 * DEG - speech * 14 * DEG)))
-    out.set(BONES.wristR, makePivotPose(qRy(speech * 22 * DEG)))
-    out.set(BONES.wristL, makePivotPose(qRy(-speech * 18 * DEG)))
-    out.set(BONES.head, makePivotPose(mulQ(qRx(3 * DEG + nod * 5 * DEG), qRy(emphasis * 5 * DEG))))
-    out.set(BONES.spine, makePivotPose(qRx(-5 * DEG + emphasis * 3 * DEG)))
-    out.set(
-      BONES.root,
-      makePivotPose(new THREE.Quaternion(), new THREE.Vector3(0, Math.abs(speech) * 0.008, 0))
-    )
   }
 }

@@ -58,7 +58,7 @@ function defaultPetConfig(): PetConfig {
     aiMaxHistory: 12,
     scale: 1.0,
     shaderMode: 'toon',
-    defaultDance: 'shakeit',
+    defaultDance: 'procedural',
     headFollowsCursor: true,
     lockedPosition: false,
     alwaysOnTop: true,
