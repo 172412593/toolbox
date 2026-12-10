@@ -54,14 +54,168 @@ CONFIG_FIELDS = (
 )
 
 
+def _extract_json_objects_after_key(raw_text: str, key_name: str) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        idx = raw_text.find(key_name, start)
+        if idx == -1:
+            break
+        start = idx + len(key_name)
+        brace = raw_text.find("{", start, start + 96)
+        if brace == -1:
+            continue
+        depth = 0
+        in_str = False
+        esc = False
+        end_idx = -1
+        for i in range(brace, min(len(raw_text), brace + 8192)):
+            ch = raw_text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_idx = i
+                        break
+        if end_idx > brace:
+            try:
+                obj = json.loads(raw_text[brace : end_idx + 1])
+                if isinstance(obj, dict):
+                    found.append(obj)
+            except Exception:
+                pass
+    return found
+
+
+def _extract_utf16le_json_after_key(raw_bytes: bytes, key_ascii: bytes) -> list[dict[str, Any]]:
+    """Chromium LevelDB LocalStorage stores values with prefix 0x00 (UTF-16LE) or 0x01 (Latin1/UTF-8)."""
+    found: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        idx = raw_bytes.find(key_ascii, start)
+        if idx == -1:
+            break
+        start = idx + len(key_ascii)
+        # Search for UTF-16LE '{"' (b'{\x00"\x00') shortly after the key
+        brace = raw_bytes.find(b'{\x00"\x00', start, start + 128)
+        if brace == -1:
+            continue
+        chunk = raw_bytes[brace : brace + 16384]
+        if len(chunk) % 2 == 1:
+            chunk = chunk[:-1]
+        try:
+            text = chunk.decode("utf-16-le", errors="ignore")
+        except Exception:
+            continue
+        depth = 0
+        in_str = False
+        esc = False
+        end_idx = -1
+        for i, ch in enumerate(text):
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_idx = i
+                        break
+        if end_idx > 0:
+            try:
+                obj = json.loads(text[: end_idx + 1])
+                if isinstance(obj, dict):
+                    found.append(obj)
+            except Exception:
+                pass
+    return found
+
+
+def recover_cfg_from_electron_localstorage() -> dict[str, Any]:
+    """Read-only migration fallback: recover saved UI config from Electron's Local Storage leveldb."""
+    ldb_dir = APP_DATA_DIR / "Local Storage" / "leveldb"
+    if not ldb_dir.is_dir():
+        return {}
+    files = sorted(
+        [p for p in ldb_dir.iterdir() if p.is_file() and p.suffix.lower() in (".log", ".ldb")],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    key_name = "tb_daily_autofill_cfg_v1"
+    key_bytes = key_name.encode("ascii")
+    for fp in files[:16]:
+        try:
+            raw_bytes = fp.read_bytes()
+        except Exception:
+            continue
+        candidates: list[dict[str, Any]] = []
+        # 1. Exact UTF-16LE JSON (Chromium standard when value has Chinese/Unicode chars!)
+        candidates.extend(_extract_utf16le_json_after_key(raw_bytes, key_bytes))
+        # 2. Exact UTF-8 / Latin1 JSON (Chromium standard when value is pure ASCII)
+        try:
+            candidates.extend(
+                _extract_json_objects_after_key(raw_bytes.decode("utf-8", errors="ignore"), key_name)
+            )
+        except Exception:
+            pass
+        for obj in reversed(candidates):
+            doc_url = str(obj.get("docUrl") or "").strip()
+            user_name = str(obj.get("userName") or "").strip()
+            if doc_url or user_name:
+                migrated: dict[str, Any] = {}
+                for key in CONFIG_FIELDS:
+                    val = obj.get(key)
+                    if key == "browser" and not val:
+                        val = obj.get("browserChannel")
+                    if val is not None:
+                        migrated[key] = val.strip() if isinstance(val, str) else val
+                return migrated
+    return {}
+
+
 def load_saved_config() -> dict[str, Any]:
-    if not CONFIG_PATH.is_file():
-        return {}
-    try:
-        data = json.loads(CONFIG_PATH.read_text("utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    cur: dict[str, Any] = {}
+    if CONFIG_PATH.is_file():
+        try:
+            data = json.loads(CONFIG_PATH.read_text("utf-8"))
+            if isinstance(data, dict):
+                cur = data
+        except Exception:
+            cur = {}
+
+    if not str(cur.get("docUrl") or "").strip() or not str(cur.get("userName") or "").strip():
+        recovered = recover_cfg_from_electron_localstorage()
+        if recovered:
+            merged = {**recovered, **{k: v for k, v in cur.items() if v not in ("", None)}}
+            if merged != cur:
+                cur = save_config(merged)
+    return cur
+
+
+def normalize_multiline_text(raw: str) -> str:
+    s = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if "\\n" in s and "\n" not in s:
+        s = s.replace("\\n", "\n").strip()
+    return s
 
 
 def save_config(patch: dict[str, Any]) -> dict[str, Any]:
@@ -868,7 +1022,8 @@ def handle_preview_or_fill(payload: dict, dry_run: bool) -> dict:
                     continue
 
                 time.sleep(0.15)
-                lines = [ln for ln in text.splitlines() if ln.strip()]
+                text = normalize_multiline_text(text)
+                lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
 
                 if insert_mode == "after_enter":
                     page.keyboard.press("End")
@@ -1088,7 +1243,7 @@ def resolve_mcp_fill_plan(payload: dict[str, Any]) -> dict[str, Any]:
     explicit_by_key: dict[str, str] = {}
     explicit_by_date: dict[str, str] = {}
     for k, v in raw_day_contents.items():
-        txt = str(v or "").strip()
+        txt = normalize_multiline_text(str(v or ""))
         if not txt:
             continue
         dk, iso = normalize_day_token(k)
@@ -1097,7 +1252,7 @@ def resolve_mcp_fill_plan(payload: dict[str, Any]) -> dict[str, Any]:
         if dk:
             explicit_by_key[dk] = txt
 
-    single_content = str(payload.get("content") or "").strip()
+    single_content = normalize_multiline_text(str(payload.get("content") or ""))
 
     tasks: list[dict[str, Any]] = []
     skipped_empty: list[str] = []
@@ -1106,7 +1261,7 @@ def resolve_mcp_fill_plan(payload: dict[str, Any]) -> dict[str, Any]:
         if not text and single_content and len(target_slots) == 1:
             text = single_content
         if not text and use_shared_draft:
-            text = extract_draft_text_for_day(draft, dk, iso_date)
+            text = normalize_multiline_text(extract_draft_text_for_day(draft, dk, iso_date))
 
         if not text and not dry_run:
             skipped_empty.append(f"{DAY_LABELS[dk]}({iso_date})")

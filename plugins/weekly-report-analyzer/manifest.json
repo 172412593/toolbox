@@ -2,7 +2,7 @@
   "id": "ext-weekly-report-analyzer",
   "name": "AI 周报采集分析",
   "description": "多选采集本机 Antigravity / Codex / Claude Code / DeepSeek Harness / WorkBuddy / Cursor 等本周对话与 Git 记录，接入 OpenAI 接口筛选工作内容并生成周一到周五日报",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "category": "utility",
   "runtime": "python",
   "icon": "FileText",
@@ -132,7 +132,7 @@
     {
       "name": "generate_range_report",
       "title": "读取并 AI 生成指定时间范围的日报/周报",
-      "description": "读取指定时间范围（如今天 today、本周 this_week、上周 last_week、最近 N 天或自定义 startDate~endDate）的本地工作记录，并直接调用 ToolBox 全局 AI 接口过滤非工作闲聊、按天生成精炼日报/周报，同时智能合并写入共享草稿（单日生成不会覆盖本周其他天草稿），便于后续直接调用文档日报自动填写。",
+      "description": "读取指定时间范围（如今天 today、本周 this_week、上周 last_week、最近 N 天或自定义 startDate~endDate）的本地工作记录，并调用 ToolBox 全局 AI 接口过滤闲聊、按天生成精炼日报/周报并智能合并写入共享草稿。注意：仅用于从本地原始记录首次生成或用户明确要求重新采集生成；若用户已在对话中手动修改、删减或直接指定了要填写的日报内容，严禁再次调用本工具覆盖用户修改，应改用 update_draft_content 或直接将文本传给 fill_daily_doc！",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -206,6 +206,40 @@
       "fixedInput": { "action": "range_report" },
       "readOnly": false,
       "timeoutMs": 150000
+    },
+    {
+      "name": "update_draft_content",
+      "title": "直接更新指定日期的共享周报草稿",
+      "description": "当用户在对话中要求删改、增补或直接指定某天（或某几天）的日报/周报内容时，使用本工具秒级直接写入共享周报草稿（不重新调用 AI 生成，且保留本周其他日期的草稿内容）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "range": {
+            "type": "string",
+            "enum": ["today", "yesterday", "this_week", "last_week", "date_range"],
+            "description": "要更新的时间范围（单日更新默认 today）"
+          },
+          "date": {
+            "type": "string",
+            "description": "可选：指定单个日期（YYYY-MM-DD）"
+          },
+          "content": {
+            "type": "string",
+            "description": "单日更新时直接传入的完整多行日报文本（每条用真实换行符 \\n 分隔）"
+          },
+          "dayContents": {
+            "type": "object",
+            "description": "多日更新时按日期或周几指定文本，如 {\"mon\": \"1. ...\", \"thu\": \"1. ...\"}"
+          },
+          "highlight": {
+            "type": "string",
+            "description": "可选：同步更新本周总结"
+          }
+        }
+      },
+      "fixedInput": { "action": "update_draft" },
+      "readOnly": false,
+      "timeoutMs": 30000
     }
   ]
 }

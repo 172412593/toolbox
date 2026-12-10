@@ -5,9 +5,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import path from 'node:path'
 import type {
   McpCallLogEntry,
+  McpConfirmSummary,
   McpExposedToolInfo,
   McpServerConfig,
   McpServerSnapshot,
+  PetMcpPreflightResult,
   PetMcpToolCallResult,
   PluginManifest,
   PluginMcpToolManifest
@@ -370,29 +372,16 @@ function formatResultAsMcpContent(
   return [{ type: 'text', text: trimmedStdout || 'OK' }]
 }
 
-interface McpConfirmSummary {
-  title?: string
-  message?: string
-  detail?: string
-  confirmLabel?: string
-  cancelLabel?: string
-}
-
-async function promptUserConfirmationForTool(
+async function buildConfirmationSummaryForTool(
   entry: ResolvedToolEntry,
   args: Record<string, unknown>,
   mergedInput: Record<string, unknown>,
   clientName?: string
-): Promise<{ approved: boolean; validationError?: string }> {
-  // Read-only parameter preview or browser highlight dryRun do not write anything; skip popup
-  if (args.previewOnly === true || args.dryRun === true) {
-    return { approved: true }
-  }
-
+): Promise<{ ok: boolean; summary?: Required<McpConfirmSummary>; validationError?: string }> {
   let summary: McpConfirmSummary | null = null
 
   // Two-phase preflight: ask the plugin to resolve defaults/drafts & validate parameters first
-  // so the confirmation dialog shows the exact URL, dates, and content that will be executed.
+  // so confirmation UI (inline Manbo bubble or desktop dialog) shows exact URL, dates, and content.
   const preflightRunId = `mcp_preflight_${entry.plugin.id}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
   try {
     let preflightTimer: ReturnType<typeof setTimeout> | null = null
@@ -425,7 +414,7 @@ async function promptUserConfirmationForTool(
 
     if (!preRes.ok) {
       const errText = preRes.error || preRes.stderr.trim() || '参数校验失败'
-      return { approved: false, validationError: errText }
+      return { ok: false, validationError: errText }
     }
     if (preRes.result && typeof preRes.result === 'object' && !Array.isArray(preRes.result)) {
       const rec = preRes.result as Record<string, unknown>
@@ -456,8 +445,30 @@ async function promptUserConfirmationForTool(
   const cancelLabel = summary?.cancelLabel || '取消执行'
   const confirmLabel = summary?.confirmLabel || '确认执行'
 
+  return {
+    ok: true,
+    summary: { title, message, detail, cancelLabel, confirmLabel }
+  }
+}
+
+async function promptUserConfirmationForTool(
+  entry: ResolvedToolEntry,
+  args: Record<string, unknown>,
+  mergedInput: Record<string, unknown>,
+  clientName?: string
+): Promise<{ approved: boolean; validationError?: string }> {
+  // Read-only parameter preview or browser highlight dryRun do not write anything; skip popup
+  if (args.previewOnly === true || args.dryRun === true) {
+    return { approved: true }
+  }
+
+  const pre = await buildConfirmationSummaryForTool(entry, args, mergedInput, clientName)
+  if (!pre.ok || !pre.summary) {
+    return { approved: false, validationError: pre.validationError || '参数校验失败' }
+  }
+
   // Attach to visible normal main window if focused, otherwise open as top-level system dialog
-  // so it always surfaces clearly even when ToolBox is minimized to tray or invoked from Manbo/IDE.
+  // so it always surfaces clearly even when ToolBox is minimized to tray or invoked from IDE.
   const focusedWin = BrowserWindow.getFocusedWindow()
   const parentWin =
     focusedWin && !focusedWin.isDestroyed() && focusedWin.isVisible() && !focusedWin.isAlwaysOnTop()
@@ -466,13 +477,13 @@ async function promptUserConfirmationForTool(
 
   const dialogOpts: Electron.MessageBoxOptions = {
     type: 'question',
-    buttons: [cancelLabel, confirmLabel],
+    buttons: [pre.summary.cancelLabel, pre.summary.confirmLabel],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
-    title,
-    message,
-    detail
+    title: pre.summary.title,
+    message: pre.summary.message,
+    detail: pre.summary.detail
   }
   const choice = parentWin
     ? await dialog.showMessageBox(parentWin, dialogOpts)
@@ -484,7 +495,8 @@ async function promptUserConfirmationForTool(
 async function executeResolvedTool(
   entry: ResolvedToolEntry,
   args: Record<string, unknown>,
-  clientName?: string
+  clientName?: string,
+  execOpts?: { skipDialogConfirm?: boolean }
 ): Promise<{
   ok: boolean
   durationMs: number
@@ -513,32 +525,37 @@ async function executeResolvedTool(
 
   try {
     if (entry.info.requireConfirmation) {
-      const confirmRes = await promptUserConfirmationForTool(entry, args, mergedInput, clientName)
-      if (!confirmRes.approved) {
-        const durationMs = Date.now() - startTime
-        const error =
-          confirmRes.validationError ||
-          '用户已取消此次参数确认，操作未执行。请向用户确认或调整参数后再试。'
-        pushLog({
-          id: runId,
-          timestamp: Date.now(),
-          exposedName: entry.info.exposedName,
-          pluginId: entry.plugin.id,
-          pluginName: entry.plugin.name,
-          ok: false,
-          durationMs,
-          argsSummary: summarizeValue(args),
-          error,
-          clientName
-        })
-        return {
-          ok: false,
-          durationMs,
-          content: [{ type: 'text', text: error }],
-          error
+      if (execOpts?.skipDialogConfirm) {
+        // Already confirmed interactively via Manbo's in-chat confirmation bubble
+        mergedInput.__mcpConfirmed = true
+      } else {
+        const confirmRes = await promptUserConfirmationForTool(entry, args, mergedInput, clientName)
+        if (!confirmRes.approved) {
+          const durationMs = Date.now() - startTime
+          const error =
+            confirmRes.validationError ||
+            '用户已取消此次参数确认，操作未执行。请向用户确认或调整参数后再试。'
+          pushLog({
+            id: runId,
+            timestamp: Date.now(),
+            exposedName: entry.info.exposedName,
+            pluginId: entry.plugin.id,
+            pluginName: entry.plugin.name,
+            ok: false,
+            durationMs,
+            argsSummary: summarizeValue(args),
+            error,
+            clientName
+          })
+          return {
+            ok: false,
+            durationMs,
+            content: [{ type: 'text', text: error }],
+            error
+          }
         }
+        mergedInput.__mcpConfirmed = true
       }
-      mergedInput.__mcpConfirmed = true
     }
 
     const runPromise = runExternalPlugin(
@@ -1195,10 +1212,69 @@ export async function listEnabledInternalMcpTools(): Promise<McpExposedToolInfo[
     .filter((info) => info.enabled)
 }
 
-export async function callInternalMcpTool(
+export async function preflightInternalMcpTool(
   exposedName: string,
   args: Record<string, unknown> = {},
   clientName = '桌面宠物 (曼波)'
+): Promise<PetMcpPreflightResult> {
+  if (getCachedExternalPlugins().length === 0) {
+    await scanExternalPlugins()
+  }
+  const entry = resolveAllDeclaredTools().find((e) => e.info.exposedName === exposedName)
+  if (!entry) {
+    return { ok: false, needsConfirmation: false, error: `未找到 MCP 工具: ${exposedName}` }
+  }
+  if (!entry.info.enabled) {
+    return {
+      ok: false,
+      needsConfirmation: false,
+      error: `工具「${entry.info.pluginName} · ${entry.info.title}」未在 ToolBox MCP 设置中启用，请先前往「设置 → MCP 服务」勾选放行`,
+      toolTitle: entry.info.title,
+      pluginName: entry.info.pluginName
+    }
+  }
+  if (!entry.info.requireConfirmation || args.previewOnly === true || args.dryRun === true) {
+    return {
+      ok: true,
+      needsConfirmation: false,
+      toolTitle: entry.info.title,
+      pluginName: entry.info.pluginName
+    }
+  }
+
+  const mergedInput: Record<string, unknown> = {
+    ...args,
+    ...(entry.tool.fixedInput ?? {}),
+    __mcp: {
+      exposedName: entry.info.exposedName,
+      toolName: entry.tool.name,
+      clientName
+    }
+  }
+  const pre = await buildConfirmationSummaryForTool(entry, args, mergedInput, clientName)
+  if (!pre.ok || !pre.summary) {
+    return {
+      ok: false,
+      needsConfirmation: false,
+      error: pre.validationError || '参数校验失败',
+      toolTitle: entry.info.title,
+      pluginName: entry.info.pluginName
+    }
+  }
+  return {
+    ok: true,
+    needsConfirmation: true,
+    summary: pre.summary,
+    toolTitle: entry.info.title,
+    pluginName: entry.info.pluginName
+  }
+}
+
+export async function callInternalMcpTool(
+  exposedName: string,
+  args: Record<string, unknown> = {},
+  clientName = '桌面宠物 (曼波)',
+  options?: { skipDialogConfirm?: boolean }
 ): Promise<PetMcpToolCallResult> {
   if (getCachedExternalPlugins().length === 0) {
     await scanExternalPlugins()
@@ -1217,7 +1293,7 @@ export async function callInternalMcpTool(
       durationMs: 0
     }
   }
-  const res = await executeResolvedTool(entry, args, clientName)
+  const res = await executeResolvedTool(entry, args, clientName, options)
   const textParts = (res.content ?? [])
     .map((item) => {
       if (item && typeof item === 'object' && 'type' in item) {

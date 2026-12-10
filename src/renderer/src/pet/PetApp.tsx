@@ -14,12 +14,23 @@ import type {
 import {
   runManboAgentHarness,
   type AgentStepRecord,
-  type DeliveredArtifact
+  type DeliveredArtifact,
+  type PendingToolConfirmation
 } from './agentHarness'
 import { AgentTraceCard, ArtifactStrip, RichAgentText } from './AgentMessageView'
 import { PET_EXPRESSIONS, PET_EXPRESSION_LIST } from './animations/faceController'
 import { PET_DANCE_META } from './animations/manboDanceLoader'
 import { ManboEngine } from './manboEngine'
+
+interface InlineConfirmCard {
+  id: string
+  title: string
+  message: string
+  detail: string
+  confirmLabel: string
+  cancelLabel: string
+  decision: 'pending' | 'approved' | 'rejected'
+}
 
 interface ChatItem {
   id: string
@@ -31,6 +42,7 @@ interface ChatItem {
   artifacts?: DeliveredArtifact[]
   totalDurationMs?: number
   memorySummary?: string
+  confirmCard?: InlineConfirmCard
 }
 
 const PAT_QUOTES = [
@@ -286,6 +298,7 @@ export function PetApp() {
   const [chatInput, setChatInput] = useState('')
   const [chatSending, setChatSending] = useState(false)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const pendingConfirmsRef = useRef<Map<string, (approved: boolean) => void>>(new Map())
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       id: 'welcome',
@@ -396,14 +409,76 @@ export function PetApp() {
     })
   }, [])
 
-  const abortCurrentRun = useCallback(() => {
-    abortControllerRef.current?.abort()
-  }, [])
-
   const setIgnoreMouse = useCallback((ignore: boolean, force = false) => {
     if (!force && lastIgnoreRef.current === ignore) return
     lastIgnoreRef.current = ignore
     window.toolbox.pet.setIgnoreMouseEvents(ignore)
+  }, [])
+
+  const resolveConfirmCard = useCallback((confirmId: string, approved: boolean) => {
+    const resolver = pendingConfirmsRef.current.get(confirmId)
+    if (resolver) {
+      pendingConfirmsRef.current.delete(confirmId)
+      resolver(approved)
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.confirmCard && m.confirmCard.id === confirmId
+          ? {
+              ...m,
+              confirmCard: {
+                ...m.confirmCard,
+                decision: approved ? 'approved' : 'rejected'
+              }
+            }
+          : m
+      )
+    )
+  }, [])
+
+  const requestInlineConfirmation = useCallback(
+    (req: PendingToolConfirmation): Promise<boolean> => {
+      cancelChatAutoHide()
+      setChatOpen(true)
+      setIgnoreMouse(false, true)
+      engineRef.current?.setExpression('starry', 30)
+      return new Promise<boolean>((resolve) => {
+        pendingConfirmsRef.current.set(req.id, resolve)
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `cfm_msg_${req.id}`,
+            role: 'assistant',
+            content: '',
+            confirmCard: {
+              id: req.id,
+              title: req.summary.title,
+              message: req.summary.message,
+              detail: req.summary.detail,
+              confirmLabel: req.summary.confirmLabel,
+              cancelLabel: req.summary.cancelLabel,
+              decision: 'pending'
+            }
+          }
+        ])
+      })
+    },
+    [cancelChatAutoHide, setIgnoreMouse]
+  )
+
+  const abortCurrentRun = useCallback(() => {
+    for (const [id, resolver] of Array.from(pendingConfirmsRef.current.entries())) {
+      pendingConfirmsRef.current.delete(id)
+      resolver(false)
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.confirmCard && m.confirmCard.decision === 'pending'
+          ? { ...m, confirmCard: { ...m.confirmCard, decision: 'rejected' } }
+          : m
+      )
+    )
+    abortControllerRef.current?.abort()
   }, [])
 
   const releaseHeldFiles = useCallback(() => {
@@ -985,7 +1060,7 @@ export function PetApp() {
       const allowMcp = configRef.current?.mcpEnabled !== false
       const maxHist = config?.aiMaxHistory ?? 12
       const historyForHarness = messages
-        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.confirmCard && m.content.trim())
         .slice(-maxHist)
         .map((m) => ({
           role: m.role as 'user' | 'assistant',
@@ -1019,7 +1094,8 @@ export function PetApp() {
           onStepsChange: (nextSteps) => setLiveSteps(nextSteps),
           onStatusChange: (st) => setActiveToolStatus(st),
           onPetReaction: applyToolCallsToPet,
-          onRefreshMcpTools: refreshMcpTools
+          onRefreshMcpTools: refreshMcpTools,
+          onRequestConfirmation: requestInlineConfirmation
         }
       )
 
@@ -1283,13 +1359,52 @@ export function PetApp() {
 
           <div ref={chatScrollRef} className="pet-chat-messages">
             {messages.map((m) => (
-              <div key={m.id} className={`pet-msg ${m.role}`}>
+              <div
+                key={m.id}
+                className={`pet-msg ${m.role} ${m.confirmCard ? 'has-confirm-card' : ''}`}
+              >
                 {m.attachedLabel && <div className="pet-msg-attached">{m.attachedLabel}</div>}
                 {m.reactionBadge && <div className="pet-msg-reaction">{m.reactionBadge}</div>}
                 {m.steps && m.steps.length > 0 && (
                   <AgentTraceCard steps={m.steps} totalDurationMs={m.totalDurationMs} />
                 )}
-                {m.role === 'assistant' ? <RichAgentText text={m.content} /> : <div>{m.content}</div>}
+                {m.confirmCard ? (
+                  <div className={`pet-confirm-card state-${m.confirmCard.decision}`}>
+                    <div className="pet-confirm-head">
+                      <span>🛡️ {m.confirmCard.title}</span>
+                      {m.confirmCard.decision === 'approved' && (
+                        <span className="pet-confirm-badge ok">✓ 已确认</span>
+                      )}
+                      {m.confirmCard.decision === 'rejected' && (
+                        <span className="pet-confirm-badge rejected">✕ 已取消</span>
+                      )}
+                    </div>
+                    <div className="pet-confirm-msg">{m.confirmCard.message}</div>
+                    <pre className="pet-confirm-detail">{m.confirmCard.detail}</pre>
+                    {m.confirmCard.decision === 'pending' && (
+                      <div className="pet-confirm-actions">
+                        <button
+                          type="button"
+                          className="pet-confirm-btn cancel"
+                          onClick={() => resolveConfirmCard(m.confirmCard!.id, false)}
+                        >
+                          ✕ {m.confirmCard.cancelLabel}
+                        </button>
+                        <button
+                          type="button"
+                          className="pet-confirm-btn ok"
+                          onClick={() => resolveConfirmCard(m.confirmCard!.id, true)}
+                        >
+                          ✓ {m.confirmCard.confirmLabel}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : m.role === 'assistant' ? (
+                  <RichAgentText text={m.content} />
+                ) : (
+                  <div>{m.content}</div>
+                )}
                 {m.artifacts && m.artifacts.length > 0 && <ArtifactStrip artifacts={m.artifacts} />}
               </div>
             ))}

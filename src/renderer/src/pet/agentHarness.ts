@@ -2,9 +2,18 @@ import type {
   AiChatMessage,
   AiToolCall,
   AiToolDefinition,
+  McpConfirmSummary,
   McpExposedToolInfo,
   PetDroppedFileInfo
 } from '@shared/types'
+
+export interface PendingToolConfirmation {
+  id: string
+  toolName: string
+  label: string
+  summary: Required<McpConfirmSummary>
+  args: Record<string, unknown>
+}
 
 export interface AgentStepRecord {
   id: string
@@ -41,6 +50,7 @@ export interface AgentHarnessCallbacks {
     calls: AiToolCall[]
   ) => Promise<{ badge?: string; appliedAnim: boolean; inlineReply?: string }>
   onRefreshMcpTools: () => Promise<McpExposedToolInfo[]>
+  onRequestConfirmation?: (req: PendingToolConfirmation) => Promise<boolean>
 }
 
 export interface AgentHarnessOptions {
@@ -239,7 +249,7 @@ function summarizeResult(text: string): string {
 
 function convertMcpToolsToAiDefs(mcpTools: McpExposedToolInfo[]): AiToolDefinition[] {
   return mcpTools.map((t) => {
-    const confirmTag = t.requireConfirmation ? '（执行前系统会自动弹窗由用户确认参数）' : ''
+    const confirmTag = t.requireConfirmation ? '（执行前会在对话内渲染带按钮的参数确认气泡，由用户确认后才真正执行）' : ''
     return {
       name: t.exposedName,
       description: `[ToolBox 插件 · ${t.pluginName}] ${t.title}：${t.description}${confirmTag}`.slice(0, 520),
@@ -276,7 +286,7 @@ function buildAgentSystemPrompt(
     const grouped = new Map<string, string[]>()
     for (const t of mcpTools) {
       const list = grouped.get(t.pluginName) ?? []
-      const flags = t.requireConfirmation ? '[需用户弹窗确认]' : t.readOnly ? '[只读]' : ''
+      const flags = t.requireConfirmation ? '[对话气泡确认后执行]' : t.readOnly ? '[只读]' : ''
       list.push(`  - \`${t.exposedName}\`（${t.title}${flags}）：${t.description.slice(0, 120)}`)
       grouped.set(t.pluginName, list)
     }
@@ -302,9 +312,9 @@ function buildAgentSystemPrompt(
 [核心 Agent 执行准则（必须严格遵守）]
 1. **立即行动，拒绝空口承诺**：只要工具清单中存在能完成用户目标的工具（如视频/图片生成、OCR、周报读取/生成/填写、待办、密码箱、文件中转、OSS、读写本机文件等），**第一轮就必须直接调用工具开工**！严禁回复“我先确认一下”“你再发一次开始生成”或假装没有工具通道。
 2. **异步任务必须全自动轮询到终态**：当创建或查询耗时任务（例如视频生成、模型渲染、上传处理）返回“排队中 / 生成中 / pending / running / processing / 预计还要 N 秒”时，**严禁提前回复“还在生成中，我等下再查”就结束对话**！你必须立刻调用 \`agent_wait\` 等待合理秒数（如 8~20 秒），等待结束后自动再次调用查询工具，循环直到任务达到最终状态（成功获得文件/链接，或明确失败）再统一向主人汇报！
-3. **多步链式协作**：允许并鼓励在一轮任务中连续调用多个工具形成完整闭环（例如：先 \`generate_range_report\` 生成今天日报 → 再 \`fill_daily_doc\` 填写；或先创建视频任务 → \`agent_wait\` → 查询完成 → 交付路径/链接）。
-4. **参数确认工具规范**：标注 [需用户弹窗确认] 的工具在真正写入前，ToolBox 会自动弹出桌面窗口请用户核对参数；若不确定参数也可以先使用 \`previewOnly: true\`（若支持）预览校验。
-5. **绝对诚实与精准交付**：未通过真实工具回执确认前，严禁编造任务成功、文件路径或 URL；交付成果时请把本地文件绝对路径或完整 URL 清楚写出，方便一键打开。若用户请求的能力确实没有任何已启用工具支持，明确告知缺少的工具并提示去「设置 → MCP 服务」开启。
+3. **严格尊重用户已指定/修改的内容，禁止重复生成覆盖**：当用户在对话中已经给出、删减、改写或确认了要填写的日报/周报内容（如“去掉某某那条”“按下面这段填”），**严禁再次调用 AI 生成类工具（如 \`generate_range_report\`）重新生成**！必须直接把最终确认好的多行文本（每条用真实换行符 \\n 分行）传入填写工具的 \`content\`（单日）或 \`dayContents\`（多日）参数。若需要同步修改共享草稿，请调用专门的草稿更新工具，**严禁在未调用工具的情况下声称“已更新共享草稿”**。
+4. **多步链式协作与内嵌确认**：允许连续调用多个工具形成闭环。标注 [对话气泡确认后执行] 的工具在调用后会自动在聊天流中渲染带「确认/取消」按钮的参数确认气泡，直接传入完整最终参数调用即可。
+5. **绝对诚实与精准交付**：未通过真实工具回执确认前，严禁编造任务成功、草稿已更新、文件路径或 URL；交付成果时把本地绝对路径或完整 URL 清楚写出。若确实缺少对应工具，明确说明并提示去「设置 → MCP 服务」开启。
 6. **3D 表演与工作并行**：你拥有 \`perform_pet_reaction\` 控制自己的 3D 表情（starry/happy/shy/smug/surprised/cry/dizzy/deadpan/sleepy/thinking）与动作（wave/dance/victory/jump/sit/sleep）。执行任务时可自然配合表情，但不要只做表情而不干正事。${mcpCatalogSection}`
 }
 
@@ -853,7 +863,7 @@ export async function runManboAgentHarness(
       steps.push(stepRec)
       callbacks.onStatusChange(
         toolInfo?.requireConfirmation
-          ? `等待你确认「${friendly}」参数...`
+          ? `正在校验「${friendly}」参数...`
           : `正在调用「${friendly}」...`
       )
       emitSteps()
@@ -875,7 +885,100 @@ export async function runManboAgentHarness(
         continue
       }
 
-      const mcpRes = await window.toolbox.pet.callMcpTool(tc.name, args)
+      // Inline chat-bubble confirmation flow for tools declaring requireConfirmation
+      let skipDialogConfirm = false
+      if (
+        toolInfo?.requireConfirmation &&
+        args.previewOnly !== true &&
+        args.dryRun !== true &&
+        callbacks.onRequestConfirmation
+      ) {
+        const pre = await window.toolbox.pet.preflightMcpTool(tc.name, args)
+        if (!pre.ok) {
+          const errMsg = pre.error || '参数校验失败'
+          stepRec.durationMs = Date.now() - callStart
+          stepRec.status = 'error'
+          stepRec.resultSummary = summarizeResult(errMsg)
+          stepRec.resultRaw = errMsg
+          badges.push(`⚠️ ${toolInfo.title} 失败`)
+          emitSteps()
+          toolResultMessages.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.name,
+            content: JSON.stringify({
+              ok: false,
+              plugin: toolInfo.pluginName,
+              tool: toolInfo.title,
+              error: errMsg
+            })
+          })
+          continue
+        }
+        if (pre.needsConfirmation && pre.summary) {
+          callbacks.onStatusChange(`请在上方确认气泡中核对「${friendly}」参数...`)
+          const confirmReq: PendingToolConfirmation = {
+            id: `cfm_${Date.now()}_${steps.length}`,
+            toolName: tc.name,
+            label: friendly,
+            summary: {
+              title: pre.summary.title || `确认执行：${friendly}`,
+              message: pre.summary.message || `请核对以下参数后点击确认执行：`,
+              detail: pre.summary.detail || JSON.stringify(args, null, 2),
+              confirmLabel: pre.summary.confirmLabel || '确认执行',
+              cancelLabel: pre.summary.cancelLabel || '取消'
+            },
+            args
+          }
+          const approved = await new Promise<boolean>((resolve) => {
+            if (options.signal.aborted) {
+              resolve(false)
+              return
+            }
+            let settled = false
+            const done = (val: boolean) => {
+              if (settled) return
+              settled = true
+              options.signal.removeEventListener('abort', onAbort)
+              resolve(val)
+            }
+            const onAbort = () => done(false)
+            options.signal.addEventListener('abort', onAbort, { once: true })
+            callbacks.onRequestConfirmation!(confirmReq).then(done).catch(() => done(false))
+          })
+
+          if (!approved) {
+            stepRec.durationMs = Date.now() - callStart
+            stepRec.status = 'aborted'
+            stepRec.resultSummary = '用户已取消执行'
+            emitSteps()
+            if (options.signal.aborted) break
+            const cancelErr =
+              '用户在对话确认气泡中取消了本次执行，操作未运行。请礼貌询问主人需要修改哪些参数或内容。'
+            toolResultMessages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: false,
+                cancelledByUser: true,
+                plugin: toolInfo.pluginName,
+                tool: toolInfo.title,
+                error: cancelErr
+              })
+            })
+            continue
+          }
+          skipDialogConfirm = true
+          callbacks.onStatusChange(`已确认，正在执行「${friendly}」...`)
+        }
+      }
+
+      const mcpRes = await window.toolbox.pet.callMcpTool(
+        tc.name,
+        args,
+        skipDialogConfirm ? { skipDialogConfirm: true } : undefined
+      )
       const pluginLabel = mcpRes.pluginName || toolInfo?.pluginName || 'MCP'
       const titleLabel = mcpRes.toolTitle || toolInfo?.title || tc.name
       const rawText = mcpRes.text || (mcpRes.ok ? '执行成功' : mcpRes.error || '执行失败')

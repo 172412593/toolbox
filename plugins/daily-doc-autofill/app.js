@@ -181,7 +181,9 @@ async function loadSharedDraft(notify = false) {
       const sc = res.result.savedConfig
       if (!$('docUrl').value.trim() && sc.docUrl) $('docUrl').value = sc.docUrl
       if (!$('userName').value.trim() && sc.userName) $('userName').value = sc.userName
-      if ($('docUrl').value.trim() && !sc.docUrl) {
+      const curUrl = $('docUrl').value.trim()
+      const curName = $('userName').value.trim()
+      if ((curUrl && curUrl !== (sc.docUrl || '')) || (curName && curName !== (sc.userName || ''))) {
         persistCfg(true)
       }
     } else if ($('docUrl').value.trim() || $('userName').value.trim()) {
@@ -312,7 +314,10 @@ $('customTargetSelector').value = cfg.customTargetSelector || ''
   'loginWaitSec',
   'editorSelector',
   'customTargetSelector'
-].forEach((id) => $(id).addEventListener('change', persistCfg))
+].forEach((id) => {
+  $(id).addEventListener('change', () => persistCfg(true))
+  $(id).addEventListener('input', () => persistCfg(true))
+})
 
 $('importDraftBtn').onclick = () => loadSharedDraft(true)
 $('selectTodayBtn').onclick = () => {

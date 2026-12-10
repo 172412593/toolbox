@@ -470,6 +470,87 @@ def handle_save_draft(payload: dict) -> dict:
     return {"sharedDraftPath": saved, "ok": True}
 
 
+def handle_update_draft(payload: dict) -> dict:
+    """Update specific date(s) inside the shared weekly report draft directly (no LLM call)."""
+    raw_content = str(payload.get("content") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if "\\n" in raw_content and "\n" not in raw_content:
+        raw_content = raw_content.replace("\\n", "\n").strip()
+    raw_by_day = payload.get("dayContents") if isinstance(payload.get("dayContents"), dict) else {}
+
+    try:
+        r_info = resolve_date_range(
+            range_mode=str(payload.get("range") or "today"),
+            date_str=str(payload.get("date") or ""),
+            start_date_str=str(payload.get("startDate") or ""),
+            end_date_str=str(payload.get("endDate") or ""),
+            week_offset=int(payload.get("weekOffset") or 0),
+            days_filter=payload.get("days") if isinstance(payload.get("days"), list) else None,
+        )
+    except ValueError as exc:
+        die(str(exc))
+
+    updates_by_date: dict[str, dict] = {}
+
+    def make_day_entry(iso: str, text: str) -> dict:
+        d = parse_iso_date(iso)
+        dk = DAY_KEYS[d.weekday()] if d else ""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        return {
+            "date": iso,
+            "dayKey": dk,
+            "label": DAY_LABELS.get(dk, ""),
+            "items": [re.sub(r"^\d+[.、)\s]+", "", ln).strip() for ln in lines],
+            "summary": "\n".join(lines),
+        }
+
+    if raw_by_day:
+        day_dates = r_info["dayDates"]
+        alias_to_key = {
+            "mon": "mon", "周一": "mon", "星期一": "mon",
+            "tue": "tue", "周二": "tue", "星期二": "tue",
+            "wed": "wed", "周三": "wed", "星期三": "wed",
+            "thu": "thu", "周四": "thu", "星期四": "thu",
+            "fri": "fri", "周五": "fri", "星期五": "fri",
+        }
+        for k, v in raw_by_day.items():
+            txt = str(v or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+            if "\\n" in txt and "\n" not in txt:
+                txt = txt.replace("\\n", "\n").strip()
+            k_str = str(k or "").strip()
+            pd = parse_iso_date(k_str)
+            if pd is not None:
+                iso = pd.isoformat()
+            else:
+                dk = alias_to_key.get(k_str.lower()) or alias_to_key.get(k_str)
+                iso = day_dates.get(dk, "") if dk else ""
+            if iso:
+                updates_by_date[iso] = make_day_entry(iso, txt)
+    elif raw_content:
+        target_dates = r_info["targetDates"]
+        if len(target_dates) != 1:
+            die("更新单段 content 时请指定单日（如 range='today' 或 date='YYYY-MM-DD'），多日请使用 dayContents。")
+        updates_by_date[target_dates[0]] = make_day_entry(target_dates[0], raw_content)
+    else:
+        die("请传入要写入草稿的 content（单日）或 dayContents（多日）文本。")
+
+    highlight = str(payload.get("highlight") or "").strip()
+    merged_draft, draft_path = merge_range_into_shared_draft(
+        updates_by_date,
+        r_info["dayDates"],
+        highlight,
+        [],
+        "manual-edit",
+        0,
+    )
+    return {
+        "ok": True,
+        "updatedDates": sorted(updates_by_date.keys()),
+        "byDate": updates_by_date,
+        "days": merged_draft.get("days"),
+        "sharedDraftPath": draft_path,
+    }
+
+
 def handle_save_config(payload: dict) -> dict:
     saved = save_config(payload)
     return {"ok": True, "configPath": str(CONFIG_PATH), "savedConfig": saved}
@@ -899,6 +980,8 @@ def main() -> None:
         result = handle_analyze(payload)
     elif action == "save_draft":
         result = handle_save_draft(payload)
+    elif action == "update_draft":
+        result = handle_update_draft(payload)
     elif action == "save_config":
         result = handle_save_config(payload)
     elif action == "range_records":

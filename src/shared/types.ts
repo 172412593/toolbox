@@ -340,6 +340,23 @@ export interface PetDroppedFileInfo {
   previewText?: string
 }
 
+export interface McpConfirmSummary {
+  title?: string
+  message?: string
+  detail?: string
+  confirmLabel?: string
+  cancelLabel?: string
+}
+
+export interface PetMcpPreflightResult {
+  ok: boolean
+  needsConfirmation: boolean
+  summary?: McpConfirmSummary
+  error?: string
+  toolTitle?: string
+  pluginName?: string
+}
+
 export interface PetMcpToolCallResult {
   ok: boolean
   text: string
@@ -1045,9 +1062,14 @@ export interface ToolboxAPI {
     ) => Promise<PetFileReadResult>
     listDirectory: (dirPath: string, limit?: number) => Promise<PetDirListResult>
     listMcpTools: () => Promise<McpExposedToolInfo[]>
-    callMcpTool: (
+    preflightMcpTool: (
       exposedName: string,
       args?: Record<string, unknown>
+    ) => Promise<PetMcpPreflightResult>
+    callMcpTool: (
+      exposedName: string,
+      args?: Record<string, unknown>,
+      options?: { skipDialogConfirm?: boolean }
     ) => Promise<PetMcpToolCallResult>
     openMainSettings: (tab?: 'pet' | 'ai' | 'mcp') => Promise<void>
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void

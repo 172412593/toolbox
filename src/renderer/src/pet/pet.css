@@ -838,6 +838,143 @@ body,
   color: #fde68a;
 }
 
+/* Inline Interactive Parameter Confirmation Bubble */
+.pet-msg.has-confirm-card {
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.pet-confirm-card {
+  border-radius: 11px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.14), rgba(18, 18, 25, 0.94));
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.pet-confirm-card.state-approved {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(16, 185, 129, 0.09);
+}
+
+.pet-confirm-card.state-rejected {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  opacity: 0.78;
+}
+
+.pet-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.pet-confirm-card.state-approved .pet-confirm-head {
+  color: #6ee7b7;
+}
+
+.pet-confirm-card.state-rejected .pet-confirm-head {
+  color: #a1a1aa;
+}
+
+.pet-confirm-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+
+.pet-confirm-badge.ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.pet-confirm-badge.rejected {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.pet-confirm-msg {
+  font-size: 11px;
+  color: #e4e4e7;
+  line-height: 1.45;
+}
+
+.pet-confirm-detail {
+  margin: 0;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.4);
+  color: #f4f4f6;
+  font-family: 'Segoe UI Variable Text', 'Microsoft YaHei UI', ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 148px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.pet-confirm-detail::-webkit-scrollbar {
+  width: 4px;
+}
+.pet-confirm-detail::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 99px;
+}
+
+.pet-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.pet-confirm-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, transform 0.08s;
+}
+
+.pet-confirm-btn.cancel {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d4d4d8;
+}
+
+.pet-confirm-btn.cancel:hover {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.2);
+  color: #fecaca;
+}
+
+.pet-confirm-btn.ok {
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #09090b;
+}
+
+.pet-confirm-btn.ok:hover {
+  filter: brightness(1.08);
+}
+
 @keyframes pet-pulse {
   0%,
   100% {

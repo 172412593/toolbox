@@ -2,7 +2,7 @@
   "id": "ext-daily-doc-autofill",
   "name": "文档日报自动填写",
   "description": "一键读取周报草稿，使用本机 Edge/Chrome 持久化登录态打开自研文档平台，精准定位姓名与周几区块（支持仅高亮预览不写入与自动保存编辑器安全填入）",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "category": "utility",
   "runtime": "python",
   "icon": "Wand2",
@@ -34,7 +34,7 @@
     {
       "name": "fill_daily_doc",
       "title": "按时间范围自动填写在线周报文档",
-      "description": "使用本机 Edge/Chrome 持久化登录态打开在线周报文档，按选定时间范围（仅当天 today、昨天 yesterday、整周 week、指定周几 days 或起止日期 startDate~endDate）自动将日报填入对应区块。重要：可先传 previewOnly=true 校验并向用户展示完整参数；实际执行写入前系统会自动弹出参数确认框，经用户确认后才会启动浏览器写入。",
+      "description": "使用本机 Edge/Chrome 持久化登录态打开在线周报文档，按选定时间范围（仅当天 today、昨天 yesterday、整周 week、指定周几 days 或起止日期 startDate~endDate）自动将日报填入对应区块。重要规则：1) 如果用户在对话中已经提供、修改或删减了要填写的日报内容，必须直接把最终确认的多行文本（每条用真实换行符 \\n 分隔）传入 content 或 dayContents，严禁重新调用 AI 生成工具覆盖用户的修改！2) 真正写入前会在对话内展示带按钮的参数确认气泡，经用户点击确认后才启动浏览器填写。",
       "inputSchema": {
         "type": "object",
         "properties": {

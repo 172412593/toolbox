@@ -254,8 +254,13 @@ const api: ToolboxAPI = {
     listDirectory: (dirPath: string, limit?: number) =>
       ipcRenderer.invoke('pet:listDirectory', dirPath, limit),
     listMcpTools: () => ipcRenderer.invoke('pet:listMcpTools'),
-    callMcpTool: (exposedName: string, args?: Record<string, unknown>) =>
-      ipcRenderer.invoke('pet:callMcpTool', exposedName, args),
+    preflightMcpTool: (exposedName: string, args?: Record<string, unknown>) =>
+      ipcRenderer.invoke('pet:preflightMcpTool', exposedName, args),
+    callMcpTool: (
+      exposedName: string,
+      args?: Record<string, unknown>,
+      options?: { skipDialogConfirm?: boolean }
+    ) => ipcRenderer.invoke('pet:callMcpTool', exposedName, args, options),
     openMainSettings: (tab?: 'pet' | 'ai' | 'mcp') =>
       ipcRenderer.invoke('pet:openMainSettings', tab),
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => {

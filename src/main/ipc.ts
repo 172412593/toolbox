@@ -95,6 +95,7 @@ import {
   initMcpService,
   listEnabledInternalMcpTools,
   notifyMcpPluginsChanged,
+  preflightInternalMcpTool,
   setMcpPluginToolsEnabled,
   setMcpToolEnabled,
   testMcpTool,
@@ -946,9 +947,26 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   })
 
   ipcMain.handle(
-    'pet:callMcpTool',
+    'pet:preflightMcpTool',
     (_e, exposedName: string, args?: Record<string, unknown>) => {
-      return callInternalMcpTool(String(exposedName || ''), args || {}, '桌面宠物 (曼波)')
+      return preflightInternalMcpTool(String(exposedName || ''), args || {}, '桌面宠物 (曼波)')
+    }
+  )
+
+  ipcMain.handle(
+    'pet:callMcpTool',
+    (
+      _e,
+      exposedName: string,
+      args?: Record<string, unknown>,
+      options?: { skipDialogConfirm?: boolean }
+    ) => {
+      return callInternalMcpTool(
+        String(exposedName || ''),
+        args || {},
+        '桌面宠物 (曼波)',
+        options?.skipDialogConfirm ? { skipDialogConfirm: true } : undefined
+      )
     }
   )
 
