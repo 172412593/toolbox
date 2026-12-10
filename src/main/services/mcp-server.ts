@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import crypto from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
@@ -163,6 +163,7 @@ function resolveAllDeclaredTools(): ResolvedToolEntry[] {
       const exposedName = buildExposedToolName(plugin.id, tool.name, usedNames)
       const readOnly = Boolean(tool.readOnly)
       const destructive = Boolean(tool.destructive)
+      const requireConfirmation = Boolean(tool.requireConfirmation)
       // Safe-by-default: read-only tools default ON, write/destructive tools require explicit opt-in
       const defaultEnabled = readOnly && !destructive
       const override = cfg.toolOverrides[exposedName]
@@ -183,6 +184,7 @@ function resolveAllDeclaredTools(): ResolvedToolEntry[] {
           inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
           readOnly,
           destructive,
+          requireConfirmation,
           timeoutMs: tool.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           enabled,
           defaultEnabled
@@ -368,6 +370,117 @@ function formatResultAsMcpContent(
   return [{ type: 'text', text: trimmedStdout || 'OK' }]
 }
 
+interface McpConfirmSummary {
+  title?: string
+  message?: string
+  detail?: string
+  confirmLabel?: string
+  cancelLabel?: string
+}
+
+async function promptUserConfirmationForTool(
+  entry: ResolvedToolEntry,
+  args: Record<string, unknown>,
+  mergedInput: Record<string, unknown>,
+  clientName?: string
+): Promise<{ approved: boolean; validationError?: string }> {
+  // Read-only parameter preview or browser highlight dryRun do not write anything; skip popup
+  if (args.previewOnly === true || args.dryRun === true) {
+    return { approved: true }
+  }
+
+  let summary: McpConfirmSummary | null = null
+
+  // Two-phase preflight: ask the plugin to resolve defaults/drafts & validate parameters first
+  // so the confirmation dialog shows the exact URL, dates, and content that will be executed.
+  const preflightRunId = `mcp_preflight_${entry.plugin.id}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`
+  try {
+    let preflightTimer: ReturnType<typeof setTimeout> | null = null
+    const preflightPromise = runExternalPlugin(
+      {
+        pluginId: entry.plugin.id,
+        runId: preflightRunId,
+        input: { ...mergedInput, __mcpConfirmPreview: true },
+        engine: 'auto',
+        scriptOverride: entry.tool.script
+      },
+      () => undefined
+    )
+    const preRes = await new Promise<Awaited<typeof preflightPromise>>((resolve) => {
+      preflightTimer = setTimeout(() => {
+        cancelRun(preflightRunId)
+      }, 15_000)
+      preflightPromise.then(resolve).catch((err) => {
+        resolve({
+          runId: preflightRunId,
+          ok: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: err instanceof Error ? err.message : String(err)
+        })
+      })
+    })
+    if (preflightTimer) clearTimeout(preflightTimer)
+
+    if (!preRes.ok) {
+      const errText = preRes.error || preRes.stderr.trim() || '参数校验失败'
+      return { approved: false, validationError: errText }
+    }
+    if (preRes.result && typeof preRes.result === 'object' && !Array.isArray(preRes.result)) {
+      const rec = preRes.result as Record<string, unknown>
+      if (rec.__mcpConfirmSummary && typeof rec.__mcpConfirmSummary === 'object') {
+        summary = rec.__mcpConfirmSummary as McpConfirmSummary
+      }
+    }
+  } catch {
+    // Fall back to raw parameter summary if preflight failed unexpectedly
+  }
+
+  const callerLabel = clientName || '外部 AI'
+  const title = summary?.title || `确认执行：${entry.plugin.name} · ${entry.info.title}`
+  const message =
+    summary?.message || `「${callerLabel}」请求执行插件操作「${entry.info.title}」，请核对参数后确认：`
+  let detail =
+    summary?.detail ||
+    (() => {
+      try {
+        return JSON.stringify(args, null, 2)
+      } catch {
+        return String(args)
+      }
+    })()
+  if (detail.length > 2600) {
+    detail = `${detail.slice(0, 2600)}\n...(内容过长已截断，共 ${detail.length} 字)`
+  }
+  const cancelLabel = summary?.cancelLabel || '取消执行'
+  const confirmLabel = summary?.confirmLabel || '确认执行'
+
+  // Attach to visible normal main window if focused, otherwise open as top-level system dialog
+  // so it always surfaces clearly even when ToolBox is minimized to tray or invoked from Manbo/IDE.
+  const focusedWin = BrowserWindow.getFocusedWindow()
+  const parentWin =
+    focusedWin && !focusedWin.isDestroyed() && focusedWin.isVisible() && !focusedWin.isAlwaysOnTop()
+      ? focusedWin
+      : undefined
+
+  const dialogOpts: Electron.MessageBoxOptions = {
+    type: 'question',
+    buttons: [cancelLabel, confirmLabel],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title,
+    message,
+    detail
+  }
+  const choice = parentWin
+    ? await dialog.showMessageBox(parentWin, dialogOpts)
+    : await dialog.showMessageBox(dialogOpts)
+
+  return { approved: choice.response === 1 }
+}
+
 async function executeResolvedTool(
   entry: ResolvedToolEntry,
   args: Record<string, unknown>,
@@ -399,6 +512,35 @@ async function executeResolvedTool(
   const timeoutMs = entry.info.timeoutMs
 
   try {
+    if (entry.info.requireConfirmation) {
+      const confirmRes = await promptUserConfirmationForTool(entry, args, mergedInput, clientName)
+      if (!confirmRes.approved) {
+        const durationMs = Date.now() - startTime
+        const error =
+          confirmRes.validationError ||
+          '用户已取消此次参数确认，操作未执行。请向用户确认或调整参数后再试。'
+        pushLog({
+          id: runId,
+          timestamp: Date.now(),
+          exposedName: entry.info.exposedName,
+          pluginId: entry.plugin.id,
+          pluginName: entry.plugin.name,
+          ok: false,
+          durationMs,
+          argsSummary: summarizeValue(args),
+          error,
+          clientName
+        })
+        return {
+          ok: false,
+          durationMs,
+          content: [{ type: 'text', text: error }],
+          error
+        }
+      }
+      mergedInput.__mcpConfirmed = true
+    }
+
     const runPromise = runExternalPlugin(
       {
         pluginId: entry.plugin.id,

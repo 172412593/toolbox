@@ -353,6 +353,7 @@ function normalizeMcpTools(
       script,
       readOnly: typeof rec.readOnly === 'boolean' ? rec.readOnly : false,
       destructive: typeof rec.destructive === 'boolean' ? rec.destructive : false,
+      requireConfirmation: typeof rec.requireConfirmation === 'boolean' ? rec.requireConfirmation : false,
       timeoutMs
     })
   }

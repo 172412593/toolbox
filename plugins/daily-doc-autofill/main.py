@@ -8,6 +8,7 @@
 import datetime as dt
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -21,9 +22,18 @@ for _s in (sys.stdin, sys.stdout, sys.stderr):
         pass
 
 SHARED_DRAFT_PATH = Path(tempfile.gettempdir()) / "toolbox-weekly-report-latest.json"
-PROFILE_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "tool-box" / "daily-autofill-browser-profile"
+APP_DATA_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "tool-box"
+PROFILE_DIR = APP_DATA_DIR / "daily-autofill-browser-profile"
+CONFIG_PATH = APP_DATA_DIR / "daily-autofill-config.json"
 
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri"]
+DAY_LABELS: dict[str, str] = {
+    "mon": "周一",
+    "tue": "周二",
+    "wed": "周三",
+    "thu": "周四",
+    "fri": "周五",
+}
 DAY_ALIASES: dict[str, list[str]] = {
     "mon": ["周一", "星期一", "周1", "礼拜一", "Monday", "Mon"],
     "tue": ["周二", "星期二", "周2", "礼拜二", "Tuesday", "Tue"],
@@ -31,6 +41,56 @@ DAY_ALIASES: dict[str, list[str]] = {
     "thu": ["周四", "星期四", "周4", "礼拜四", "Thursday", "Thu"],
     "fri": ["周五", "星期五", "周5", "礼拜五", "Friday", "Fri"],
 }
+CONFIG_FIELDS = (
+    "docUrl",
+    "userName",
+    "layoutMode",
+    "browser",
+    "inputMethod",
+    "afterFill",
+    "loginWaitSec",
+    "editorSelector",
+    "customTargetSelector",
+)
+
+
+def load_saved_config() -> dict[str, Any]:
+    if not CONFIG_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(CONFIG_PATH.read_text("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(patch: dict[str, Any]) -> dict[str, Any]:
+    cur = load_saved_config()
+    changed = False
+    for key in CONFIG_FIELDS:
+        if key not in patch:
+            continue
+        val = patch.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if key in ("docUrl", "userName") and not cleaned:
+                continue
+            if cur.get(key) != cleaned:
+                cur[key] = cleaned
+                changed = True
+        else:
+            if cur.get(key) != val:
+                cur[key] = val
+                changed = True
+    if changed or not CONFIG_PATH.is_file():
+        try:
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG_PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    return cur
 
 
 def log(msg: str) -> None:
@@ -43,18 +103,63 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def get_today_info() -> dict[str, Any]:
+def get_today_info(week_offset: int = 0) -> dict[str, Any]:
     now = dt.datetime.now().astimezone()
     wd = now.weekday()
     today_key = DAY_KEYS[wd] if wd < 5 else "fri"
-    monday = now.date() - dt.timedelta(days=wd)
+    monday = now.date() - dt.timedelta(days=wd) + dt.timedelta(days=week_offset * 7)
     day_dates = {DAY_KEYS[i]: (monday + dt.timedelta(days=i)).isoformat() for i in range(5)}
     return {
         "todayDate": now.date().isoformat(),
         "todayKey": today_key,
+        "todayWeekday": wd,
         "isWeekend": wd >= 5,
         "dayDates": day_dates,
     }
+
+
+def parse_iso_date(raw: Any) -> dt.date | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", s)
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def normalize_day_token(token: Any) -> tuple[str | None, str | None]:
+    """Return (dayKey, explicitIsoDate) for mon..fri / 周一..周五 / YYYY-MM-DD / today / yesterday."""
+    s = str(token or "").strip()
+    if not s:
+        return None, None
+    low = s.lower()
+    today = dt.datetime.now().astimezone().date()
+    if low in ("today", "今天", "今日", "当天"):
+        wd = today.weekday()
+        return (DAY_KEYS[wd] if wd < 5 else None), today.isoformat()
+    if low in ("yesterday", "昨天", "昨日"):
+        y = today - dt.timedelta(days=1)
+        wd = y.weekday()
+        return (DAY_KEYS[wd] if wd < 5 else None), y.isoformat()
+
+    d = parse_iso_date(s)
+    if d is not None:
+        wd = d.weekday()
+        return (DAY_KEYS[wd] if wd < 5 else None), d.isoformat()
+
+    if low in DAY_KEYS:
+        return low, None
+    digit_map = {"1": "mon", "2": "tue", "3": "wed", "4": "thu", "5": "fri"}
+    if low in digit_map:
+        return digit_map[low], None
+    for dk, aliases in DAY_ALIASES.items():
+        if any(low == a.lower() for a in aliases):
+            return dk, None
+    return None, None
 
 
 def date_aliases_for(iso_date: str) -> list[str]:
@@ -546,20 +651,32 @@ def wait_for_user_close(context, keep_open_sec: int) -> None:
         time.sleep(0.6)
 
 
-def handle_load_draft() -> dict:
-    today = get_today_info()
-    draft = None
+def load_shared_draft_file() -> dict[str, Any] | None:
     if SHARED_DRAFT_PATH.is_file():
         try:
-            draft = json.loads(SHARED_DRAFT_PATH.read_text("utf-8"))
+            data = json.loads(SHARED_DRAFT_PATH.read_text("utf-8"))
+            return data if isinstance(data, dict) else None
         except Exception:
-            draft = None
+            return None
+    return None
+
+
+def handle_load_draft() -> dict:
+    today = get_today_info()
+    draft = load_shared_draft_file()
     return {
         **today,
         "sharedDraftPath": str(SHARED_DRAFT_PATH),
         "profileDir": str(PROFILE_DIR),
+        "configPath": str(CONFIG_PATH),
+        "savedConfig": load_saved_config(),
         "draft": draft,
     }
+
+
+def handle_save_config(payload: dict) -> dict:
+    saved = save_config(payload)
+    return {"ok": True, "configPath": str(CONFIG_PATH), "savedConfig": saved}
 
 
 def handle_login_session(payload: dict) -> dict:
@@ -568,6 +685,7 @@ def handle_login_session(payload: dict) -> dict:
     doc_url = str(payload.get("docUrl") or "").strip()
     if not doc_url:
         die("请先填写日报文档链接 URL")
+    save_config(payload)
     browser = str(payload.get("browser") or "auto")
     wait_sec = int(payload.get("waitSec") or 300)
 
@@ -652,6 +770,7 @@ def handle_preview_or_fill(payload: dict, dry_run: bool) -> dict:
         die("请填写你在文档中的姓名（用于定位填写区域）")
     if not tasks:
         die("没有待定位或填写的日期内容")
+    save_config(payload)
 
     results = []
     with sync_playwright() as pw:
@@ -829,6 +948,308 @@ def handle_preview_or_fill(payload: dict, dry_run: bool) -> dict:
     return {"ok": any(r.get("ok") for r in results), "dryRun": dry_run, "results": results}
 
 
+def extract_draft_text_for_day(draft: dict[str, Any] | None, dk: str, iso_date: str) -> str:
+    if not isinstance(draft, dict):
+        return ""
+    # Priority 1: exact date match inside draft.byDate (written by range_report v1.2+)
+    by_date = draft.get("byDate")
+    if isinstance(by_date, dict) and iso_date and isinstance(by_date.get(iso_date), dict):
+        entry = by_date[iso_date]
+        summary = str(entry.get("summary") or "").strip()
+        if summary:
+            return summary
+        items = [str(x).strip() for x in (entry.get("items") or []) if str(x).strip()]
+        if items:
+            return "\n".join(f"{i}. {t}" for i, t in enumerate(items, start=1))
+
+    # Priority 2: draft.days[dk] (only when date matches or draft has no conflicting date)
+    days_map = draft.get("days")
+    if isinstance(days_map, dict) and isinstance(days_map.get(dk), dict):
+        d_obj = days_map[dk]
+        draft_date = str(d_obj.get("date") or "").strip()
+        if not iso_date or not draft_date or draft_date == iso_date:
+            summary = str(d_obj.get("summary") or "").strip()
+            if summary:
+                return summary
+            items = [str(x).strip() for x in (d_obj.get("items") or []) if str(x).strip()]
+            if items:
+                return "\n".join(f"{i}. {t}" for i, t in enumerate(items, start=1))
+    return ""
+
+
+def resolve_mcp_fill_plan(payload: dict[str, Any]) -> dict[str, Any]:
+    saved = load_saved_config()
+    draft = load_shared_draft_file()
+
+    def pick_str(key: str, default: str = "") -> str:
+        raw = payload.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        sv = saved.get(key)
+        if isinstance(sv, str) and sv.strip():
+            return sv.strip()
+        return default
+
+    doc_url = pick_str("docUrl")
+    user_name = pick_str("userName")
+    layout_mode = pick_str("layoutMode", "auto")
+    browser = pick_str("browser", "auto")
+    input_method = pick_str("inputMethod", "insert_text")
+    after_fill = pick_str("afterFill", "auto_close")
+    editor_selector = pick_str("editorSelector", "")
+    custom_target_selector = pick_str("customTargetSelector", "")
+    raw_wait = payload.get("loginWaitSec")
+    if raw_wait is None:
+        raw_wait = saved.get("loginWaitSec", 120)
+    login_wait_sec = max(10, int(raw_wait or 120))
+
+    dry_run = bool(payload.get("dryRun", False))
+    preview_only = bool(payload.get("previewOnly", False))
+    use_shared_draft = bool(payload.get("useSharedDraft", True))
+    week_offset = int(payload.get("weekOffset") or 0)
+
+    range_mode = str(payload.get("range") or "").strip().lower()
+    single_date = parse_iso_date(payload.get("date"))
+    start_date = parse_iso_date(payload.get("startDate"))
+    end_date = parse_iso_date(payload.get("endDate"))
+    raw_days = payload.get("days") if isinstance(payload.get("days"), list) else []
+
+    if range_mode == "last_week" and week_offset == 0:
+        week_offset = -1
+    today_info = get_today_info(week_offset)
+    day_dates: dict[str, str] = dict(today_info["dayDates"])
+    today_date = dt.datetime.now().astimezone().date()
+
+    # Build ordered list of target (dayKey, isoDate) slots
+    target_slots: list[tuple[str, str]] = []
+    range_label = ""
+
+    if single_date is not None:
+        wd = single_date.weekday()
+        if wd >= 5:
+            die(f"指定日期 {single_date.isoformat()} 为周末，在线周报通常只包含周一至周五，请指定工作日日期或传入 days。")
+        dk = DAY_KEYS[wd]
+        target_slots = [(dk, single_date.isoformat())]
+        range_label = f"指定日期（{DAY_LABELS[dk]} {single_date.isoformat()}）"
+    elif start_date is not None or end_date is not None:
+        s_d = start_date or end_date
+        e_d = end_date or start_date
+        assert s_d is not None and e_d is not None
+        if s_d > e_d:
+            s_d, e_d = e_d, s_d
+        if (e_d - s_d).days > 14:
+            die("单次自动填写的日期范围不能超过 14 天，请缩小时间范围后重试。")
+        cur_d = s_d
+        seen_keys: set[str] = set()
+        while cur_d <= e_d:
+            wd = cur_d.weekday()
+            if wd < 5:
+                dk = DAY_KEYS[wd]
+                if dk not in seen_keys:
+                    seen_keys.add(dk)
+                    target_slots.append((dk, cur_d.isoformat()))
+            cur_d += dt.timedelta(days=1)
+        range_label = f"自定义日期范围（{s_d.isoformat()} 至 {e_d.isoformat()}）"
+    elif raw_days:
+        seen_keys = set()
+        for tok in raw_days:
+            dk, explicit_iso = normalize_day_token(tok)
+            if dk and dk not in seen_keys:
+                seen_keys.add(dk)
+                target_slots.append((dk, explicit_iso or day_dates.get(dk, "")))
+        range_label = "指定工作日（" + "、".join(DAY_LABELS[k] for k, _ in target_slots) + "）"
+    elif range_mode in ("week", "this_week", "last_week", "all"):
+        target_slots = [(dk, day_dates[dk]) for dk in DAY_KEYS]
+        prefix = "上周" if week_offset == -1 else ("本周" if week_offset == 0 else f"第 {week_offset:+d} 周")
+        range_label = f"{prefix}全部工作日（{day_dates['mon']} 至 {day_dates['fri']}）"
+    elif range_mode in ("yesterday", "昨天"):
+        y = today_date - dt.timedelta(days=1)
+        if y.weekday() >= 5:
+            die(f"昨天（{y.isoformat()}）是周末，请指定工作日 date 或 range='week'。")
+        dk = DAY_KEYS[y.weekday()]
+        target_slots = [(dk, y.isoformat())]
+        range_label = f"昨天（{DAY_LABELS[dk]} {y.isoformat()}）"
+    else:
+        # Default: today (if weekend, fall back to Friday of this week when content exists)
+        if today_date.weekday() < 5:
+            dk = DAY_KEYS[today_date.weekday()]
+            target_slots = [(dk, today_date.isoformat())]
+            range_label = f"今天（{DAY_LABELS[dk]} {today_date.isoformat()}）"
+        else:
+            dk = "fri"
+            target_slots = [(dk, day_dates["fri"])]
+            range_label = f"本周五（周末默认对应周五 {day_dates['fri']}）"
+
+    if not target_slots:
+        die("所选时间范围内没有有效的工作日（周一至周五），请检查 range / days / startDate / endDate 参数。")
+
+    # Normalize explicit per-day content overrides
+    raw_day_contents = payload.get("dayContents") if isinstance(payload.get("dayContents"), dict) else {}
+    explicit_by_key: dict[str, str] = {}
+    explicit_by_date: dict[str, str] = {}
+    for k, v in raw_day_contents.items():
+        txt = str(v or "").strip()
+        if not txt:
+            continue
+        dk, iso = normalize_day_token(k)
+        if iso:
+            explicit_by_date[iso] = txt
+        if dk:
+            explicit_by_key[dk] = txt
+
+    single_content = str(payload.get("content") or "").strip()
+
+    tasks: list[dict[str, Any]] = []
+    skipped_empty: list[str] = []
+    for dk, iso_date in target_slots:
+        text = explicit_by_date.get(iso_date) or explicit_by_key.get(dk) or ""
+        if not text and single_content and len(target_slots) == 1:
+            text = single_content
+        if not text and use_shared_draft:
+            text = extract_draft_text_for_day(draft, dk, iso_date)
+
+        if not text and not dry_run:
+            skipped_empty.append(f"{DAY_LABELS[dk]}({iso_date})")
+            continue
+        tasks.append(
+            {
+                "dayKey": dk,
+                "label": DAY_LABELS[dk],
+                "date": iso_date,
+                "text": text,
+                "charCount": len(text),
+            }
+        )
+
+    if not doc_url:
+        die("尚未配置日报文档链接 URL，请在调用参数中传入 docUrl，或先在 ToolBox「文档日报自动填写」插件界面填入并保存一次链接。")
+    if not user_name and not custom_target_selector:
+        die("尚未配置文档中的个人姓名，请在调用参数中传入 userName，或先在「文档日报自动填写」插件界面保存姓名。")
+    if not tasks:
+        if single_content and len(target_slots) > 1:
+            die(
+                f"当前选择了多天范围（{range_label}），但只传入了单段 content。"
+                "多天填写请改用 dayContents（如 {\"mon\": \"...\", \"thu\": \"...\"}），或先将 range 改为 today / 单日。"
+            )
+        die(
+            f"所选时间范围【{range_label}】暂无可填写的日报内容。"
+            "请先传入 content / dayContents，或先调用「AI 周报采集分析」的 generate_range_report 工具生成对应时间范围的草稿。"
+        )
+
+    caller = ""
+    mcp_meta = payload.get("__mcp")
+    if isinstance(mcp_meta, dict) and mcp_meta.get("clientName"):
+        caller = str(mcp_meta["clientName"])
+
+    mode_desc = (
+        "仅高亮定位预览（不写入）"
+        if dry_run
+        else ("输入后保持浏览器打开供核对" if after_fill == "keep_open" else "输入并等待自动保存后关闭浏览器")
+    )
+    day_summary_str = "、".join(f"{t['label']}({t['date']})" for t in tasks)
+    detail_lines = [
+        f"文档链接：{doc_url}",
+        f"填写人姓名：{user_name or '（自定义选择器）'}",
+        f"时间范围：{range_label}",
+        f"待填写日期（共 {len(tasks)} 天）：{day_summary_str}",
+        f"执行模式：{mode_desc}（布局：{layout_mode} / 浏览器：{browser}）",
+    ]
+    if skipped_empty:
+        detail_lines.append(f"自动跳过无内容日期：{'、'.join(skipped_empty)}")
+    detail_lines.append("")
+    detail_lines.append("—— 即将写入的日报内容 ——")
+    for t in tasks:
+        snippet = t["text"]
+        if len(snippet) > 480:
+            snippet = snippet[:480] + f"\n...(共 {len(t['text'])} 字)"
+        detail_lines.append(f"【{t['label']} {t['date']}】")
+        detail_lines.append(snippet)
+        detail_lines.append("")
+
+    confirm_summary = {
+        "title": "确认执行：文档日报自动填写",
+        "message": f"{'「' + caller + '」' if caller else 'AI '}请求向在线周报文档自动填写内容，请核对以下参数：",
+        "detail": "\n".join(detail_lines).strip(),
+        "confirmLabel": "确认并开始填写",
+        "cancelLabel": "取消",
+    }
+
+    return {
+        "docUrl": doc_url,
+        "userName": user_name,
+        "layoutMode": layout_mode,
+        "browser": browser,
+        "inputMethod": input_method,
+        "afterFill": after_fill,
+        "loginWaitSec": login_wait_sec,
+        "editorSelector": editor_selector,
+        "customTargetSelector": custom_target_selector,
+        "dryRun": dry_run,
+        "previewOnly": preview_only,
+        "rangeLabel": range_label,
+        "tasks": tasks,
+        "skippedEmptyDays": skipped_empty,
+        "confirmSummary": confirm_summary,
+    }
+
+
+def handle_mcp_fill(payload: dict[str, Any]) -> dict[str, Any]:
+    plan = resolve_mcp_fill_plan(payload)
+    public_plan = {
+        "docUrl": plan["docUrl"],
+        "userName": plan["userName"],
+        "rangeLabel": plan["rangeLabel"],
+        "layoutMode": plan["layoutMode"],
+        "browser": plan["browser"],
+        "inputMethod": plan["inputMethod"],
+        "afterFill": plan["afterFill"],
+        "dryRun": plan["dryRun"],
+        "tasks": plan["tasks"],
+        "skippedEmptyDays": plan["skippedEmptyDays"],
+    }
+
+    if payload.get("__mcpConfirmPreview"):
+        return {
+            "ok": True,
+            "confirmPreview": True,
+            "plan": public_plan,
+            "__mcpConfirmSummary": plan["confirmSummary"],
+        }
+
+    if plan["previewOnly"]:
+        return {
+            "ok": True,
+            "previewOnly": True,
+            "message": "参数解析与校验通过（尚未打开浏览器，也未修改文档）。请向用户展示 plan 内容供核对，确认后再以 previewOnly=false 调用执行填写。",
+            "plan": public_plan,
+        }
+
+    exec_payload = {
+        "docUrl": plan["docUrl"],
+        "userName": plan["userName"],
+        "layoutMode": plan["layoutMode"],
+        "browser": plan["browser"],
+        "inputMethod": plan["inputMethod"],
+        "afterFill": plan["afterFill"],
+        "loginWaitSec": plan["loginWaitSec"],
+        "editorSelector": plan["editorSelector"],
+        "customTargetSelector": plan["customTargetSelector"],
+        "tasks": plan["tasks"],
+        "headless": bool(payload.get("headless", False)),
+        "keepOpenSec": payload.get("keepOpenSec"),
+        "profileDir": payload.get("profileDir") or "",
+        "customDayAliases": payload.get("customDayAliases") or {},
+    }
+    res = handle_preview_or_fill(exec_payload, dry_run=plan["dryRun"])
+    return {
+        **res,
+        "rangeLabel": plan["rangeLabel"],
+        "docUrl": plan["docUrl"],
+        "userName": plan["userName"],
+        "skippedEmptyDays": plan["skippedEmptyDays"],
+    }
+
+
 def main() -> None:
     raw = sys.stdin.read() or "{}"
     payload = json.loads(raw)
@@ -836,6 +1257,8 @@ def main() -> None:
 
     if action == "load_draft":
         result = handle_load_draft()
+    elif action == "save_config":
+        result = handle_save_config(payload)
     elif action == "login":
         result = handle_login_session(payload)
     elif action == "inspect":
@@ -844,6 +1267,8 @@ def main() -> None:
         result = handle_preview_or_fill(payload, dry_run=True)
     elif action == "fill":
         result = handle_preview_or_fill(payload, dry_run=False)
+    elif action == "mcp_fill":
+        result = handle_mcp_fill(payload)
     else:
         die(f"未知操作：{action}")
 

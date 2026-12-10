@@ -2,7 +2,7 @@
   "id": "ext-weekly-report-analyzer",
   "name": "AI 周报采集分析",
   "description": "多选采集本机 Antigravity / Codex / Claude Code / DeepSeek Harness / WorkBuddy / Cursor 等本周对话与 Git 记录，接入 OpenAI 接口筛选工作内容并生成周一到周五日报",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "category": "utility",
   "runtime": "python",
   "icon": "FileText",
@@ -47,7 +47,7 @@
     {
       "name": "scan_week_records",
       "title": "采集本周 AI 会话与 Git 记录",
-      "description": "按指定数据源（如 antigravity / codex / claude_code / cursor / git）扫描本机本周对话与提交记录，便于 AI 汇总日报/周报",
+      "description": "按指定数据源（如 antigravity / codex / claude_code / cursor / git_repos）扫描本机本周对话与提交记录，便于 AI 汇总日报/周报",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -71,6 +71,141 @@
       "fixedInput": { "action": "scan" },
       "readOnly": true,
       "timeoutMs": 90000
+    },
+    {
+      "name": "read_range_records",
+      "title": "读取指定时间范围的工作记录与草稿",
+      "description": "按任意时间范围（今天 today、昨天 yesterday、本周 this_week、上周 last_week、最近 N 天 last_n_days、单日 date 或自定义 startDate~endDate）读取本机所有已检测/已配置数据源的对话与 Git 提交记录，以及该时间段已有的周报草稿（只读、不调 AI）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "range": {
+            "type": "string",
+            "enum": ["today", "yesterday", "this_week", "last_week", "last_n_days", "date_range"],
+            "description": "时间范围快捷模式（默认 this_week）"
+          },
+          "date": {
+            "type": "string",
+            "description": "可选：查询单个指定日期（YYYY-MM-DD，如 2026-12-10）"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "可选：自定义开始日期（YYYY-MM-DD）"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "可选：自定义结束日期（YYYY-MM-DD）"
+          },
+          "recentDays": {
+            "type": "number",
+            "description": "可选：当 range=last_n_days 时指定最近天数（1~31，默认 7）"
+          },
+          "days": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：进一步按周几或日期过滤，如 [\"mon\", \"thu\"] 或 [\"周一\", \"周四\"]"
+          },
+          "weekOffset": {
+            "type": "number",
+            "description": "可选：周偏移量，0 表示本周，-1 表示上周"
+          },
+          "sources": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：指定扫描的数据源 key 数组；不传则自动使用已配置或本机检测到的全部数据源"
+          },
+          "gitRepos": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：附带扫描的本地 Git 仓库路径列表"
+          },
+          "includeDraft": {
+            "type": "boolean",
+            "description": "是否同时返回该时间范围内已生成的共享草稿内容（默认 true）"
+          }
+        }
+      },
+      "fixedInput": { "action": "range_records" },
+      "readOnly": true,
+      "timeoutMs": 90000
+    },
+    {
+      "name": "generate_range_report",
+      "title": "读取并 AI 生成指定时间范围的日报/周报",
+      "description": "读取指定时间范围（如今天 today、本周 this_week、上周 last_week、最近 N 天或自定义 startDate~endDate）的本地工作记录，并直接调用 ToolBox 全局 AI 接口过滤非工作闲聊、按天生成精炼日报/周报，同时智能合并写入共享草稿（单日生成不会覆盖本周其他天草稿），便于后续直接调用文档日报自动填写。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": ["read_and_generate", "read_only"],
+            "description": "执行模式：read_and_generate=读取记录并调用 AI 生成日报（默认）；read_only=仅读取原始记录与已有草稿"
+          },
+          "range": {
+            "type": "string",
+            "enum": ["today", "yesterday", "this_week", "last_week", "last_n_days", "date_range"],
+            "description": "时间范围快捷模式（默认 today）"
+          },
+          "date": {
+            "type": "string",
+            "description": "可选：指定单日日期（YYYY-MM-DD）"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "可选：自定义开始日期（YYYY-MM-DD）"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "可选：自定义结束日期（YYYY-MM-DD）"
+          },
+          "recentDays": {
+            "type": "number",
+            "description": "可选：当 range=last_n_days 时指定最近天数（1~31）"
+          },
+          "days": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：限定只整理指定周几或日期，如 [\"mon\", \"thu\"] 或 [\"周四\"]"
+          },
+          "weekOffset": {
+            "type": "number",
+            "description": "可选：周偏移量，0=本周，-1=上周"
+          },
+          "sources": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：指定采集的数据源 key；省略则自动扫描已保存或本机检测到的全部数据源"
+          },
+          "gitRepos": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：附带扫描的 Git 仓库目录列表"
+          },
+          "workContext": {
+            "type": "string",
+            "description": "可选：补充岗位或业务背景，帮助 AI 更精准筛选工作内容"
+          },
+          "styleHint": {
+            "type": "string",
+            "description": "可选：日报写作风格提示（默认：简洁条理，每条以动词开头）"
+          },
+          "aiProfileId": {
+            "type": "string",
+            "description": "可选：指定使用 ToolBox 全局 AI 配置中的某套模型 ID（不传则使用默认模型）"
+          },
+          "saveToDraft": {
+            "type": "boolean",
+            "description": "是否将生成结果智能合并写入共享周报草稿（默认 true；仅更新本次涉及日期，保留本周其他天内容）"
+          },
+          "includeRawEntries": {
+            "type": "boolean",
+            "description": "是否在返回结果中附带原始扫描记录列表（默认 false 以节省上下文）"
+          }
+        }
+      },
+      "fixedInput": { "action": "range_report" },
+      "readOnly": false,
+      "timeoutMs": 150000
     }
   ]
 }

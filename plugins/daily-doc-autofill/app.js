@@ -40,24 +40,35 @@ function escapeHtml(s) {
     .replace(/>/g, '&gt;')
 }
 
-function persistCfg() {
+function collectCfgPayload() {
+  return {
+    docUrl: $('docUrl').value.trim(),
+    userName: $('userName').value.trim(),
+    layoutMode: $('layoutMode').value,
+    browserChannel: $('browserChannel').value,
+    browser: $('browserChannel').value,
+    inputMethod: $('inputMethod').value,
+    afterFill: $('afterFill').value,
+    loginWaitSec: Number($('loginWaitSec').value) || 120,
+    editorSelector: $('editorSelector').value.trim(),
+    customTargetSelector: $('customTargetSelector').value.trim()
+  }
+}
+
+let syncCfgTimer = null
+function persistCfg(syncDisk = true) {
+  const data = collectCfgPayload()
   try {
-    localStorage.setItem(
-      CFG_KEY,
-      JSON.stringify({
-        docUrl: $('docUrl').value.trim(),
-        userName: $('userName').value.trim(),
-        layoutMode: $('layoutMode').value,
-        browserChannel: $('browserChannel').value,
-        inputMethod: $('inputMethod').value,
-        afterFill: $('afterFill').value,
-        loginWaitSec: Number($('loginWaitSec').value) || 120,
-        editorSelector: $('editorSelector').value.trim(),
-        customTargetSelector: $('customTargetSelector').value.trim()
-      })
-    )
+    localStorage.setItem(CFG_KEY, JSON.stringify(data))
   } catch {
     // ignore
+  }
+  if (syncDisk && !running && window.toolboxPlugin?.runScript) {
+    clearTimeout(syncCfgTimer)
+    syncCfgTimer = setTimeout(() => {
+      if (running) return
+      void window.toolboxPlugin.runScript({ action: 'save_config', ...collectCfgPayload() })
+    }, 350)
   }
 }
 
@@ -166,6 +177,17 @@ async function loadSharedDraft(notify = false) {
     $('todayBadge').textContent = `今天：${todayLabel} (${res.result.todayDate})`
     if (selectedDays.size === 0) selectedDays.add(todayKey)
 
+    if (res.result.savedConfig && typeof res.result.savedConfig === 'object') {
+      const sc = res.result.savedConfig
+      if (!$('docUrl').value.trim() && sc.docUrl) $('docUrl').value = sc.docUrl
+      if (!$('userName').value.trim() && sc.userName) $('userName').value = sc.userName
+      if ($('docUrl').value.trim() && !sc.docUrl) {
+        persistCfg(true)
+      }
+    } else if ($('docUrl').value.trim() || $('userName').value.trim()) {
+      persistCfg(true)
+    }
+
     if (res.result.draft?.days) {
       $('draftStatus').textContent = `草稿已就绪 (${res.result.draft.weekStart || ''})`
       $('draftStatus').className = 'tag ok'
@@ -182,7 +204,7 @@ async function loadSharedDraft(notify = false) {
 
 async function runBrowserAction(action, extraPayload = {}) {
   if (running) return
-  persistCfg()
+  persistCfg(false)
   const docUrl = $('docUrl').value.trim()
   const userName = $('userName').value.trim()
   if (!docUrl) return showToast('请先填写日报文档链接 URL')

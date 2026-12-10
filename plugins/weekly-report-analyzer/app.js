@@ -70,23 +70,35 @@ function autoResizeTextarea(ta) {
   ta.style.height = `${Math.max(54, ta.scrollHeight + 4)}px`
 }
 
+let syncDiskCfgTimer = null
 function persistCfg() {
+  const payload = {
+    aiMode: selectedAiMode,
+    baseUrl: $('apiBaseUrl').value.trim(),
+    apiKey: $('apiKey').value.trim(),
+    model: $('apiModel').value.trim(),
+    workContext: $('workContext').value,
+    selectedSources: Array.from(selectedSources),
+    gitRepos,
+    useGit
+  }
   try {
-    localStorage.setItem(
-      CFG_KEY,
-      JSON.stringify({
-        aiMode: selectedAiMode,
-        baseUrl: $('apiBaseUrl').value.trim(),
-        apiKey: $('apiKey').value.trim(),
-        model: $('apiModel').value.trim(),
-        workContext: $('workContext').value,
-        selectedSources: Array.from(selectedSources),
-        gitRepos,
-        useGit
-      })
-    )
+    localStorage.setItem(CFG_KEY, JSON.stringify(payload))
   } catch {
     // ignore
+  }
+  if (!busy && window.toolboxPlugin?.runScript) {
+    clearTimeout(syncDiskCfgTimer)
+    syncDiskCfgTimer = setTimeout(() => {
+      if (busy) return
+      void window.toolboxPlugin.runScript({
+        action: 'save_config',
+        selectedSources: Array.from(selectedSources),
+        gitRepos,
+        useGit,
+        workContext: $('workContext').value
+      })
+    }, 400)
   }
 }
 
@@ -479,6 +491,7 @@ async function detectEnv() {
     if (selectedSources.size === 0) {
       detectedSources.filter((s) => s.detected).forEach((s) => selectedSources.add(s.id))
     }
+    persistCfg()
     if (!report && res.result.existingDraft?.days) {
       report = res.result.existingDraft
     }

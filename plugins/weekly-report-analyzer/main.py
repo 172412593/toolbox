@@ -24,6 +24,8 @@ from collectors import (  # noqa: E402
     DAY_LABELS,
     default_source_paths,
     get_week_bounds,
+    parse_iso_date,
+    resolve_date_range,
     scan_selected_sources,
 )
 
@@ -34,6 +36,30 @@ for _s in (sys.stdin, sys.stdout, sys.stderr):
         pass
 
 SHARED_DRAFT_PATH = Path(tempfile.gettempdir()) / "toolbox-weekly-report-latest.json"
+CONFIG_PATH = Path(os.environ.get("APPDATA") or Path.home()) / "tool-box" / "weekly-analyzer-config.json"
+
+
+def load_saved_config() -> dict:
+    if not CONFIG_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(CONFIG_PATH.read_text("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(patch: dict) -> dict:
+    cur = load_saved_config()
+    for key in ("selectedSources", "gitRepos", "useGit", "workContext"):
+        if key in patch and patch[key] is not None:
+            cur[key] = patch[key]
+    try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return cur
 
 
 def die(msg: str) -> None:
@@ -82,12 +108,14 @@ def call_llm_unified(
     messages: list[dict],
     temperature: float = 0.2,
     extra_headers: dict | None = None,
+    reasoning_effort: str = "",
 ) -> str:
     clean_base = base_url.strip().rstrip("/")
     if not clean_base:
         die("请先配置 AI 接口 Base URL（可在 ToolBox「设置 → AI 配置」中全局添加）")
 
     prov = (provider or "openai-compatible").strip().lower()
+    effort = (reasoning_effort or "").strip().lower()
     if prov == "anthropic":
         endpoint = (
             clean_base
@@ -102,12 +130,18 @@ def call_llm_unified(
             "temperature": temperature,
             "messages": chat_msgs,
         }
+        if effort and effort != "none":
+            budget_map = {"minimal": 1024, "low": 2048, "medium": 4096, "high": 8192, "xhigh": 12288}
+            budget = budget_map.get(effort, 2048)
+            body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            body["max_tokens"] = max(int(body["max_tokens"]), budget + 2048)
+            body.pop("temperature", None)
         if system_text:
             body["system"] = system_text
         headers = {
             "Content-Type": "application/json",
             "anthropic-version": "2023-06-01",
-            "User-Agent": "ToolBox-Weekly-Report/1.1",
+            "User-Agent": "ToolBox-Weekly-Report/1.2",
             **(extra_headers or {}),
         }
         if api_key.strip():
@@ -122,18 +156,23 @@ def call_llm_unified(
             for m in messages
             if m.get("role") != "system"
         ]
-        body = {"contents": contents, "generationConfig": {"temperature": temperature}}
+        gen_cfg: dict = {"temperature": temperature}
+        if effort:
+            gem_budget = {"none": 0, "minimal": 512, "low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384}
+            if effort in gem_budget:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": gem_budget[effort]}
+        body = {"contents": contents, "generationConfig": gen_cfg}
         if system_text:
             body["systemInstruction"] = {"parts": [{"text": system_text}]}
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": "ToolBox-Weekly-Report/1.1",
+            "User-Agent": "ToolBox-Weekly-Report/1.2",
             **(extra_headers or {}),
         }
         if api_key.strip():
             headers["x-goog-api-key"] = api_key.strip()
     else:
-        return call_openai_compatible(base_url, api_key, model, messages, temperature, extra_headers)
+        return call_openai_compatible(base_url, api_key, model, messages, temperature, extra_headers, effort)
 
     req = urllib.request.Request(
         endpoint,
@@ -174,6 +213,7 @@ def call_openai_compatible(
     messages: list[dict],
     temperature: float = 0.2,
     extra_headers: dict | None = None,
+    reasoning_effort: str = "",
 ) -> str:
     clean_base = base_url.strip().rstrip("/")
     if not clean_base:
@@ -185,11 +225,13 @@ def call_openai_compatible(
     else:
         endpoint = f"{clean_base}/v1/chat/completions"
 
-    body = {
+    body: dict = {
         "model": model.strip() or "gpt-4o-mini",
         "temperature": temperature,
         "messages": messages,
     }
+    if reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "ToolBox-Weekly-Report/1.1",
@@ -290,21 +332,44 @@ def handle_scan(payload: dict) -> dict:
     return res
 
 
-def handle_analyze(payload: dict) -> dict:
-    started = time.time()
-    entries = payload.get("entries") or []
-    day_dates = payload.get("dayDates") or get_week_bounds(int(payload.get("weekOffset") or 0))[2]
-    use_global = bool(payload.get("useGlobalAi"))
+def resolve_ai_credentials(payload: dict) -> dict:
+    has_manual_base = bool(str(payload.get("baseUrl") or "").strip())
+    use_global = bool(payload.get("useGlobalAi")) or (not has_manual_base and bool(os.environ.get("TOOLBOX_AI_BASE_URL")))
     provider = os.environ.get("TOOLBOX_AI_PROVIDER", "openai-compatible") if use_global else "openai-compatible"
     base_url = str(payload.get("baseUrl") or "").strip() or os.environ.get("TOOLBOX_AI_BASE_URL", "")
     api_key = str(payload.get("apiKey") or "").strip() or os.environ.get("TOOLBOX_AI_API_KEY", "")
     model = str(payload.get("model") or "").strip() or os.environ.get("TOOLBOX_AI_MODEL", "")
+    reasoning_effort = (
+        str(payload.get("reasoningEffort") or "").strip()
+        or (os.environ.get("TOOLBOX_AI_REASONING_EFFORT", "") if use_global else "")
+    )
     extra_headers = None
     if use_global and os.environ.get("TOOLBOX_AI_HEADERS_JSON"):
         try:
             extra_headers = json.loads(os.environ["TOOLBOX_AI_HEADERS_JSON"])
         except Exception:
             extra_headers = None
+    return {
+        "provider": provider,
+        "baseUrl": base_url,
+        "apiKey": api_key,
+        "model": model,
+        "extraHeaders": extra_headers,
+        "reasoningEffort": reasoning_effort,
+    }
+
+
+def handle_analyze(payload: dict) -> dict:
+    started = time.time()
+    entries = payload.get("entries") or []
+    day_dates = payload.get("dayDates") or get_week_bounds(int(payload.get("weekOffset") or 0))[2]
+    creds = resolve_ai_credentials(payload)
+    provider = creds["provider"]
+    base_url = creds["baseUrl"]
+    api_key = creds["apiKey"]
+    model = creds["model"]
+    extra_headers = creds["extraHeaders"]
+    reasoning_effort = creds["reasoningEffort"]
     work_context = str(payload.get("workContext") or "").strip()
     style_hint = str(payload.get("styleHint") or "简洁条理，每条以动词开头，直接可贴进公司日报").strip()
     include_weekend = bool(payload.get("includeWeekendToFri", False))
@@ -356,6 +421,7 @@ def handle_analyze(payload: dict) -> dict:
         ],
         temperature=0.2,
         extra_headers=extra_headers,
+        reasoning_effort=reasoning_effort,
     )
 
     try:
@@ -404,6 +470,422 @@ def handle_save_draft(payload: dict) -> dict:
     return {"sharedDraftPath": saved, "ok": True}
 
 
+def handle_save_config(payload: dict) -> dict:
+    saved = save_config(payload)
+    return {"ok": True, "configPath": str(CONFIG_PATH), "savedConfig": saved}
+
+
+def resolve_sources_and_git(payload: dict) -> tuple[list[str], list[str]]:
+    saved = load_saved_config()
+    defaults = default_source_paths()
+    raw_sources = payload.get("sources")
+    raw_git = payload.get("gitRepos")
+
+    git_repos = (
+        [str(x).strip() for x in raw_git if str(x).strip()]
+        if isinstance(raw_git, list)
+        else [str(x).strip() for x in (saved.get("gitRepos") or []) if str(x).strip()]
+    )
+
+    if isinstance(raw_sources, list) and len(raw_sources) > 0:
+        sources = [str(x).strip() for x in raw_sources if str(x).strip()]
+    else:
+        saved_sources = [str(x).strip() for x in (saved.get("selectedSources") or []) if str(x).strip()]
+        if saved_sources:
+            sources = list(saved_sources)
+        else:
+            sources = [sid for sid, info in defaults.items() if info.get("detected")]
+        if git_repos and (isinstance(raw_git, list) or saved.get("useGit")):
+            if "git_repos" not in sources:
+                sources.append("git_repos")
+    return sources, git_repos
+
+
+def extract_existing_draft_for_dates(target_dates: list[str]) -> dict[str, dict]:
+    draft = load_shared_draft()
+    if not isinstance(draft, dict):
+        return {}
+    out: dict[str, dict] = {}
+    by_date = draft.get("byDate") if isinstance(draft.get("byDate"), dict) else {}
+    days_map = draft.get("days") if isinstance(draft.get("days"), dict) else {}
+    for iso in target_dates:
+        if iso in by_date and isinstance(by_date[iso], dict):
+            obj = by_date[iso]
+            summary = str(obj.get("summary") or "").strip()
+            items = [str(x).strip() for x in (obj.get("items") or []) if str(x).strip()]
+            if summary or items:
+                out[iso] = {
+                    "date": iso,
+                    "dayKey": obj.get("dayKey") or "",
+                    "label": obj.get("label") or "",
+                    "items": items,
+                    "summary": summary or "\n".join(f"{i}. {t}" for i, t in enumerate(items, start=1)),
+                }
+                continue
+        d = parse_iso_date(iso)
+        if d is not None:
+            dk = DAY_KEYS[d.weekday()]
+            d_obj = days_map.get(dk)
+            if isinstance(d_obj, dict) and str(d_obj.get("date") or "").strip() == iso:
+                summary = str(d_obj.get("summary") or "").strip()
+                items = [str(x).strip() for x in (d_obj.get("items") or []) if str(x).strip()]
+                if summary or items:
+                    out[iso] = {
+                        "date": iso,
+                        "dayKey": dk,
+                        "label": DAY_LABELS[dk],
+                        "items": items,
+                        "summary": summary or "\n".join(f"{i}. {t}" for i, t in enumerate(items, start=1)),
+                    }
+    return out
+
+
+def format_by_date_markdown(by_date: dict[str, dict], target_dates: list[str], highlight: str = "") -> str:
+    parts: list[str] = []
+    if highlight:
+        parts.append(f"【阶段总结】{highlight}")
+    for iso in target_dates:
+        obj = by_date.get(iso)
+        d = parse_iso_date(iso)
+        dk = DAY_KEYS[d.weekday()] if d else ""
+        label = (obj or {}).get("label") or (DAY_LABELS.get(dk, "") if dk else "")
+        summary = str((obj or {}).get("summary") or "").strip()
+        if summary:
+            parts.append(f"【{label} {iso}】\n{summary}")
+    return "\n\n".join(parts)
+
+
+def build_digest_for_dates(entries: list[dict], target_dates: list[str]) -> str:
+    grouped: dict[str, list[dict]] = {iso: [] for iso in target_dates}
+    for item in entries:
+        iso = str(item.get("date") or "")
+        if iso in grouped:
+            grouped[iso].append(item)
+
+    lines: list[str] = []
+    for iso in target_dates:
+        d = parse_iso_date(iso)
+        label = DAY_LABELS[DAY_KEYS[d.weekday()]] if d else ""
+        day_items = grouped[iso]
+        lines.append(f"=== {iso} ({label}) ===")
+        if not day_items:
+            lines.append("（无采集到的本地记录）")
+            continue
+        for idx, it in enumerate(day_items[:20], start=1):
+            proj = f" | 项目:{it['project']}" if it.get("project") else ""
+            lines.append(f"[{idx}] 来源:{it['sourceName']} {it.get('time', '')}{proj}")
+            for m in (it.get("userMessages") or [])[:10]:
+                lines.append(f"  - 用户: {m}")
+            if it.get("assistantSummary"):
+                lines.append(f"  - 结论摘要: {it['assistantSummary']}")
+    return "\n".join(lines)
+
+
+def merge_range_into_shared_draft(
+    by_date: dict[str, dict],
+    anchor_day_dates: dict[str, str],
+    highlight: str,
+    filtered_out: list,
+    model: str,
+    duration_ms: int,
+) -> tuple[dict, str]:
+    existing = load_shared_draft()
+    same_week = (
+        isinstance(existing, dict)
+        and existing.get("weekStart") == anchor_day_dates.get("mon")
+        and isinstance(existing.get("days"), dict)
+    )
+    merged_days: dict[str, dict] = {}
+    for dk in ["mon", "tue", "wed", "thu", "fri"]:
+        iso = anchor_day_dates.get(dk, "")
+        if iso in by_date:
+            entry = by_date[iso]
+            merged_days[dk] = {
+                "date": iso,
+                "label": DAY_LABELS[dk],
+                "items": entry.get("items") or [],
+                "summary": entry.get("summary") or "",
+            }
+        elif same_week and isinstance(existing["days"].get(dk), dict):
+            merged_days[dk] = existing["days"][dk]
+        else:
+            merged_days[dk] = {
+                "date": iso,
+                "label": DAY_LABELS[dk],
+                "items": [],
+                "summary": "",
+            }
+
+    merged_by_date: dict[str, dict] = {}
+    if isinstance(existing, dict) and isinstance(existing.get("byDate"), dict):
+        merged_by_date.update(existing["byDate"])
+    merged_by_date.update(by_date)
+
+    draft = {
+        "schema": "toolbox-weekly-report-v1",
+        "weekStart": anchor_day_dates.get("mon", ""),
+        "weekEnd": anchor_day_dates.get("fri", ""),
+        "generatedAt": dt.datetime.now().astimezone().isoformat(),
+        "model": model,
+        "weeklyHighlight": highlight or (existing.get("weeklyHighlight", "") if same_week and isinstance(existing, dict) else ""),
+        "days": merged_days,
+        "byDate": merged_by_date,
+        "filteredOut": filtered_out,
+        "durationMs": duration_ms,
+    }
+    draft_path = save_shared_draft(draft)
+    return draft, draft_path
+
+
+def handle_range_records(payload: dict) -> dict:
+    try:
+        r_info = resolve_date_range(
+            range_mode=str(payload.get("range") or "this_week"),
+            date_str=str(payload.get("date") or ""),
+            start_date_str=str(payload.get("startDate") or ""),
+            end_date_str=str(payload.get("endDate") or ""),
+            recent_days=int(payload["recentDays"]) if payload.get("recentDays") is not None else None,
+            week_offset=int(payload.get("weekOffset") or 0),
+            days_filter=payload.get("days") if isinstance(payload.get("days"), list) else None,
+        )
+    except ValueError as exc:
+        die(str(exc))
+
+    sources, git_repos = resolve_sources_and_git(payload)
+    custom_paths = payload.get("customPaths") or {}
+    scan_res = scan_selected_sources(
+        selected_ids=sources,
+        custom_paths=custom_paths,
+        git_repos=git_repos,
+        start_dt=r_info["startDt"],
+        end_dt=r_info["endDt"],
+        day_dates=r_info["dayDates"],
+        allowed_dates=r_info["allowedDates"],
+    )
+
+    entries_by_date: dict[str, list[dict]] = {iso: [] for iso in r_info["targetDates"]}
+    for e in scan_res["entries"]:
+        iso = str(e.get("date") or "")
+        if iso in entries_by_date:
+            entries_by_date[iso].append(e)
+
+    include_draft = bool(payload.get("includeDraft", True))
+    existing_by_date = extract_existing_draft_for_dates(r_info["targetDates"]) if include_draft else {}
+
+    return {
+        "ok": True,
+        "rangeLabel": r_info["rangeLabel"],
+        "startDate": r_info["startDate"],
+        "endDate": r_info["endDate"],
+        "targetDates": r_info["targetDates"],
+        "sourcesUsed": scan_res["sourcesUsed"],
+        "sourceStats": scan_res["sourceStats"],
+        "totalEntries": scan_res["totalEntries"],
+        "entriesByDate": entries_by_date,
+        "existingDraftByDate": existing_by_date,
+        "existingDraftMarkdown": format_by_date_markdown(existing_by_date, r_info["targetDates"]),
+        "sharedDraftPath": str(SHARED_DRAFT_PATH),
+    }
+
+
+def handle_range_report(payload: dict) -> dict:
+    mode = str(payload.get("mode") or "read_and_generate").strip().lower()
+    if mode in ("read_only", "read"):
+        return handle_range_records(payload)
+
+    started = time.time()
+    try:
+        r_info = resolve_date_range(
+            range_mode=str(payload.get("range") or "today"),
+            date_str=str(payload.get("date") or ""),
+            start_date_str=str(payload.get("startDate") or ""),
+            end_date_str=str(payload.get("endDate") or ""),
+            recent_days=int(payload["recentDays"]) if payload.get("recentDays") is not None else None,
+            week_offset=int(payload.get("weekOffset") or 0),
+            days_filter=payload.get("days") if isinstance(payload.get("days"), list) else None,
+        )
+    except ValueError as exc:
+        die(str(exc))
+
+    sources, git_repos = resolve_sources_and_git(payload)
+    custom_paths = payload.get("customPaths") or {}
+    scan_res = scan_selected_sources(
+        selected_ids=sources,
+        custom_paths=custom_paths,
+        git_repos=git_repos,
+        start_dt=r_info["startDt"],
+        end_dt=r_info["endDt"],
+        day_dates=r_info["dayDates"],
+        allowed_dates=r_info["allowedDates"],
+    )
+
+    target_dates: list[str] = r_info["targetDates"]
+    entries: list[dict] = scan_res["entries"]
+    include_raw = bool(payload.get("includeRawEntries", False))
+    save_to_draft = bool(payload.get("saveToDraft", True))
+
+    if not entries:
+        empty_by_date = {}
+        for iso in target_dates:
+            d = parse_iso_date(iso)
+            dk = DAY_KEYS[d.weekday()] if d else ""
+            empty_by_date[iso] = {
+                "date": iso,
+                "dayKey": dk,
+                "label": DAY_LABELS.get(dk, ""),
+                "items": [],
+                "summary": "",
+            }
+        return {
+            "ok": True,
+            "rangeLabel": r_info["rangeLabel"],
+            "startDate": r_info["startDate"],
+            "endDate": r_info["endDate"],
+            "targetDates": target_dates,
+            "sourcesUsed": scan_res["sourcesUsed"],
+            "sourceStats": scan_res["sourceStats"],
+            "totalEntries": 0,
+            "highlight": "",
+            "byDate": empty_by_date,
+            "markdown": "",
+            "filteredOut": [],
+            "savedToDraft": False,
+            "note": f"在【{r_info['rangeLabel']}】内未采集到本地 AI 对话或 Git 提交记录。",
+        }
+
+    saved_cfg = load_saved_config()
+    creds = resolve_ai_credentials(payload)
+    work_context = str(payload.get("workContext") or saved_cfg.get("workContext") or "").strip()
+    style_hint = str(payload.get("styleHint") or "简洁条理，每条以动词开头，直接可贴进公司日报").strip()
+
+    digest = build_digest_for_dates(entries, target_dates)
+    if len(digest) > 28000:
+        digest = digest[:28000] + "\n...（超出长度的较早记录已截断）"
+
+    extra_ctx = f"\n用户的岗位与工作范围补充说明：{work_context}" if work_context else ""
+    date_keys_example = ",\n    ".join(
+        f'"{iso}": {{ "items": ["工作项1"], "summary": "1. 工作项1" }}' for iso in target_dates[:3]
+    )
+
+    system_prompt = f"""你是一名专业的技术/职场日报整理助手。你会收到用户在指定时间范围【{r_info['rangeLabel']}】内的本地 AI 对话与 Git 提交记录摘要。
+你的任务是：
+1. **严格判断每一条记录是否属于工作内容**：
+   - 工作内容包括：软件研发、代码编写、Bug 排查、架构设计、脚本工具、部署运维、技术调研、需求/方案/文档编写、产品设计、数据分析等；
+   - 非工作内容包括：日常闲聊、娱乐八卦、生活琐事、旅游购物、情感咨询、与工作无关的纯测试问候等——必须剔除并简短记录到 filteredOut 数组中。
+2. **严格按具体日期（YYYY-MM-DD）分别整理每天完成了什么工作**：
+   - 只整理以下目标日期：{', '.join(target_dates)}；
+   - 将同一天围绕同一任务的多次碎片对话合并成 1 条清晰的工作项；
+   - 语言风格：{style_hint}；
+   - **严禁编造**：若某天无工作内容，items 返回 `[]`，summary 返回 `""`。
+3. **严格只输出合法 JSON 对象**（不要输出任何额外解释文字），结构如下：
+{{
+  "highlight": "一句话概括该时间段的核心产出",
+  "byDate": {{
+    {date_keys_example}
+  }},
+  "filteredOut": [
+    {{ "date": "{target_dates[0]}", "reason": "非工作闲聊", "snippet": "简短描述" }}
+  ]
+}}{extra_ctx}"""
+
+    user_prompt = f"以下是【{r_info['rangeLabel']}】采集到的本地记录（共 {len(entries)} 条），请严格筛选工作内容并按日期输出 JSON：\n\n{digest}"
+
+    raw_reply = call_llm_unified(
+        provider=creds["provider"],
+        base_url=creds["baseUrl"],
+        api_key=creds["apiKey"],
+        model=creds["model"],
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.2,
+        extra_headers=creds["extraHeaders"],
+        reasoning_effort=creds["reasoningEffort"],
+    )
+
+    try:
+        parsed = extract_json_from_llm(raw_reply)
+    except Exception as exc:
+        die(f"AI 返回的结果不是合法 JSON，请重试或更换模型：{exc}\n原始返回：\n{raw_reply[:1000]}")
+
+    raw_by_date = parsed.get("byDate") if isinstance(parsed.get("byDate"), dict) else {}
+    # Compatibility fallback if model returned `days` keyed by mon..fri
+    raw_days = parsed.get("days") if isinstance(parsed.get("days"), dict) else {}
+
+    normalized_by_date: dict[str, dict] = {}
+    for iso in target_dates:
+        d = parse_iso_date(iso)
+        dk = DAY_KEYS[d.weekday()] if d else ""
+        d_obj = raw_by_date.get(iso)
+        if not isinstance(d_obj, dict) and dk and isinstance(raw_days.get(dk), dict):
+            d_obj = raw_days[dk]
+        if not isinstance(d_obj, dict):
+            d_obj = {}
+        items = [str(x).strip() for x in (d_obj.get("items") or []) if str(x).strip()]
+        summary = str(d_obj.get("summary") or "").strip()
+        if not summary and items:
+            summary = "\n".join(f"{i}. {txt}" for i, txt in enumerate(items, start=1))
+        normalized_by_date[iso] = {
+            "date": iso,
+            "dayKey": dk,
+            "label": DAY_LABELS.get(dk, ""),
+            "items": items,
+            "summary": summary,
+        }
+
+    highlight = str(parsed.get("highlight") or parsed.get("weeklyHighlight") or "").strip()
+    filtered_out = parsed.get("filteredOut") if isinstance(parsed.get("filteredOut"), list) else []
+    duration_ms = int((time.time() - started) * 1000)
+
+    draft_path = str(SHARED_DRAFT_PATH)
+    days_view: dict[str, dict] = {}
+    if save_to_draft:
+        merged_draft, draft_path = merge_range_into_shared_draft(
+            normalized_by_date,
+            r_info["dayDates"],
+            highlight,
+            filtered_out,
+            creds["model"],
+            duration_ms,
+        )
+        days_view = merged_draft.get("days") or {}
+    else:
+        for iso, entry in normalized_by_date.items():
+            dk = entry.get("dayKey")
+            if dk in ("mon", "tue", "wed", "thu", "fri"):
+                days_view[dk] = {
+                    "date": iso,
+                    "label": entry["label"],
+                    "items": entry["items"],
+                    "summary": entry["summary"],
+                }
+
+    markdown = format_by_date_markdown(normalized_by_date, target_dates, highlight)
+    result = {
+        "ok": True,
+        "rangeLabel": r_info["rangeLabel"],
+        "startDate": r_info["startDate"],
+        "endDate": r_info["endDate"],
+        "targetDates": target_dates,
+        "sourcesUsed": scan_res["sourcesUsed"],
+        "sourceStats": scan_res["sourceStats"],
+        "totalEntries": len(entries),
+        "model": creds["model"],
+        "highlight": highlight,
+        "byDate": normalized_by_date,
+        "days": days_view,
+        "markdown": markdown,
+        "filteredOut": filtered_out,
+        "savedToDraft": save_to_draft,
+        "sharedDraftPath": draft_path,
+        "durationMs": duration_ms,
+    }
+    if include_raw:
+        result["rawEntries"] = entries
+    return result
+
+
 def main() -> None:
     raw = sys.stdin.read() or "{}"
     payload = json.loads(raw)
@@ -417,6 +899,12 @@ def main() -> None:
         result = handle_analyze(payload)
     elif action == "save_draft":
         result = handle_save_draft(payload)
+    elif action == "save_config":
+        result = handle_save_config(payload)
+    elif action == "range_records":
+        result = handle_range_records(payload)
+    elif action == "range_report":
+        result = handle_range_report(payload)
     else:
         die(f"未知操作：{action}")
 

@@ -74,6 +74,8 @@ export interface PluginMcpToolManifest {
   readOnly?: boolean
   /** Hint: tool may delete/overwrite data */
   destructive?: boolean
+  /** Require interactive user confirmation dialog displaying resolved parameters before executing */
+  requireConfirmation?: boolean
   /** Optional execution timeout in ms (default 60000, max 600000) */
   timeoutMs?: number
 }
@@ -368,6 +370,7 @@ export interface McpExposedToolInfo {
   inputSchema: Record<string, unknown>
   readOnly: boolean
   destructive: boolean
+  requireConfirmation?: boolean
   timeoutMs: number
   enabled: boolean
   defaultEnabled: boolean

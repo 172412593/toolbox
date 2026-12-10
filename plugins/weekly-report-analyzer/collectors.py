@@ -43,6 +43,156 @@ def get_week_bounds(week_offset: int = 0) -> tuple[dt.datetime, dt.datetime, dic
     return start_dt, end_dt, day_dates
 
 
+WEEKDAY_ALIASES: dict[str, list[str]] = {
+    "mon": ["mon", "monday", "周一", "星期一", "周1", "1"],
+    "tue": ["tue", "tuesday", "周二", "星期二", "周2", "2"],
+    "wed": ["wed", "wednesday", "周三", "星期三", "周3", "3"],
+    "thu": ["thu", "thursday", "周四", "星期四", "周4", "4"],
+    "fri": ["fri", "friday", "周五", "星期五", "周5", "5"],
+    "sat": ["sat", "saturday", "周六", "星期六", "周6", "6"],
+    "sun": ["sun", "sunday", "周日", "星期日", "星期天", "周天", "7"],
+}
+
+
+def parse_iso_date(raw: Any) -> dt.date | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", s)
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def resolve_date_range(
+    range_mode: str = "",
+    date_str: str = "",
+    start_date_str: str = "",
+    end_date_str: str = "",
+    recent_days: int | None = None,
+    week_offset: int = 0,
+    days_filter: list[str] | None = None,
+) -> dict[str, Any]:
+    """Resolve flexible time range parameters into timezone-aware bounds & ordered target ISO dates."""
+    local_tz = dt.datetime.now().astimezone().tzinfo
+    today = dt.datetime.now(local_tz).date()
+    mode = str(range_mode or "").strip().lower()
+
+    single_d = parse_iso_date(date_str)
+    s_d = parse_iso_date(start_date_str)
+    e_d = parse_iso_date(end_date_str)
+
+    if mode == "last_week" and week_offset == 0:
+        week_offset = -1
+
+    _, _, week_day_dates = get_week_bounds(week_offset)
+    target_dates: list[dt.date] = []
+    range_label = ""
+
+    if single_d is not None:
+        target_dates = [single_d]
+        dk = DAY_KEYS[single_d.weekday()]
+        range_label = f"{single_d.isoformat()}（{DAY_LABELS[dk]}）"
+    elif s_d is not None or e_d is not None:
+        lo = s_d or e_d
+        hi = e_d or s_d
+        assert lo is not None and hi is not None
+        if lo > hi:
+            lo, hi = hi, lo
+        if (hi - lo).days > 30:
+            raise ValueError("单次查询/生成的时间范围不能超过 31 天，请缩小 startDate ~ endDate 区间")
+        cur = lo
+        while cur <= hi:
+            target_dates.append(cur)
+            cur += dt.timedelta(days=1)
+        range_label = f"{lo.isoformat()} 至 {hi.isoformat()}"
+    elif mode in ("today", "今天", "今日", "当天"):
+        target_dates = [today]
+        dk = DAY_KEYS[today.weekday()]
+        range_label = f"今天（{DAY_LABELS[dk]} {today.isoformat()}）"
+    elif mode in ("yesterday", "昨天", "昨日"):
+        y = today - dt.timedelta(days=1)
+        target_dates = [y]
+        dk = DAY_KEYS[y.weekday()]
+        range_label = f"昨天（{DAY_LABELS[dk]} {y.isoformat()}）"
+    elif mode in ("last_n_days", "recent") or (recent_days is not None and recent_days > 0):
+        n = max(1, min(31, int(recent_days or 7)))
+        lo = today - dt.timedelta(days=n - 1)
+        cur = lo
+        while cur <= today:
+            target_dates.append(cur)
+            cur += dt.timedelta(days=1)
+        range_label = f"最近 {n} 天（{lo.isoformat()} 至 {today.isoformat()}）"
+    else:
+        # Default: week (this_week / last_week / weekOffset)
+        monday = today - dt.timedelta(days=today.weekday()) + dt.timedelta(days=week_offset * 7)
+        target_dates = [monday + dt.timedelta(days=i) for i in range(7)]
+        prefix = "上周" if week_offset == -1 else ("本周" if week_offset == 0 else f"第 {week_offset:+d} 周")
+        range_label = f"{prefix}（{monday.isoformat()} 至 {(monday + dt.timedelta(days=6)).isoformat()}）"
+
+    # Optional weekday / explicit date filter (e.g. days: ["mon", "thu"] or ["周一", "周四"])
+    if days_filter:
+        wanted_keys: set[str] = set()
+        wanted_dates: set[str] = set()
+        for raw_tok in days_filter:
+            tok = str(raw_tok or "").strip()
+            if not tok:
+                continue
+            parsed_d = parse_iso_date(tok)
+            if parsed_d is not None:
+                wanted_dates.add(parsed_d.isoformat())
+                continue
+            low = tok.lower()
+            for dk, aliases in WEEKDAY_ALIASES.items():
+                if low in aliases:
+                    wanted_keys.add(dk)
+                    break
+        if wanted_keys or wanted_dates:
+            filtered = [
+                d
+                for d in target_dates
+                if d.isoformat() in wanted_dates or DAY_KEYS[d.weekday()] in wanted_keys
+            ]
+            # If user passed explicit dates outside default week, include them directly
+            for iso in sorted(wanted_dates):
+                pd = parse_iso_date(iso)
+                if pd and pd not in filtered:
+                    filtered.append(pd)
+            filtered.sort()
+            if filtered:
+                target_dates = filtered
+                range_label = "指定日期（" + "、".join(
+                    f"{DAY_LABELS[DAY_KEYS[d.weekday()]]} {d.isoformat()}" for d in target_dates
+                ) + "）"
+
+    target_dates.sort()
+    start_dt = dt.datetime.combine(target_dates[0], dt.time.min, tzinfo=local_tz)
+    end_dt = dt.datetime.combine(target_dates[-1], dt.time.max, tzinfo=local_tz)
+    target_iso_list = [d.isoformat() for d in target_dates]
+
+    # Compute Mon-Sun dayDates for the week containing the last date in range
+    anchor = target_dates[-1]
+    anchor_mon = anchor - dt.timedelta(days=anchor.weekday())
+    anchor_day_dates = {
+        DAY_KEYS[i]: (anchor_mon + dt.timedelta(days=i)).isoformat()
+        for i in range(7)
+    }
+
+    return {
+        "startDt": start_dt,
+        "endDt": end_dt,
+        "startDate": target_iso_list[0],
+        "endDate": target_iso_list[-1],
+        "targetDates": target_iso_list,
+        "allowedDates": set(target_iso_list),
+        "rangeLabel": range_label,
+        "dayDates": anchor_day_dates,
+    }
+
+
 def parse_timestamp(val: Any) -> dt.datetime | None:
     if val is None:
         return None
@@ -693,10 +843,20 @@ def scan_selected_sources(
     week_offset: int = 0,
     custom_paths: dict[str, str] | None = None,
     git_repos: list[str] | None = None,
+    start_dt: dt.datetime | None = None,
+    end_dt: dt.datetime | None = None,
+    day_dates: dict[str, str] | None = None,
+    allowed_dates: set[str] | None = None,
 ) -> dict[str, Any]:
-    start_dt, end_dt, day_dates = get_week_bounds(week_offset)
+    if start_dt is None or end_dt is None or day_dates is None:
+        start_dt, end_dt, day_dates = get_week_bounds(week_offset)
     defaults = default_source_paths()
     custom_paths = custom_paths or {}
+
+    if not selected_ids:
+        selected_ids = [sid for sid, info in defaults.items() if info.get("detected")]
+        if git_repos:
+            selected_ids.append("git_repos")
 
     all_entries: list[dict[str, Any]] = []
     source_stats: dict[str, int] = {}
@@ -704,6 +864,8 @@ def scan_selected_sources(
     for sid in selected_ids:
         if sid == "git_repos":
             items = collect_git_repos(git_repos or [], start_dt, end_dt)
+            if allowed_dates:
+                items = [x for x in items if x.get("date") in allowed_dates]
             source_stats[sid] = len(items)
             all_entries.extend(items)
             continue
@@ -715,14 +877,19 @@ def scan_selected_sources(
             source_stats[sid] = 0
             continue
         items = fn(Path(raw_path), start_dt, end_dt)
+        if allowed_dates:
+            items = [x for x in items if x.get("date") in allowed_dates]
         source_stats[sid] = len(items)
         all_entries.extend(items)
 
     all_entries.sort(key=lambda x: (x["date"], x["time"], x["sourceId"]))
     return {
-        "weekStart": day_dates["mon"],
-        "weekEnd": day_dates["fri"],
+        "weekStart": day_dates.get("mon", start_dt.date().isoformat()),
+        "weekEnd": day_dates.get("fri", end_dt.date().isoformat()),
+        "startDate": start_dt.date().isoformat(),
+        "endDate": end_dt.date().isoformat(),
         "dayDates": day_dates,
+        "sourcesUsed": list(selected_ids),
         "entries": all_entries,
         "sourceStats": source_stats,
         "totalEntries": len(all_entries),

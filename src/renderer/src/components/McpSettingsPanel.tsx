@@ -458,6 +458,11 @@ export function McpSettingsPanel({
                                       写操作{!tool.enabled ? ' · 勾选后放行' : ''}
                                     </span>
                                   )}
+                                  {tool.requireConfirmation && (
+                                    <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-600 dark:text-sky-400">
+                                      执行前弹窗确认
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="mt-1 text-xs leading-relaxed text-[var(--text-3)]">
                                   {tool.description}

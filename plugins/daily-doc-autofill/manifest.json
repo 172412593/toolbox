@@ -2,7 +2,7 @@
   "id": "ext-daily-doc-autofill",
   "name": "文档日报自动填写",
   "description": "一键读取周报草稿，使用本机 Edge/Chrome 持久化登录态打开自研文档平台，精准定位姓名与周几区块（支持仅高亮预览不写入与自动保存编辑器安全填入）",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "category": "utility",
   "runtime": "python",
   "icon": "Wand2",
@@ -22,14 +22,97 @@
   "mcpTools": [
     {
       "name": "load_daily_draft",
-      "title": "读取今日日期与共享日报草稿",
-      "description": "获取今天是周几、本周周一至周五日期以及当前共享的日报草稿内容",
+      "title": "读取今日日期、已保存配置与共享日报草稿",
+      "description": "获取今天是周几、本周周一至周五日期、已保存的在线文档链接与姓名配置，以及当前共享的日报草稿内容",
       "inputSchema": {
         "type": "object",
         "properties": {}
       },
       "fixedInput": { "action": "load_draft" },
       "readOnly": true
+    },
+    {
+      "name": "fill_daily_doc",
+      "title": "按时间范围自动填写在线周报文档",
+      "description": "使用本机 Edge/Chrome 持久化登录态打开在线周报文档，按选定时间范围（仅当天 today、昨天 yesterday、整周 week、指定周几 days 或起止日期 startDate~endDate）自动将日报填入对应区块。重要：可先传 previewOnly=true 校验并向用户展示完整参数；实际执行写入前系统会自动弹出参数确认框，经用户确认后才会启动浏览器写入。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "range": {
+            "type": "string",
+            "enum": ["today", "yesterday", "week", "last_week", "weekdays", "date_range"],
+            "description": "时间范围模式：today=仅今天（默认），yesterday=仅昨天，week=本周周一至周五，last_week=上周周一至周五，weekdays=配合 days 指定周几，date_range=配合 startDate/endDate 指定日期范围"
+          },
+          "date": {
+            "type": "string",
+            "description": "可选：快捷指定单个工作日日期（格式 YYYY-MM-DD，如 2026-12-10）"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "可选：自定义开始日期（YYYY-MM-DD），与 endDate 搭配使用"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "可选：自定义结束日期（YYYY-MM-DD），与 startDate 搭配使用"
+          },
+          "days": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：指定要填写的工作日列表，如 [\"mon\", \"thu\"] 或 [\"周一\", \"周四\"] 或 [\"2026-12-10\"]"
+          },
+          "weekOffset": {
+            "type": "number",
+            "description": "可选：周偏移量，0 表示本周（默认），-1 表示上周"
+          },
+          "content": {
+            "type": "string",
+            "description": "可选：当只填写单日（如 today 或指定单日）时直接传入的日报文本；不传则自动从共享周报草稿读取"
+          },
+          "dayContents": {
+            "type": "object",
+            "description": "可选：多天填写时按日期或周几指定内容，例如 {\"mon\": \"1. ...\", \"thu\": \"1. ...\"} 或 {\"2026-12-10\": \"1. ...\"}"
+          },
+          "useSharedDraft": {
+            "type": "boolean",
+            "description": "当某天未显式传入 content/dayContents 时，是否自动读取共享周报草稿内容（默认 true）"
+          },
+          "docUrl": {
+            "type": "string",
+            "description": "可选：在线日报文档 URL（不传则自动使用插件中已保存的链接）"
+          },
+          "userName": {
+            "type": "string",
+            "description": "可选：你在文档中的姓名（不传则自动使用插件中已保存的姓名）"
+          },
+          "layoutMode": {
+            "type": "string",
+            "enum": ["auto", "table", "outline"],
+            "description": "可选：文档定位模式（默认沿用已保存配置或 auto）"
+          },
+          "browser": {
+            "type": "string",
+            "enum": ["auto", "chrome", "msedge"],
+            "description": "可选：浏览器通道（默认沿用已保存配置或 auto）"
+          },
+          "afterFill": {
+            "type": "string",
+            "enum": ["auto_close", "keep_open"],
+            "description": "可选：填完等待自动保存后是否关闭浏览器（auto_close=自动关闭，keep_open=保持打开供核对）"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "可选：true 时打开浏览器仅高亮定位目标位置，不写入任何文字（默认 false）"
+          },
+          "previewOnly": {
+            "type": "boolean",
+            "description": "可选：true 时不打开浏览器、不弹窗，仅解析并校验目标链接/日期/待填内容返回给 AI 先向用户展示确认（默认 false）"
+          }
+        }
+      },
+      "fixedInput": { "action": "mcp_fill" },
+      "readOnly": false,
+      "requireConfirmation": true,
+      "timeoutMs": 180000
     }
   ]
 }
