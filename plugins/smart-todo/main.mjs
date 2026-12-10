@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   DAEMON_STATE_FILE,
+  STORE_DIR,
   STORE_FILE,
   completeTodoInStore,
+  ensureStoreDir,
   formatLocalDate,
   loadStore,
   normalizeTodo,
@@ -15,9 +17,40 @@ import {
   uid
 } from './store.mjs'
 
-const DAEMON_VERSION = '1.0.0'
+const DAEMON_VERSION = '1.0.2'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const DAEMON_SCRIPT = path.join(__dirname, 'reminder-daemon.mjs')
+const RUNTIME_FILES = ['store.mjs', 'reminder-daemon.mjs', 'toast-bridge.ps1', 'notify-icon.png']
+
+// Stage daemon runtime scripts outside the ToolBox plugins install folder so Windows
+// NEVER locks AppData\Roaming\tool-box\plugins\ext-smart-todo during plugin updates or uninstalls.
+function prepareIsolatedDaemonScript() {
+  ensureStoreDir()
+  const runtimeRoot = path.join(STORE_DIR, 'runtime')
+  const runtimeDir = path.join(runtimeRoot, `v${DAEMON_VERSION}`)
+  mkdirSync(runtimeDir, { recursive: true })
+  for (const fileName of RUNTIME_FILES) {
+    const src = path.join(__dirname, fileName)
+    const dst = path.join(runtimeDir, fileName)
+    if (existsSync(src)) {
+      copyFileSync(src, dst)
+    }
+  }
+  // Best-effort cleanup of older runtime staging folders
+  try {
+    for (const ent of readdirSync(runtimeRoot, { withFileTypes: true })) {
+      if (ent.isDirectory() && ent.name !== `v${DAEMON_VERSION}`) {
+        try {
+          rmSync(path.join(runtimeRoot, ent.name), { recursive: true, force: true })
+        } catch {
+          // ignore if an old process is still exiting
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return path.join(runtimeDir, 'reminder-daemon.mjs')
+}
 
 function httpJson(port, method, reqPath, body = null, timeoutMs = 1500) {
   return new Promise((resolve, reject) => {
@@ -70,8 +103,10 @@ async function probeDaemon() {
 }
 
 async function ensureDaemon(forceRestart = false) {
+  const expectedRuntimeScript = path.join(STORE_DIR, 'runtime', `v${DAEMON_VERSION}`, 'reminder-daemon.mjs')
   const existing = await probeDaemon()
-  const sameScript = !existing?.scriptPath || path.resolve(existing.scriptPath) === path.resolve(DAEMON_SCRIPT)
+  const sameScript =
+    existing?.scriptPath && path.resolve(existing.scriptPath) === path.resolve(expectedRuntimeScript)
   if (existing && !forceRestart && existing.version === DAEMON_VERSION && sameScript) {
     return existing
   }
@@ -84,7 +119,9 @@ async function ensureDaemon(forceRestart = false) {
     await new Promise((r) => setTimeout(r, 250))
   }
 
-  const child = spawn(process.execPath, [DAEMON_SCRIPT], {
+  const stagedDaemonScript = prepareIsolatedDaemonScript()
+  const child = spawn(process.execPath, [stagedDaemonScript], {
+    cwd: STORE_DIR,
     detached: true,
     stdio: 'ignore',
     windowsHide: true,

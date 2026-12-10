@@ -14,7 +14,7 @@ import {
   snoozeTodoInStore
 } from './store.mjs'
 
-const DAEMON_VERSION = '1.0.0'
+const DAEMON_VERSION = '1.0.2'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const TOAST_SCRIPT = path.join(__dirname, 'toast-bridge.ps1')
 const ICON_PATH = path.join(__dirname, 'notify-icon.png')
@@ -84,6 +84,7 @@ function startWindowsToastBridge() {
   }
 
   psChild = spawn('powershell.exe', args, {
+    cwd: path.dirname(DAEMON_STATE_FILE),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   })
