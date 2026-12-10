@@ -1,0 +1,101 @@
+{
+  "id": "ext-smart-todo",
+  "name": "日程待办与提醒",
+  "description": "高效桌面待办与系统级交互提醒工具：按日期智能分组（逾期/今天/明天/具体日期/未排期/已完成归档）、支持打勾完成与子任务拆解、自然语言快速设提醒、重复任务与独立后台守护进程；到点弹出系统级通知，通知内自带「✓ 已完成」「10分钟后」「1小时后」按钮，点击已完成自动回写打勾",
+  "version": "1.0.0",
+  "category": "utility",
+  "runtime": "node",
+  "icon": "Sparkles",
+  "keywords": [
+    "todo",
+    "task",
+    "reminder",
+    "notification",
+    "toast",
+    "schedule",
+    "calendar",
+    "checklist",
+    "待办",
+    "待办事项",
+    "任务清单",
+    "定时提醒",
+    "系统通知",
+    "日程",
+    "打卡",
+    "提醒"
+  ],
+  "author": "Antigravity",
+  "entry": "index.html",
+  "nodeScript": "main.mjs",
+  "actions": [
+    {
+      "id": "quick-add-todo",
+      "name": "快速新建待办提醒",
+      "description": "打开日程待办与提醒并直接聚焦极速输入框",
+      "mode": "ui",
+      "focusWindow": true
+    },
+    {
+      "id": "focus-today",
+      "name": "查看今日待办日程",
+      "description": "打开日程待办与提醒并切换到「今天」视图",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "list_todos",
+      "title": "查看待办事项与日程",
+      "description": "列出用户的待办事项（可按 today / pending / overdue / done / all 筛选），包含截止日期、提醒时间、优先级与子任务进度",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": ["pending", "today", "overdue", "done", "all"],
+            "description": "筛选范围，默认 pending"
+          }
+        }
+      },
+      "fixedInput": { "action": "mcp_list" },
+      "readOnly": true
+    },
+    {
+      "name": "add_todo",
+      "title": "创建待办事项与定时提醒",
+      "description": "新增一条待办事项，支持指定日期（YYYY-MM-DD）、定时系统通知提醒（ISO 时间或相对分钟数 remindInMinutes）、优先级与重复周期",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "待办标题" },
+          "dueDate": { "type": "string", "description": "日期 YYYY-MM-DD（可选，不填则自动从提醒时间提取或归入今天）" },
+          "remindAt": { "type": "string", "description": "提醒时间，ISO 8601 或 YYYY-MM-DD HH:mm 格式（可选）" },
+          "remindInMinutes": { "type": "number", "description": "多少分钟后触发系统通知提醒（可选，例如 15 表示 15 分钟后）" },
+          "priority": { "type": "string", "enum": ["high", "medium", "low"], "description": "优先级，默认 medium" },
+          "repeat": { "type": "string", "enum": ["none", "daily", "weekdays", "weekly", "monthly"], "description": "重复周期，默认 none" },
+          "note": { "type": "string", "description": "备注说明（可选）" },
+          "listId": { "type": "string", "description": "清单分类 ID（可选）" }
+        },
+        "required": ["title"]
+      },
+      "fixedInput": { "action": "mcp_add" },
+      "readOnly": false
+    },
+    {
+      "name": "complete_todo",
+      "title": "标记待办事项为已完成",
+      "description": "根据待办 ID 标记该待办事项为已完成（或取消完成）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "待办 ID" },
+          "done": { "type": "boolean", "description": "true 为已完成，false 为未完成，默认 true" }
+        },
+        "required": ["id"]
+      },
+      "fixedInput": { "action": "mcp_complete" },
+      "readOnly": false
+    }
+  ]
+}

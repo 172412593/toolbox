@@ -1,0 +1,129 @@
+{
+  "id": "ext-quick-vault",
+  "name": "快捷配置与凭据库",
+  "description": "随手存放与秒查常用账号密码、常用文本片段及表格形式的块级 Key-Value 配置：支持多配置块自由组合、分类与多标签筛选、全字段高亮搜索、一键复制账号/密码/单行配置、.env/JSON/YAML 批量导入导出与隐私一键脱敏",
+  "version": "1.0.0",
+  "category": "utility",
+  "runtime": "node",
+  "icon": "KeyRound",
+  "keywords": [
+    "vault",
+    "password",
+    "credential",
+    "account",
+    "snippet",
+    "config",
+    "kv",
+    "key-value",
+    "env",
+    "table",
+    "secret",
+    "账号",
+    "密码",
+    "凭据",
+    "配置",
+    "常用文本",
+    "文本片段",
+    "键值对",
+    "表格配置",
+    "速查",
+    "备忘"
+  ],
+  "author": "Antigravity",
+  "entry": "index.html",
+  "nodeScript": "main.mjs",
+  "actions": [
+    {
+      "id": "quick-search",
+      "name": "快速搜索配置与账号",
+      "description": "打开快捷配置与凭据库并直接聚焦全局搜索框",
+      "mode": "ui",
+      "focusWindow": true
+    },
+    {
+      "id": "new-credential",
+      "name": "新建账号密码条目",
+      "description": "打开快捷配置与凭据库并新建一条账号密码记录",
+      "mode": "ui",
+      "focusWindow": true
+    },
+    {
+      "id": "new-kv",
+      "name": "新建块级配置表格",
+      "description": "打开快捷配置与凭据库并新建一条 Key-Value 配置表格",
+      "mode": "ui",
+      "focusWindow": true
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "search_vault",
+      "title": "检索快捷配置与文本片段",
+      "description": "按关键词、分类、标签或类型（credential / snippet / kv）搜索用户的配置与常用片段（密码与敏感字段会自动脱敏隐藏）",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "搜索关键词（匹配标题、标签、文本、Key/Value）" },
+          "type": { "type": "string", "enum": ["all", "credential", "snippet", "kv"], "description": "条目类型筛选" },
+          "category": { "type": "string", "description": "分类名称或 ID（可选）" },
+          "tag": { "type": "string", "description": "标签名称（可选）" }
+        }
+      },
+      "fixedInput": { "action": "mcp_search" },
+      "readOnly": true
+    },
+    {
+      "name": "list_taxonomy",
+      "title": "查看配置库分类与标签",
+      "description": "列出配置库中的所有自定义分类、标签及统计信息",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "fixedInput": { "action": "mcp_taxonomy" },
+      "readOnly": true
+    },
+    {
+      "name": "save_entry",
+      "title": "写入文本片段或配置表格到配置库",
+      "description": "保存一条新的常用文本片段（snippet）或块级 Key-Value 配置表格（kv）到用户的快捷配置库",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string", "enum": ["snippet", "kv", "credential"], "description": "条目类型" },
+          "title": { "type": "string", "description": "条目标题" },
+          "categoryId": { "type": "string", "description": "分类 ID（可选）" },
+          "tags": { "type": "array", "items": { "type": "string" }, "description": "标签数组" },
+          "note": { "type": "string", "description": "备注说明" },
+          "text": { "type": "string", "description": "snippet 类型的文本内容" },
+          "language": { "type": "string", "description": "文本格式提示（text/bash/sql/json/markdown 等）" },
+          "blocks": {
+            "type": "array",
+            "description": "kv 类型的配置块数组",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": { "type": "string" },
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": { "type": "string" },
+                      "value": { "type": "string" },
+                      "note": { "type": "string" },
+                      "secret": { "type": "boolean" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": ["type", "title"]
+      },
+      "fixedInput": { "action": "mcp_save_entry" },
+      "readOnly": false
+    }
+  ]
+}

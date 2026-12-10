@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>日程待办与提醒</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div class="side-brand">
+        <div class="side-today-big" id="sideDateDay">--</div>
+        <div class="side-today-meta">
+          <div id="sideDateMonth" class="side-date-month">--</div>
+          <div id="sideDateWeek" class="side-date-week">--</div>
+        </div>
+      </div>
+
+      <div class="side-scroll">
+        <div class="nav-group">
+          <div class="nav-head"><span>日程视图</span></div>
+          <div id="navViews" class="nav-list"></div>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-head">
+            <span>自定义清单</span>
+            <button id="addListBtn" class="nav-add-btn" type="button" title="新建清单">＋</button>
+          </div>
+          <div id="navLists" class="nav-list"></div>
+        </div>
+      </div>
+
+      <!-- Background OS Notification Daemon Health Card -->
+      <div class="daemon-card">
+        <div class="daemon-row">
+          <span id="daemonDot" class="daemon-dot"></span>
+          <span id="daemonText" class="daemon-text">检测提醒守护...</span>
+        </div>
+        <div class="daemon-sub" id="daemonSub">即使最小化到托盘也会按时弹窗</div>
+        <div class="daemon-actions">
+          <button id="daemonTestBtn" class="btn btn-xs" type="button" title="立即弹出一条原生系统通知测试按钮回调">🔔 测试通知</button>
+          <button id="daemonRestartBtn" class="btn btn-ghost btn-xs" type="button" title="重启后台提醒守护进程">重启</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Main Todo Stage -->
+    <section class="main-col">
+      <header class="toolbar">
+        <div class="toolbar-left">
+          <button id="toggleSideBtn" class="btn btn-ghost btn-icon" type="button" title="收起/展开侧边栏">◧</button>
+          <h1 id="viewTitle" class="view-title">全部日程</h1>
+          <span id="viewCount" class="count-pill">0</span>
+        </div>
+        <div class="toolbar-right">
+          <input id="searchInput" class="search-input" placeholder="搜索待办、备注、子任务... (Ctrl+F)" />
+          <select id="priorityFilter" class="select-xs" title="优先级筛选">
+            <option value="all">全部优先级</option>
+            <option value="high">🔴 高优先</option>
+            <option value="medium">🟡 中优先</option>
+            <option value="low">⚪ 低优先</option>
+          </select>
+          <button id="copySummaryBtn" class="btn btn-xs" type="button" title="复制今日待办与完成汇总（Markdown）">📋 复制今日</button>
+          <button id="topTestNotifyBtn" class="btn btn-xs btn-primary" type="button" title="发送原生系统通知，测试通知内「已完成」按钮">🔔 测试系统通知</button>
+        </div>
+      </header>
+
+      <!-- Quick Add Composer -->
+      <div class="composer">
+        <div class="composer-top">
+          <span class="composer-plus">＋</span>
+          <input
+            id="quickTitle"
+            class="composer-input"
+            placeholder="添加待办... 支持直接写「15:30 需求评审」「明天 09:30 发周报」「20分钟后 喝水」，回车即创建"
+          />
+          <button id="quickAddBtn" class="btn btn-primary btn-sm" type="button">添加待办</button>
+        </div>
+        <div id="nlpPreview" class="nlp-preview" style="display:none;"></div>
+        <div class="composer-bar">
+          <div class="composer-chips">
+            <span class="chip-lbl">日期</span>
+            <button class="chip active" data-qdate="today" type="button">今天</button>
+            <button class="chip" data-qdate="tomorrow" type="button">明天</button>
+            <button class="chip" data-qdate="after2" type="button">后天</button>
+            <button class="chip" data-qdate="none" type="button">不设日期</button>
+            <input id="quickDueDate" class="mini-date" type="date" title="自定义日期" />
+          </div>
+
+          <div class="composer-chips">
+            <span class="chip-lbl">提醒</span>
+            <button class="chip" data-qrem="15" type="button">+15分</button>
+            <button class="chip" data-qrem="30" type="button">+30分</button>
+            <button class="chip" data-qrem="60" type="button">+1小时</button>
+            <button class="chip" data-qrem="18:00" type="button">18:00</button>
+            <input id="quickRemindAt" class="mini-dt" type="datetime-local" title="自定义系统通知提醒时间" />
+            <button id="clearQuickRemindBtn" class="chip-clear" type="button" style="display:none;" title="清除提醒">✕</button>
+          </div>
+
+          <div class="composer-chips">
+            <select id="quickPriority" class="select-xs" title="优先级">
+              <option value="medium">中优先</option>
+              <option value="high">高优先</option>
+              <option value="low">低优先</option>
+            </select>
+            <select id="quickRepeat" class="select-xs" title="重复周期">
+              <option value="none">不重复</option>
+              <option value="daily">每天</option>
+              <option value="weekdays">工作日</option>
+              <option value="weekly">每周</option>
+              <option value="monthly">每月</option>
+            </select>
+            <select id="quickList" class="select-xs" title="所属清单"></select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Date-Grouped Todo Stream -->
+      <div id="todoStage" class="todo-stage"></div>
+    </section>
+
+    <!-- Right Collapsible Detail Inspector -->
+    <aside id="inspector" class="inspector hidden"></aside>
+  </div>
+
+  <!-- Custom List Modal -->
+  <div id="listModal" class="modal-mask">
+    <div class="modal-card">
+      <div id="listModalTitle" class="modal-title">新建清单</div>
+      <div class="modal-sub">将待办事项按项目或场景归类，删除清单不会删除待办</div>
+      <div class="field">
+        <label class="field-label">清单名称</label>
+        <input id="listNameInput" class="input" maxlength="28" placeholder="例如：核心需求、客户跟进、个人生活..." />
+      </div>
+      <div class="field">
+        <label class="field-label">清单颜色</label>
+        <div id="listColorPicker" class="color-picker"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="listDeleteBtn" class="btn btn-danger btn-sm" type="button" style="margin-right:auto;display:none;">删除清单</button>
+        <button id="listCancelBtn" class="btn btn-ghost btn-sm" type="button">取消</button>
+        <button id="listSaveBtn" class="btn btn-primary btn-sm" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
