@@ -23,6 +23,7 @@ import type {
   HotkeysSnapshot,
   HotkeyTargetKind,
   McpServerSnapshot,
+  PetSnapshot,
   PluginActionManifest,
   SystemHotkeyActionId,
   UpdateStatusSnapshot
@@ -37,6 +38,7 @@ import { getPluginIcon } from '../lib/icons'
 import type { RegisteredPlugin } from '../lib/plugin-registry'
 import { AiSettingsPanel } from './AiSettingsPanel'
 import { McpSettingsPanel } from './McpSettingsPanel'
+import { PetSettingsPanel } from './PetSettingsPanel'
 import {
   Button,
   Card,
@@ -47,13 +49,14 @@ import {
   ToggleSwitch
 } from './ui'
 
-export type SettingsTab = 'hotkeys' | 'ai' | 'mcp' | 'general'
+export type SettingsTab = 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'general'
 
 interface SettingsViewProps {
   plugins: RegisteredPlugin[]
   hotkeysSnapshot: HotkeysSnapshot
   aiConfig: AiConfigSnapshot | null
   mcpSnapshot: McpServerSnapshot | null
+  petSnapshot: PetSnapshot | null
   initialTab?: SettingsTab
   theme: 'dark' | 'light'
   updateStatus: UpdateStatusSnapshot | null
@@ -179,6 +182,7 @@ export function SettingsView({
   hotkeysSnapshot,
   aiConfig,
   mcpSnapshot,
+  petSnapshot,
   initialTab,
   theme,
   updateStatus,
@@ -492,10 +496,10 @@ export function SettingsView({
           </div>
           <div>
             <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--text-1)]">
-              应用设置、AI 配置与 MCP 服务
+              应用设置、桌面宠物、AI 与 MCP
             </h1>
             <p className="mt-0.5 text-xs text-[var(--text-3)]">
-              统一管理多组 AI 模型 API、系统全局热键、插件 MCP 外部能力以及外观更新
+              统一管理 3D 桌面宠物、多组 AI 模型 API、系统全局热键、插件 MCP 能力以及外观更新
             </p>
           </div>
         </div>
@@ -504,6 +508,11 @@ export function SettingsView({
           value={activeTab}
           onChange={setActiveTab}
           options={[
+            {
+              value: 'pet',
+              label: '桌面宠物',
+              count: petSnapshot?.config.enabled ? 1 : 0
+            },
             {
               value: 'hotkeys',
               label: '热键与动作',
@@ -526,6 +535,63 @@ export function SettingsView({
           ]}
         />
       </div>
+
+      {/* Prominent Always-Visible Desktop Pet Quick Switch Strip (when browsing other settings tabs) */}
+      {activeTab !== 'pet' && petSnapshot && (
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-amber-500/25 bg-[var(--surface-1)] px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={cn(
+                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+                petSnapshot.config.enabled
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-500'
+                  : 'border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-3)]'
+              )}
+            >
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--text-1)]">
+                  3D 桌面宠物 · 曼波 (Three.js)
+                </span>
+                <span
+                  className={cn(
+                    'rounded-full px-1.5 py-0.5 font-mono text-[9.5px]',
+                    petSnapshot.config.enabled
+                      ? 'bg-emerald-500/15 text-emerald-500'
+                      : 'bg-[var(--surface-2)] text-[var(--text-3)]'
+                  )}
+                >
+                  {petSnapshot.config.enabled ? '已开启' : '未开启'}
+                </span>
+              </div>
+              <p className="truncate text-[11px] text-[var(--text-3)]">
+                支持像素级透明穿透、原神卡通着色、4 套 MMD 舞蹈与全局 AI 聊天
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <Button size="xs" variant="ghost" onClick={() => setActiveTab('pet')}>
+              详细配置
+            </Button>
+            <ToggleSwitch
+              checked={petSnapshot.config.enabled}
+              onChange={(checked) => {
+                void window.toolbox.pet.updateConfig({ enabled: checked })
+              }}
+            />
+          </div>
+        </Card>
+      )}
+
+      {activeTab === 'pet' && (
+        <PetSettingsPanel
+          snapshot={petSnapshot}
+          aiConfig={aiConfig}
+          onOpenAiSettings={() => setActiveTab('ai')}
+        />
+      )}
 
       {activeTab === 'ai' && (
         <AiSettingsPanel snapshot={aiConfig} onOpenStudio={onOpenStudio} />

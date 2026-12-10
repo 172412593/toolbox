@@ -1,0 +1,533 @@
+import { app, BrowserWindow, screen } from 'electron'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import type {
+  AiConfigSnapshot,
+  PetCommandEvent,
+  PetConfig,
+  PetCursorEvent,
+  PetDanceId,
+  PetShaderMode,
+  PetSnapshot
+} from '@shared/types'
+
+export const PET_WIN_WIDTH = 440
+export const PET_WIN_HEIGHT = 500
+export const PET_ONBOARDING_VERSION = '1'
+
+const DEFAULT_SYSTEM_PROMPT =
+  '你是曼波（Manbo），一只住在用户电脑桌面上的元气可爱 3D 赛马娘桌宠小助手。性格活泼温暖、略带小俏皮，回答简洁有趣（尽量控制在 2~4 句话以内），偶尔带一点可爱的语气词，帮主人解闷、解答问题或提醒休息。'
+
+const VALID_DANCES = new Set<PetDanceId>(['shakeit', 'mmd1', 'robot', 'walk', 'procedural'])
+const VALID_SHADERS = new Set<PetShaderMode>(['toon', 'standard'])
+
+interface PetServiceCallbacks {
+  getMainWindow: () => BrowserWindow | null
+  onStateChanged?: (snapshot: PetSnapshot) => void
+  onOpenMainSettings?: (tab: 'pet' | 'ai') => void
+}
+
+let callbacks: PetServiceCallbacks | null = null
+let petWindow: BrowserWindow | null = null
+let petConfig: PetConfig | null = null
+let pendingCommands: PetCommandEvent[] = []
+let petReady = false
+
+let isDragging = false
+let dragOffsetX = 0
+let dragOffsetY = 0
+let overlayActive = false
+let lastIgnored = true
+let lastCursorX = -99999
+let lastCursorY = -99999
+
+let cursorTimer: NodeJS.Timeout | null = null
+let reminderTimer: NodeJS.Timeout | null = null
+
+function getConfigPath(): string {
+  return path.join(app.getPath('userData'), 'pet-config.json')
+}
+
+function defaultPetConfig(): PetConfig {
+  return {
+    enabled: false,
+    onboardingPromptedVersion: null,
+    aiProfileId: null,
+    aiSystemPrompt: DEFAULT_SYSTEM_PROMPT,
+    aiTemperature: 0.75,
+    aiMaxHistory: 12,
+    scale: 1.0,
+    shaderMode: 'toon',
+    defaultDance: 'shakeit',
+    headFollowsCursor: true,
+    lockedPosition: false,
+    alwaysOnTop: true,
+    reminderEnabled: false,
+    reminderIntervalMinutes: 45,
+    reminderMessage: '休息一下、喝口水啦~'
+  }
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n))
+}
+
+function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig {
+  const base = defaultPetConfig()
+  if (!raw || typeof raw !== 'object') return base
+
+  const dance = VALID_DANCES.has(raw.defaultDance as PetDanceId)
+    ? (raw.defaultDance as PetDanceId)
+    : base.defaultDance
+  const shaderMode = VALID_SHADERS.has(raw.shaderMode as PetShaderMode)
+    ? (raw.shaderMode as PetShaderMode)
+    : base.shaderMode
+
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    onboardingPromptedVersion:
+      typeof raw.onboardingPromptedVersion === 'string' && raw.onboardingPromptedVersion.trim()
+        ? raw.onboardingPromptedVersion.trim()
+        : null,
+    aiProfileId:
+      typeof raw.aiProfileId === 'string' && raw.aiProfileId.trim()
+        ? raw.aiProfileId.trim()
+        : null,
+    aiSystemPrompt:
+      typeof raw.aiSystemPrompt === 'string' && raw.aiSystemPrompt.trim()
+        ? raw.aiSystemPrompt.trim().slice(0, 2000)
+        : base.aiSystemPrompt,
+    aiTemperature:
+      typeof raw.aiTemperature === 'number' && Number.isFinite(raw.aiTemperature)
+        ? clamp(Math.round(raw.aiTemperature * 100) / 100, 0, 2)
+        : base.aiTemperature,
+    aiMaxHistory:
+      typeof raw.aiMaxHistory === 'number' && Number.isFinite(raw.aiMaxHistory)
+        ? clamp(Math.round(raw.aiMaxHistory), 2, 40)
+        : base.aiMaxHistory,
+    scale:
+      typeof raw.scale === 'number' && Number.isFinite(raw.scale)
+        ? clamp(Math.round(raw.scale * 100) / 100, 0.6, 1.6)
+        : base.scale,
+    shaderMode,
+    defaultDance: dance,
+    headFollowsCursor:
+      typeof raw.headFollowsCursor === 'boolean' ? raw.headFollowsCursor : base.headFollowsCursor,
+    lockedPosition:
+      typeof raw.lockedPosition === 'boolean' ? raw.lockedPosition : base.lockedPosition,
+    alwaysOnTop: typeof raw.alwaysOnTop === 'boolean' ? raw.alwaysOnTop : base.alwaysOnTop,
+    reminderEnabled:
+      typeof raw.reminderEnabled === 'boolean' ? raw.reminderEnabled : base.reminderEnabled,
+    reminderIntervalMinutes:
+      typeof raw.reminderIntervalMinutes === 'number' &&
+      Number.isFinite(raw.reminderIntervalMinutes)
+        ? clamp(Math.round(raw.reminderIntervalMinutes), 1, 480)
+        : base.reminderIntervalMinutes,
+    reminderMessage:
+      typeof raw.reminderMessage === 'string' && raw.reminderMessage.trim()
+        ? raw.reminderMessage.trim().slice(0, 120)
+        : base.reminderMessage,
+    windowX:
+      typeof raw.windowX === 'number' && Number.isFinite(raw.windowX)
+        ? Math.round(raw.windowX)
+        : undefined,
+    windowY:
+      typeof raw.windowY === 'number' && Number.isFinite(raw.windowY)
+        ? Math.round(raw.windowY)
+        : undefined
+  }
+}
+
+function loadConfig(): PetConfig {
+  if (petConfig) return petConfig
+  const cfgPath = getConfigPath()
+  if (existsSync(cfgPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8')) as Partial<PetConfig>
+      petConfig = normalizeConfig(parsed)
+      return petConfig
+    } catch {
+      // Fallback to default on corrupt JSON
+    }
+  }
+  petConfig = defaultPetConfig()
+  return petConfig
+}
+
+function saveConfig(): void {
+  if (!petConfig) return
+  try {
+    const cfgPath = getConfigPath()
+    mkdirSync(path.dirname(cfgPath), { recursive: true })
+    writeFileSync(cfgPath, JSON.stringify(petConfig, null, 2), 'utf-8')
+  } catch {
+    // Ignore write failure
+  }
+}
+
+function computeDefaultWindowPosition(): { x: number; y: number } {
+  const workArea = screen.getPrimaryDisplay().workArea
+  return {
+    x: Math.round(workArea.x + workArea.width - PET_WIN_WIDTH - 12),
+    y: Math.round(workArea.y + workArea.height - PET_WIN_HEIGHT + 28)
+  }
+}
+
+function resolveInitialWindowPosition(cfg: PetConfig): { x: number; y: number } {
+  if (typeof cfg.windowX === 'number' && typeof cfg.windowY === 'number') {
+    const cx = cfg.windowX + PET_WIN_WIDTH / 2
+    const cy = cfg.windowY + PET_WIN_HEIGHT / 2
+    const displays = screen.getAllDisplays()
+    const visibleOnSomeDisplay = displays.some((d) => {
+      const wa = d.workArea
+      return cx >= wa.x - 80 && cx <= wa.x + wa.width + 80 && cy >= wa.y - 80 && cy <= wa.y + wa.height + 80
+    })
+    if (visibleOnSomeDisplay) {
+      return { x: cfg.windowX, y: cfg.windowY }
+    }
+  }
+  return computeDefaultWindowPosition()
+}
+
+export function getPetSnapshot(): PetSnapshot {
+  const cfg = loadConfig()
+  return {
+    config: { ...cfg },
+    windowOpen: Boolean(petWindow && !petWindow.isDestroyed()),
+    needsOnboarding: cfg.onboardingPromptedVersion !== PET_ONBOARDING_VERSION
+  }
+}
+
+function broadcastState(): void {
+  const snapshot = getPetSnapshot()
+  const mainWin = callbacks?.getMainWindow()
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.webContents.send('pet:stateChanged', snapshot)
+  }
+  if (petWindow && !petWindow.isDestroyed()) {
+    petWindow.webContents.send('pet:stateChanged', snapshot)
+  }
+  callbacks?.onStateChanged?.(snapshot)
+}
+
+function applyIgnoreMouse(ignore: boolean): void {
+  if (!petWindow || petWindow.isDestroyed()) return
+  const next = isDragging || overlayActive ? false : ignore
+  if (next === lastIgnored) return
+  lastIgnored = next
+  try {
+    if (next) {
+      petWindow.setIgnoreMouseEvents(true, { forward: true })
+    } else {
+      petWindow.setIgnoreMouseEvents(false)
+    }
+  } catch {
+    // Ignore transient window errors
+  }
+}
+
+function startCursorLoop(): void {
+  stopCursorLoop()
+  cursorTimer = setInterval(() => {
+    if (!petWindow || petWindow.isDestroyed() || !petWindow.isVisible()) return
+    try {
+      const pt = screen.getCursorScreenPoint()
+      const bounds = petWindow.getBounds()
+      const relX = pt.x - bounds.x
+      const relY = pt.y - bounds.y
+      const inside = relX >= 0 && relX <= bounds.width && relY >= 0 && relY <= bounds.height
+
+      // Safety watchdog: if cursor left the transparent window and nothing is dragged/open,
+      // guarantee click-through is immediately restored.
+      if (!inside && !isDragging && !overlayActive && !lastIgnored) {
+        applyIgnoreMouse(true)
+      }
+
+      const cfg = loadConfig()
+      if (cfg.headFollowsCursor && (pt.x !== lastCursorX || pt.y !== lastCursorY)) {
+        lastCursorX = pt.x
+        lastCursorY = pt.y
+        const payload: PetCursorEvent = {
+          relX,
+          relY,
+          winW: bounds.width,
+          winH: bounds.height,
+          inside
+        }
+        petWindow.webContents.send('pet:cursor', payload)
+      }
+    } catch {
+      // Ignore display query errors during sleep/lock
+    }
+  }, 33)
+}
+
+function stopCursorLoop(): void {
+  if (cursorTimer) {
+    clearInterval(cursorTimer)
+    cursorTimer = null
+  }
+}
+
+function rescheduleReminderTimer(): void {
+  if (reminderTimer) {
+    clearInterval(reminderTimer)
+    reminderTimer = null
+  }
+  const cfg = loadConfig()
+  if (!cfg.enabled || !cfg.reminderEnabled || !petWindow || petWindow.isDestroyed()) return
+  const ms = Math.max(1, cfg.reminderIntervalMinutes) * 60_000
+  reminderTimer = setInterval(() => {
+    if (!petWindow || petWindow.isDestroyed()) return
+    sendPetCommand({ type: 'trigger-reminder' })
+  }, ms)
+}
+
+function createPetWindow(): void {
+  if (petWindow && !petWindow.isDestroyed()) {
+    if (!petWindow.isVisible()) petWindow.showInactive()
+    return
+  }
+
+  const cfg = loadConfig()
+  const { x, y } = resolveInitialWindowPosition(cfg)
+  petReady = false
+  isDragging = false
+  overlayActive = false
+  lastIgnored = true
+
+  const win = new BrowserWindow({
+    width: PET_WIN_WIDTH,
+    height: PET_WIN_HEIGHT,
+    x,
+    y,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: cfg.alwaysOnTop,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  petWindow = win
+  win.setIgnoreMouseEvents(true, { forward: true })
+  if (cfg.alwaysOnTop) {
+    win.setAlwaysOnTop(true, 'screen-saver')
+  }
+  if (process.platform === 'darwin') {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.showInactive()
+    }
+  })
+
+  win.webContents.once('did-finish-load', () => {
+    petReady = true
+    if (!win.isDestroyed()) {
+      win.webContents.send('pet:stateChanged', getPetSnapshot())
+      const queued = pendingCommands.splice(0, pendingCommands.length)
+      for (const cmd of queued) {
+        win.webContents.send('pet:command', cmd)
+      }
+    }
+  })
+
+  win.on('closed', () => {
+    if (petWindow === win) {
+      petWindow = null
+      petReady = false
+      isDragging = false
+      overlayActive = false
+      stopCursorLoop()
+      rescheduleReminderTimer()
+      broadcastState()
+    }
+  })
+
+  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
+    const base = process.env['ELECTRON_RENDERER_URL'].replace(/\/+$/, '')
+    void win.loadURL(`${base}/pet.html`)
+  } else {
+    void win.loadFile(path.join(__dirname, '../renderer/pet.html'))
+  }
+
+  startCursorLoop()
+  rescheduleReminderTimer()
+  broadcastState()
+}
+
+function destroyPetWindow(): void {
+  stopCursorLoop()
+  if (reminderTimer) {
+    clearInterval(reminderTimer)
+    reminderTimer = null
+  }
+  pendingCommands = []
+  petReady = false
+  isDragging = false
+  overlayActive = false
+  if (petWindow && !petWindow.isDestroyed()) {
+    const win = petWindow
+    petWindow = null
+    win.destroy()
+  }
+  broadcastState()
+}
+
+export function initPetService(cbs: PetServiceCallbacks): void {
+  callbacks = cbs
+  const cfg = loadConfig()
+  if (cfg.enabled) {
+    createPetWindow()
+  }
+}
+
+export function updatePetConfig(patch: Partial<PetConfig>): PetSnapshot {
+  const prev = loadConfig()
+  const next = normalizeConfig({ ...prev, ...patch })
+  petConfig = next
+  saveConfig()
+
+  if (next.enabled && (!petWindow || petWindow.isDestroyed())) {
+    createPetWindow()
+  } else if (!next.enabled && petWindow && !petWindow.isDestroyed()) {
+    destroyPetWindow()
+  } else if (petWindow && !petWindow.isDestroyed()) {
+    if (prev.alwaysOnTop !== next.alwaysOnTop) {
+      petWindow.setAlwaysOnTop(next.alwaysOnTop, next.alwaysOnTop ? 'screen-saver' : 'normal')
+    }
+    rescheduleReminderTimer()
+  }
+
+  broadcastState()
+  return getPetSnapshot()
+}
+
+export function completePetOnboarding(enablePet: boolean): PetSnapshot {
+  const snapshot = updatePetConfig({
+    enabled: Boolean(enablePet),
+    onboardingPromptedVersion: PET_ONBOARDING_VERSION
+  })
+  if (enablePet) {
+    sendPetCommand({ type: 'set-anim', anim: 'wave' })
+    sendPetCommand({
+      type: 'say',
+      text: '主人好呀！我是曼波~ 双击我可以聊天，右键可以换舞蹈和动作，空白处不会挡住操作哦！',
+      durationMs: 7000
+    })
+  }
+  return snapshot
+}
+
+export function resetPetPosition(): PetSnapshot {
+  const pos = computeDefaultWindowPosition()
+  const cfg = loadConfig()
+  cfg.windowX = pos.x
+  cfg.windowY = pos.y
+  saveConfig()
+
+  if (petWindow && !petWindow.isDestroyed()) {
+    petWindow.setBounds({
+      x: pos.x,
+      y: pos.y,
+      width: PET_WIN_WIDTH,
+      height: PET_WIN_HEIGHT
+    })
+  }
+  broadcastState()
+  return getPetSnapshot()
+}
+
+export function sendPetCommand(command: PetCommandEvent): boolean {
+  const cfg = loadConfig()
+  if (!cfg.enabled) return false
+  if (!petWindow || petWindow.isDestroyed()) {
+    createPetWindow()
+  }
+  if (petWindow && !petWindow.isDestroyed() && petReady) {
+    petWindow.webContents.send('pet:command', command)
+    return true
+  }
+  pendingCommands.push(command)
+  return true
+}
+
+export function setPetIgnoreMouseEvents(ignore: boolean): void {
+  applyIgnoreMouse(Boolean(ignore))
+}
+
+export function setPetOverlayActive(active: boolean): void {
+  overlayActive = Boolean(active)
+  if (overlayActive) {
+    applyIgnoreMouse(false)
+  }
+}
+
+export function startPetDrag(): void {
+  if (!petWindow || petWindow.isDestroyed()) return
+  const cfg = loadConfig()
+  if (cfg.lockedPosition) return
+  const pt = screen.getCursorScreenPoint()
+  const bounds = petWindow.getBounds()
+  isDragging = true
+  dragOffsetX = pt.x - bounds.x
+  dragOffsetY = pt.y - bounds.y
+  applyIgnoreMouse(false)
+}
+
+export function movePetDrag(): void {
+  if (!isDragging || !petWindow || petWindow.isDestroyed()) return
+  const pt = screen.getCursorScreenPoint()
+  const nextX = Math.round(pt.x - dragOffsetX)
+  const nextY = Math.round(pt.y - dragOffsetY)
+  petWindow.setBounds({
+    x: nextX,
+    y: nextY,
+    width: PET_WIN_WIDTH,
+    height: PET_WIN_HEIGHT
+  })
+}
+
+export function endPetDrag(): void {
+  if (!isDragging) return
+  isDragging = false
+  if (petWindow && !petWindow.isDestroyed()) {
+    const bounds = petWindow.getBounds()
+    const cfg = loadConfig()
+    cfg.windowX = bounds.x
+    cfg.windowY = bounds.y
+    saveConfig()
+  }
+}
+
+export function openPetSettingsInMain(tab: 'pet' | 'ai' = 'pet'): void {
+  callbacks?.onOpenMainSettings?.(tab)
+}
+
+export function notifyPetAiConfigChanged(snapshot: AiConfigSnapshot): void {
+  if (petWindow && !petWindow.isDestroyed()) {
+    petWindow.webContents.send('ai:configChanged', snapshot)
+  }
+}
+
+export function getPetWindow(): BrowserWindow | null {
+  return petWindow
+}
+
+export function disposePetService(): void {
+  destroyPetWindow()
+}

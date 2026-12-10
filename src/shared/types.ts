@@ -207,6 +207,74 @@ export interface AiModelsFetchResult {
   error?: string
 }
 
+export type PetAnimState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'jump'
+  | 'wave'
+  | 'sit'
+  | 'dance'
+  | 'victory'
+  | 'hurt'
+  | 'sleep'
+  | 'thinking'
+  | 'talking'
+
+export type PetDanceId = 'shakeit' | 'mmd1' | 'robot' | 'walk' | 'procedural'
+
+export type PetShaderMode = 'toon' | 'standard'
+
+export interface PetConfig {
+  enabled: boolean
+  /** Bumped when introducing desktop pet so users receive a one-time opt-in prompt */
+  onboardingPromptedVersion: string | null
+  /** null = follow ToolBox global default AI profile */
+  aiProfileId: string | null
+  aiSystemPrompt: string
+  aiTemperature: number
+  aiMaxHistory: number
+  scale: number
+  shaderMode: PetShaderMode
+  defaultDance: PetDanceId
+  headFollowsCursor: boolean
+  lockedPosition: boolean
+  alwaysOnTop: boolean
+  reminderEnabled: boolean
+  reminderIntervalMinutes: number
+  reminderMessage: string
+  windowX?: number
+  windowY?: number
+}
+
+export interface PetSnapshot {
+  config: PetConfig
+  windowOpen: boolean
+  needsOnboarding: boolean
+}
+
+export interface PetCommandEvent {
+  type:
+    | 'set-anim'
+    | 'set-dance'
+    | 'toggle-chat'
+    | 'say'
+    | 'trigger-reminder'
+    | 'reset-position'
+  anim?: PetAnimState
+  dance?: PetDanceId
+  text?: string
+  durationMs?: number
+}
+
+export interface PetCursorEvent {
+  relX: number
+  relY: number
+  winW: number
+  winH: number
+  inside: boolean
+}
+
 export interface McpServerConfig {
   enabled: boolean
   port: number
@@ -855,5 +923,21 @@ export interface ToolboxAPI {
     fetchModels: (profileIdOrDraft: string | AiProfileUpsertInput) => Promise<AiModelsFetchResult>
     chat: (request: AiChatRequest) => Promise<AiChatResponse>
     onConfigChange: (listener: (snapshot: AiConfigSnapshot) => void) => () => void
+  }
+  pet: {
+    getSnapshot: () => Promise<PetSnapshot>
+    updateConfig: (patch: Partial<PetConfig>) => Promise<PetSnapshot>
+    completeOnboarding: (enablePet: boolean) => Promise<PetSnapshot>
+    sendCommand: (command: PetCommandEvent) => Promise<boolean>
+    resetPosition: () => Promise<PetSnapshot>
+    setIgnoreMouseEvents: (ignore: boolean) => void
+    setOverlayActive: (active: boolean) => void
+    startDrag: () => void
+    moveDrag: () => void
+    endDrag: () => void
+    openMainSettings: (tab?: 'pet' | 'ai') => Promise<void>
+    onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void
+    onCommand: (listener: (command: PetCommandEvent) => void) => () => void
+    onCursor: (listener: (cursor: PetCursorEvent) => void) => () => void
   }
 }

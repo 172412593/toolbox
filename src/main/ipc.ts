@@ -23,6 +23,8 @@ import type {
   HotkeyTriggerEvent,
   McpServerSnapshot,
   MediaProgressEvent,
+  PetCommandEvent,
+  PetConfig,
   PluginActionRunRequest,
   PythonRunRequest,
   PythonStreamEvent,
@@ -101,6 +103,20 @@ import {
   getNodeDepsRootDir,
   getNodeEnv
 } from './services/node-deps-service'
+import {
+  completePetOnboarding,
+  endPetDrag,
+  getPetSnapshot,
+  movePetDrag,
+  notifyPetAiConfigChanged,
+  openPetSettingsInMain,
+  resetPetPosition,
+  sendPetCommand,
+  setPetIgnoreMouseEvents,
+  setPetOverlayActive,
+  startPetDrag,
+  updatePetConfig
+} from './services/pet-service'
 import { cancelRun, getPythonEnv, runPython } from './services/python-runner'
 import { getSystemInfo, listListeningPorts } from './services/system-service'
 import {
@@ -221,6 +237,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     if (win && !win.isDestroyed()) {
       win.webContents.send('ai:configChanged', snapshot)
     }
+    notifyPetAiConfigChanged(snapshot)
   }
 
   initAiService(emitAiConfigChanged)
@@ -856,5 +873,50 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
   ipcMain.handle('ai:chat', async (_e, request: AiChatRequest) => {
     return await chatWithGlobalAi(request)
+  })
+
+  // Built-in 3D Three.js Desktop Pet (Manbo)
+  ipcMain.handle('pet:getSnapshot', () => {
+    return getPetSnapshot()
+  })
+
+  ipcMain.handle('pet:updateConfig', (_e, patch: Partial<PetConfig>) => {
+    return updatePetConfig(patch || {})
+  })
+
+  ipcMain.handle('pet:completeOnboarding', (_e, enablePet: boolean) => {
+    return completePetOnboarding(Boolean(enablePet))
+  })
+
+  ipcMain.handle('pet:sendCommand', (_e, command: PetCommandEvent) => {
+    return sendPetCommand(command)
+  })
+
+  ipcMain.handle('pet:resetPosition', () => {
+    return resetPetPosition()
+  })
+
+  ipcMain.on('pet:setIgnoreMouseEvents', (_e, ignore: boolean) => {
+    setPetIgnoreMouseEvents(Boolean(ignore))
+  })
+
+  ipcMain.on('pet:setOverlayActive', (_e, active: boolean) => {
+    setPetOverlayActive(Boolean(active))
+  })
+
+  ipcMain.on('pet:startDrag', () => {
+    startPetDrag()
+  })
+
+  ipcMain.on('pet:moveDrag', () => {
+    movePetDrag()
+  })
+
+  ipcMain.on('pet:endDrag', () => {
+    endPetDrag()
+  })
+
+  ipcMain.handle('pet:openMainSettings', (_e, tab?: 'pet' | 'ai') => {
+    openPetSettingsInMain(tab === 'ai' ? 'ai' : 'pet')
   })
 }

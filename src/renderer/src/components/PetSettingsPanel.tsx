@@ -1,0 +1,577 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Bell,
+  Bot,
+  LocateFixed,
+  MessageCircle,
+  Music,
+  Palette,
+  RotateCcw,
+  Sliders,
+  Sparkles
+} from 'lucide-react'
+import type {
+  AiConfigSnapshot,
+  PetAnimState,
+  PetConfig,
+  PetDanceId,
+  PetShaderMode,
+  PetSnapshot
+} from '@shared/types'
+import { cn } from '../lib/cn'
+import { Button, Card, DropdownSelect, Input, SegmentedControl, ToggleSwitch } from './ui'
+
+interface PetSettingsPanelProps {
+  snapshot: PetSnapshot | null
+  aiConfig: AiConfigSnapshot | null
+  onOpenAiSettings: () => void
+}
+
+const DEFAULT_PROMPT =
+  '你是曼波（Manbo），一只住在用户电脑桌面上的元气可爱 3D 赛马娘桌宠小助手。性格活泼温暖、略带小俏皮，回答简洁有趣（尽量控制在 2~4 句话以内），偶尔带一点可爱的语气词，帮主人解闷、解答问题或提醒休息。'
+
+const ANIM_ACTIONS: { id: PetAnimState; label: string }[] = [
+  { id: 'idle', label: '待机呼吸' },
+  { id: 'dance', label: '跳舞' },
+  { id: 'wave', label: '挥手' },
+  { id: 'jump', label: '跳跃' },
+  { id: 'sit', label: '坐下' },
+  { id: 'victory', label: '胜利' },
+  { id: 'thinking', label: '思考' },
+  { id: 'sleep', label: '睡觉' }
+]
+
+const DANCE_CHOICES: { value: PetDanceId; label: string; description: string }[] = [
+  { value: 'shakeit', label: 'Shake It (MMD)', description: '活力动感招牌舞蹈' },
+  { value: 'mmd1', label: '元气宅舞 (MMD)', description: '轻快偶像舞步' },
+  { value: 'robot', label: '机械舞 (Robot)', description: '节拍机械舞动作' },
+  { value: 'walk', label: '轻快漫步 (MMD)', description: '优雅节拍走步' },
+  { value: 'procedural', label: '内置节拍舞', description: '程序化 120 BPM 舞蹈' }
+]
+
+export function PetSettingsPanel({
+  snapshot,
+  aiConfig,
+  onOpenAiSettings
+}: PetSettingsPanelProps) {
+  const cfg = snapshot?.config ?? null
+
+  const [promptDraft, setPromptDraft] = useState(cfg?.aiSystemPrompt ?? DEFAULT_PROMPT)
+  const [reminderMsgDraft, setReminderMsgDraft] = useState(
+    cfg?.reminderMessage ?? '休息一下、喝口水啦~'
+  )
+  const [reminderMinDraft, setReminderMinDraft] = useState(
+    String(cfg?.reminderIntervalMinutes ?? 45)
+  )
+  const [savingPrompt, setSavingPrompt] = useState(false)
+  const [tip, setTip] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!cfg) return
+    setPromptDraft(cfg.aiSystemPrompt)
+    setReminderMsgDraft(cfg.reminderMessage)
+    setReminderMinDraft(String(cfg.reminderIntervalMinutes))
+  }, [cfg?.aiSystemPrompt, cfg?.reminderMessage, cfg?.reminderIntervalMinutes])
+
+  const flashTip = (msg: string) => {
+    setTip(msg)
+    setTimeout(() => {
+      setTip((prev) => (prev === msg ? null : prev))
+    }, 2200)
+  }
+
+  const enabledProfiles = useMemo(
+    () => (aiConfig?.profiles ?? []).filter((p) => p.enabled),
+    [aiConfig]
+  )
+
+  const defaultProfile = useMemo(
+    () =>
+      enabledProfiles.find((p) => p.id === aiConfig?.defaultProfileId) ??
+      enabledProfiles[0] ??
+      null,
+    [enabledProfiles, aiConfig?.defaultProfileId]
+  )
+
+  const patchConfig = async (patch: Partial<PetConfig>, toastMsg?: string) => {
+    await window.toolbox.pet.updateConfig(patch)
+    if (toastMsg) flashTip(toastMsg)
+  }
+
+  const handleSaveAiSettings = async () => {
+    setSavingPrompt(true)
+    try {
+      await window.toolbox.pet.updateConfig({
+        aiSystemPrompt: promptDraft.trim() || DEFAULT_PROMPT
+      })
+      flashTip('已保存曼波 AI 人设配置')
+    } finally {
+      setSavingPrompt(false)
+    }
+  }
+
+  const handleSaveReminder = async () => {
+    const mins = Math.max(1, Math.min(480, Number.parseInt(reminderMinDraft, 10) || 45))
+    setReminderMinDraft(String(mins))
+    await patchConfig(
+      {
+        reminderIntervalMinutes: mins,
+        reminderMessage: reminderMsgDraft.trim() || '休息一下、喝口水啦~'
+      },
+      '已更新休息提醒配置'
+    )
+  }
+
+  if (!cfg) {
+    return (
+      <Card className="p-6 text-center text-xs text-[var(--text-3)]">
+        正在读取桌面宠物配置...
+      </Card>
+    )
+  }
+
+  const aiDropdownOptions = [
+    {
+      value: '__global_default__',
+      label: defaultProfile
+        ? `跟随全局默认（${defaultProfile.name} · ${defaultProfile.model}）`
+        : '跟随全局默认 AI（尚未配置）',
+      description: '自动同步「设置 → AI 配置」里的默认模型'
+    },
+    ...enabledProfiles.map((p) => ({
+      value: p.id,
+      label: `${p.name} · ${p.model}`,
+      description: `${p.provider} · ${p.baseUrl}`
+    }))
+  ]
+
+  return (
+    <div className="space-y-5">
+      {/* Prominent Master Switch Hero Card */}
+      <Card className="relative overflow-hidden border-[var(--border-strong)] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div
+              className={cn(
+                'flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors',
+                cfg.enabled
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                  : 'border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-3)]'
+              )}
+            >
+              <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[15px] font-semibold text-[var(--text-1)]">
+                  3D 桌面宠物 · 曼波 (Three.js)
+                </h2>
+                <span
+                  className={cn(
+                    'rounded-full px-2 py-0.5 font-mono text-[10px] font-medium',
+                    cfg.enabled
+                      ? 'bg-emerald-500/15 text-emerald-500'
+                      : 'bg-[var(--surface-2)] text-[var(--text-3)]'
+                  )}
+                >
+                  {cfg.enabled ? '已开启 · 像素级穿透' : '已关闭'}
+                </span>
+                {tip && (
+                  <span className="font-mono text-[11px] text-amber-500">{tip}</span>
+                )}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-2)]">
+                移植自 manbo-pet 的 WebGL / Three.js 3D 桌宠：支持原神卡通描边、12 种骨骼动作与 4 套
+                MMD 舞蹈、双击 AI 聊天、空白区域全透明穿透不挡操作。
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-medium text-[var(--text-2)]">
+              {cfg.enabled ? '启用中' : '开启桌宠'}
+            </span>
+            <ToggleSwitch
+              checked={cfg.enabled}
+              onChange={(checked) =>
+                void patchConfig({ enabled: checked }, checked ? '曼波已出现在桌面右下角' : '已隐藏桌面宠物')
+              }
+            />
+          </div>
+        </div>
+
+        {/* Live Quick Actions */}
+        {cfg.enabled && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-3.5">
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => void window.toolbox.pet.sendCommand({ type: 'toggle-chat' })}
+            >
+              <MessageCircle className="h-3 w-3" />
+              打开曼波聊天
+            </Button>
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() =>
+                void window.toolbox.pet.sendCommand({
+                  type: 'set-dance',
+                  dance: cfg.defaultDance
+                })
+              }
+            >
+              <Music className="h-3 w-3" />
+              跳一支舞
+            </Button>
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => {
+                void window.toolbox.pet.sendCommand({ type: 'set-anim', anim: 'wave' })
+                void window.toolbox.pet.sendCommand({
+                  type: 'say',
+                  text: '主人呼叫我啦！随时为您服务 ✨',
+                  durationMs: 4200
+                })
+              }}
+            >
+              挥手打招呼
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void window.toolbox.pet.resetPosition().then(() => flashTip('已将曼波召回屏幕右下角'))
+              }
+            >
+              <LocateFixed className="h-3 w-3" />
+              召回右下角
+            </Button>
+            <span className="ml-auto hidden font-mono text-[10.5px] text-[var(--text-3)] md:inline">
+              单击互动 · 拖动移动 · 双击聊天 · 右键菜单
+            </span>
+          </div>
+        )}
+      </Card>
+
+      {/* AI Binding Card (reuses ToolBox Global AI API Config) */}
+      <Card className="p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bot className="h-4 w-4 text-sky-500" />
+            <div>
+              <h3 className="text-[13px] font-semibold text-[var(--text-1)]">
+                AI 对话引擎（复用 ToolBox 全局 AI 配置）
+              </h3>
+              <p className="text-[11px] text-[var(--text-3)]">
+                直接选用「设置 → AI 配置」里的任意模型 API 参数，密钥全程托管于主进程
+              </p>
+            </div>
+          </div>
+          <Button size="xs" variant="secondary" onClick={onOpenAiSettings}>
+            前往管理全局 AI 配置
+          </Button>
+        </div>
+
+        {enabledProfiles.length === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-500">
+            <span>当前尚未配置全局 AI 接口，配置完成后双击曼波即可直接聊天对话。</span>
+            <Button size="xs" variant="primary" onClick={onOpenAiSettings}>
+              立即添加 AI 配置
+            </Button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+          <div className="md:col-span-2">
+            <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-2)]">
+              对话使用的 AI 模型配置
+            </label>
+            <DropdownSelect
+              value={cfg.aiProfileId || '__global_default__'}
+              onChange={(val) =>
+                void patchConfig(
+                  { aiProfileId: val === '__global_default__' ? null : val },
+                  '已切换曼波使用的 AI 模型'
+                )
+              }
+              options={aiDropdownOptions}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-2)]">
+                温度 ({cfg.aiTemperature.toFixed(2)})
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.05}
+                value={cfg.aiTemperature}
+                onChange={(e) =>
+                  void patchConfig({ aiTemperature: Number.parseFloat(e.target.value) })
+                }
+                className="mt-2 w-full accent-amber-500 cursor-pointer"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-2)]">
+                记忆轮数 ({cfg.aiMaxHistory})
+              </label>
+              <input
+                type="range"
+                min={2}
+                max={30}
+                step={2}
+                value={cfg.aiMaxHistory}
+                onChange={(e) =>
+                  void patchConfig({ aiMaxHistory: Number.parseInt(e.target.value, 10) })
+                }
+                className="mt-2 w-full accent-amber-500 cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <label className="text-[11px] font-medium text-[var(--text-2)]">
+              曼波人设提示词（System Prompt）
+            </label>
+            <button
+              type="button"
+              onClick={() => setPromptDraft(DEFAULT_PROMPT)}
+              className="flex items-center gap-1 text-[11px] text-[var(--text-3)] hover:text-[var(--text-1)] cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              恢复默认人设
+            </button>
+          </div>
+          <textarea
+            rows={3}
+            value={promptDraft}
+            onChange={(e) => setPromptDraft(e.target.value)}
+            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--text-1)] outline-none focus:border-[var(--border-strong)]"
+            placeholder="自定义曼波的语气、称呼与回复风格..."
+          />
+          <div className="mt-2 flex justify-end">
+            <Button
+              size="xs"
+              variant="primary"
+              disabled={savingPrompt || promptDraft.trim() === cfg.aiSystemPrompt.trim()}
+              onClick={() => void handleSaveAiSettings()}
+            >
+              保存人设提示词
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {/* 3D Appearance, Shader & Animations */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="p-4 space-y-4">
+          <div className="flex items-center gap-2">
+            <Palette className="h-4 w-4 text-amber-500" />
+            <h3 className="text-[13px] font-semibold text-[var(--text-1)]">3D 渲染与舞蹈动作</h3>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-[var(--text-1)]">着色器渲染风格</div>
+              <div className="text-[11px] text-[var(--text-3)]">
+                原神风三段卡通着色含描边与边缘光，或切换标准柔光
+              </div>
+            </div>
+            <SegmentedControl<PetShaderMode>
+              value={cfg.shaderMode}
+              onChange={(val) => void patchConfig({ shaderMode: val })}
+              options={[
+                { value: 'toon', label: '原神卡通' },
+                { value: 'standard', label: '标准柔光' }
+              ]}
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between text-xs">
+              <span className="font-medium text-[var(--text-1)]">宠物显示比例</span>
+              <span className="font-mono text-[11px] text-[var(--text-2)]">
+                {Math.round(cfg.scale * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.6}
+              max={1.6}
+              step={0.05}
+              value={cfg.scale}
+              onChange={(e) => void patchConfig({ scale: Number.parseFloat(e.target.value) })}
+              className="w-full accent-amber-500 cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-xs font-medium text-[var(--text-1)]">默认舞蹈</span>
+              {cfg.enabled && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void window.toolbox.pet.sendCommand({
+                      type: 'set-dance',
+                      dance: cfg.defaultDance
+                    })
+                  }
+                  className="text-[11px] text-amber-500 hover:underline cursor-pointer"
+                >
+                  立即试跳 ▶
+                </button>
+              )}
+            </div>
+            <DropdownSelect
+              value={cfg.defaultDance}
+              onChange={(val) => {
+                const dance = val as PetDanceId
+                void patchConfig({ defaultDance: dance })
+                if (cfg.enabled) {
+                  void window.toolbox.pet.sendCommand({ type: 'set-dance', dance })
+                }
+              }}
+              options={DANCE_CHOICES}
+            />
+          </div>
+
+          <div>
+            <div className="mb-1.5 text-xs font-medium text-[var(--text-1)]">
+              快捷动作预览（开启桌宠后实时播放）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {ANIM_ACTIONS.map((a) => (
+                <Button
+                  key={a.id}
+                  size="xs"
+                  variant="secondary"
+                  disabled={!cfg.enabled}
+                  onClick={() =>
+                    void window.toolbox.pet.sendCommand({ type: 'set-anim', anim: a.id })
+                  }
+                >
+                  {a.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        </Card>
+
+        {/* Interaction & Break Reminder */}
+        <Card className="p-4 space-y-4">
+          <div className="flex items-center gap-2">
+            <Sliders className="h-4 w-4 text-emerald-500" />
+            <h3 className="text-[13px] font-semibold text-[var(--text-1)]">交互行为与休息提醒</h3>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">头部跟随鼠标</div>
+                <div className="text-[11px] text-[var(--text-3)]">
+                  曼波视线会自然平滑地追踪屏幕光标移动
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.headFollowsCursor}
+                onChange={(v) => void patchConfig({ headFollowsCursor: v })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">锁定桌面位置</div>
+                <div className="text-[11px] text-[var(--text-3)]">
+                  开启后防止误拖移位，仍支持点击与聊天
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.lockedPosition}
+                onChange={(v) => void patchConfig({ lockedPosition: v })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">窗口始终置顶</div>
+                <div className="text-[11px] text-[var(--text-3)]">
+                  悬浮在普通窗口之上（透明处自动穿透）
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.alwaysOnTop}
+                onChange={(v) => void patchConfig({ alwaysOnTop: v })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3 border-t border-[var(--border-hairline)] pt-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Bell className="h-3.5 w-3.5 text-amber-500" />
+                <div>
+                  <div className="text-xs font-medium text-[var(--text-1)]">定时休息 / 喝水提醒</div>
+                  <div className="text-[11px] text-[var(--text-3)]">
+                    到点曼波会自动挥手并弹出可爱气泡提醒
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.reminderEnabled}
+                onChange={(v) => void patchConfig({ reminderEnabled: v })}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-3)]">间隔（分钟）</label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={480}
+                  value={reminderMinDraft}
+                  onChange={(e) => setReminderMinDraft(e.target.value)}
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="mb-1 block text-[11px] text-[var(--text-3)]">
+                  提醒内容（「主人，该___」）
+                </label>
+                <Input
+                  value={reminderMsgDraft}
+                  onChange={(e) => setReminderMsgDraft(e.target.value)}
+                  placeholder="休息一下、喝口水啦~"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={!cfg.enabled}
+                onClick={() =>
+                  void window.toolbox.pet.sendCommand({ type: 'trigger-reminder' })
+                }
+              >
+                立即测试提醒
+              </Button>
+              <Button size="xs" variant="secondary" onClick={() => void handleSaveReminder()}>
+                保存提醒设置
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    </div>
+  )
+}

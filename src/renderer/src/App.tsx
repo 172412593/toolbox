@@ -26,6 +26,7 @@ import type {
   HotkeysSnapshot,
   HubAuthState,
   McpServerSnapshot,
+  PetSnapshot,
   PluginActionManifest,
   PluginCategory,
   PluginPackagePreview,
@@ -69,7 +70,7 @@ type ActiveView =
   | { kind: 'home' }
   | { kind: 'market'; filter?: 'all' | 'mine' }
   | { kind: 'manager' }
-  | { kind: 'settings'; tab?: 'hotkeys' | 'ai' | 'mcp' | 'general' }
+  | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'general' }
   | { kind: 'plugin'; id: string }
 
 const FAVORITES_KEY = 'toolbox.favorites.v1'
@@ -144,6 +145,8 @@ export default function App() {
   })
   const [aiConfig, setAiConfig] = useState<AiConfigSnapshot | null>(null)
   const [mcpSnapshot, setMcpSnapshot] = useState<McpServerSnapshot | null>(null)
+  const [petSnapshot, setPetSnapshot] = useState<PetSnapshot | null>(null)
+  const [petOnboardingOpen, setPetOnboardingOpen] = useState(false)
   const [pluginActionTriggers, setPluginActionTriggers] = useState<
     Record<string, PluginActionTrigger>
   >({})
@@ -352,6 +355,15 @@ export default function App() {
       .getConfig()
       .then((s) => setAiConfig(s))
       .catch(() => undefined)
+    window.toolbox.pet
+      .getSnapshot()
+      .then((s) => {
+        setPetSnapshot(s)
+        if (s.needsOnboarding) {
+          setTimeout(() => setPetOnboardingOpen(true), 650)
+        }
+      })
+      .catch(() => undefined)
     const offUpdate = window.toolbox.updater.onStatus((next) => {
       setUpdateStatus(next)
     })
@@ -361,12 +373,24 @@ export default function App() {
     const offAiConfig = window.toolbox.ai.onConfigChange((next) => {
       setAiConfig(next)
     })
+    const offPetState = window.toolbox.pet.onStateChange((next) => {
+      setPetSnapshot(next)
+      if (!next.needsOnboarding) {
+        setPetOnboardingOpen(false)
+      }
+    })
     const offHotkeyTrigger = window.toolbox.hotkeys.onTrigger((ev) => {
       if (ev.targetKind === 'system') {
         if (ev.systemAction === 'command-palette') {
           setPaletteOpen(true)
         } else if (ev.systemAction === 'open-settings') {
-          setActiveView({ kind: 'settings' })
+          if (ev.bindingId === 'pet_open_settings_pet') {
+            setActiveView({ kind: 'settings', tab: 'pet' })
+          } else if (ev.bindingId === 'pet_open_settings_ai') {
+            setActiveView({ kind: 'settings', tab: 'ai' })
+          } else {
+            setActiveView({ kind: 'settings' })
+          }
         }
       } else if (ev.targetKind === 'open-plugin' && ev.pluginId) {
         openPluginTab(ev.pluginId)
@@ -383,6 +407,7 @@ export default function App() {
       offUpdate()
       offMcpStatus()
       offAiConfig()
+      offPetState()
       offHotkeyTrigger()
       offHotkeyToast()
     }
@@ -884,11 +909,34 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setActiveView({ kind: 'settings', tab: 'pet' })}
+              title={
+                petSnapshot?.config.enabled
+                  ? '3D 桌面宠物 · 曼波（已开启，点击管理设置）'
+                  : '3D 桌面宠物 · 曼波（未开启，点击配置与启用）'
+              }
+              className={cn(
+                'relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer',
+                activeView.kind === 'settings' && activeView.tab === 'pet'
+                  ? 'border-amber-500/45 bg-amber-500/12 text-amber-500 shadow-[var(--specular-top)]'
+                  : petSnapshot?.config.enabled
+                    ? 'border-transparent text-amber-500 hover:border-[var(--border-hairline)] hover:bg-[var(--surface-2)]/80'
+                    : 'border-transparent text-[var(--text-3)] hover:border-[var(--border-hairline)] hover:bg-[var(--surface-2)]/80 hover:text-[var(--text-1)]'
+              )}
+            >
+              <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+              {petSnapshot?.config.enabled && (
+                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveView({ kind: 'settings' })}
               title="应用设置与全局热键 (Ctrl+,)"
               className={cn(
                 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer',
-                activeView.kind === 'settings'
+                activeView.kind === 'settings' && activeView.tab !== 'pet'
                   ? 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-1)] shadow-[var(--specular-top)]'
                   : 'border-transparent text-[var(--text-3)] hover:border-[var(--border-hairline)] hover:bg-[var(--surface-2)]/80 hover:text-[var(--text-1)]'
               )}
@@ -1074,6 +1122,7 @@ export default function App() {
                     hotkeysSnapshot={hotkeysSnapshot}
                     aiConfig={aiConfig}
                     mcpSnapshot={mcpSnapshot}
+                    petSnapshot={petSnapshot}
                     initialTab={activeView.tab}
                     theme={theme}
                     updateStatus={updateStatus}
@@ -1208,6 +1257,23 @@ export default function App() {
                   }`
                 : 'AI 未配置'}
             </span>
+          </button>
+
+          <span className="opacity-30">|</span>
+
+          <button
+            type="button"
+            onClick={() => setActiveView({ kind: 'settings', tab: 'pet' })}
+            title="管理 3D 桌面宠物（曼波）开关、舞蹈与 AI 对话配置"
+            className="flex items-center gap-1.5 transition-colors hover:text-[var(--text-1)] cursor-pointer"
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                petSnapshot?.config.enabled ? 'bg-amber-400' : 'bg-[var(--text-3)]/50'
+              )}
+            />
+            <span>{petSnapshot?.config.enabled ? '桌宠: 曼波' : '桌宠: 关闭'}</span>
           </button>
         </div>
 
@@ -1383,6 +1449,89 @@ export default function App() {
             </div>
           </div>
         )}
+
+      {/* First-Time Desktop Pet Discovery Onboarding Modal */}
+      {petOnboardingOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-1)] shadow-[0_28px_70px_-14px_rgba(0,0,0,0.75),var(--specular-top)]">
+            <div className="relative border-b border-[var(--border-hairline)] bg-gradient-to-br from-amber-500/12 via-transparent to-sky-500/10 px-5 pt-5 pb-4">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-amber-500">
+                <Sparkles className="h-3 w-3" />
+                NEW · THREE.JS 3D 桌宠上线
+              </div>
+              <h2 className="mt-2.5 text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-1)]">
+                是否启用默认 3D 桌面宠物「曼波」？
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-2)]">
+                已将曼波桌宠原生移植为轻量 Three.js WebGL 版本，随时在桌面右下角陪你写代码、解闷与提醒休息。
+              </p>
+            </div>
+
+            <div className="space-y-2.5 px-5 py-4 text-xs text-[var(--text-2)]">
+              <div className="flex items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] p-2.5">
+                <span className="mt-0.5 text-amber-500">✦</span>
+                <div>
+                  <div className="font-medium text-[var(--text-1)]">像素级精准透明穿透</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+                    仅点击到曼波真实渲染像素才响应，周围空白处完全穿透不挡任何窗口操作
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] p-2.5">
+                <span className="mt-0.5 text-sky-500">✦</span>
+                <div>
+                  <div className="font-medium text-[var(--text-1)]">原生接入全局 AI 配置</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+                    双击曼波即可对话，直接复用 ToolBox「设置 → AI 配置」里的多组 API 模型
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] p-2.5">
+                <span className="mt-0.5 text-emerald-500">✦</span>
+                <div>
+                  <div className="font-medium text-[var(--text-1)]">原神风卡通着色 · 12 态动作 · 4 套 MMD 舞蹈</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+                    支持头部平滑跟随鼠标、自由拖拽位置、右键随时换动作与定时喝水提醒
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--code-bg)]/60 px-5 py-3.5">
+              <span className="text-[11px] text-[var(--text-3)]">
+                之后可随时在「设置 → 桌面宠物」开关
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={async () => {
+                    setPetOnboardingOpen(false)
+                    const snap = await window.toolbox.pet.completeOnboarding(false)
+                    setPetSnapshot(snap)
+                    showToast('已记住选择，随时可在「设置 → 桌面宠物」或左下角开启')
+                  }}
+                >
+                  暂不启用
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    setPetOnboardingOpen(false)
+                    const snap = await window.toolbox.pet.completeOnboarding(true)
+                    setPetSnapshot(snap)
+                    showToast('✨ 曼波已出现在桌面右下角！双击聊天，右键换动作')
+                  }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  立即启用
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Minimal Floating Toast */}
       {toast && (

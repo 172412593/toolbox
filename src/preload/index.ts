@@ -11,6 +11,10 @@ import type {
   HotkeyTriggerEvent,
   McpServerSnapshot,
   MediaProgressEvent,
+  PetCommandEvent,
+  PetConfig,
+  PetCursorEvent,
+  PetSnapshot,
   PluginActionRunRequest,
   PythonRunRequest,
   PythonStreamEvent,
@@ -227,6 +231,47 @@ const api: ToolboxAPI = {
       ipcRenderer.on('ai:configChanged', wrapped)
       return () => {
         ipcRenderer.removeListener('ai:configChanged', wrapped)
+      }
+    }
+  },
+  pet: {
+    getSnapshot: () => ipcRenderer.invoke('pet:getSnapshot'),
+    updateConfig: (patch: Partial<PetConfig>) => ipcRenderer.invoke('pet:updateConfig', patch),
+    completeOnboarding: (enablePet: boolean) =>
+      ipcRenderer.invoke('pet:completeOnboarding', enablePet),
+    sendCommand: (command: PetCommandEvent) => ipcRenderer.invoke('pet:sendCommand', command),
+    resetPosition: () => ipcRenderer.invoke('pet:resetPosition'),
+    setIgnoreMouseEvents: (ignore: boolean) => ipcRenderer.send('pet:setIgnoreMouseEvents', ignore),
+    setOverlayActive: (active: boolean) => ipcRenderer.send('pet:setOverlayActive', active),
+    startDrag: () => ipcRenderer.send('pet:startDrag'),
+    moveDrag: () => ipcRenderer.send('pet:moveDrag'),
+    endDrag: () => ipcRenderer.send('pet:endDrag'),
+    openMainSettings: (tab?: 'pet' | 'ai') => ipcRenderer.invoke('pet:openMainSettings', tab),
+    onStateChange: (listener: (snapshot: PetSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:stateChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:stateChanged', wrapped)
+      }
+    },
+    onCommand: (listener: (command: PetCommandEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetCommandEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:command', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:command', wrapped)
+      }
+    },
+    onCursor: (listener: (cursor: PetCursorEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetCursorEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:cursor', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:cursor', wrapped)
       }
     }
   }

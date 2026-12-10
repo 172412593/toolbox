@@ -28,9 +28,14 @@ export default defineConfig({
     },
     build: {
       rollupOptions: {
+        input: {
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          pet: resolve(__dirname, 'src/renderer/pet.html')
+        },
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return
+            if (id.includes('/three/') || id.includes('\\three\\')) return 'vendor-three'
             if (id.includes('@codemirror') || id.includes('@lezer')) return 'vendor-codemirror'
             if (id.includes('lucide-react')) return 'vendor-icons'
             if (id.includes('react-dom') || id.includes('/react/') || id.includes('\\react\\')) {

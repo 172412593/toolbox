@@ -17,6 +17,12 @@ import { getExternalPluginDirById } from './services/external-plugins'
 import { disposeHotkeyService } from './services/hotkey-service'
 import { disposeMcpService } from './services/mcp-server'
 import { consumePendingCaptureSource } from './services/media-service'
+import {
+  disposePetService,
+  getPetSnapshot,
+  initPetService,
+  updatePetConfig
+} from './services/pet-service'
 import { stopAutoUpdater } from './services/updater-service'
 
 let mainWindow: BrowserWindow | null = null
@@ -427,11 +433,14 @@ function showMainWindow(): void {
   mainWindow.focus()
 }
 
-function triggerSystemUiAction(action: 'command-palette' | 'open-settings'): void {
+function triggerSystemUiAction(
+  action: 'command-palette' | 'open-settings',
+  bindingIdOverride?: string
+): void {
   showMainWindow()
   if (!mainWindow || mainWindow.isDestroyed()) return
   mainWindow.webContents.send('hotkeys:trigger', {
-    bindingId: `tray_${action}`,
+    bindingId: bindingIdOverride || `tray_${action}`,
     targetKind: 'system',
     systemAction: action,
     focusWindow: true,
@@ -443,6 +452,7 @@ function triggerSystemUiAction(action: 'command-palette' | 'open-settings'): voi
 function refreshTrayMenu(): void {
   if (!tray || tray.isDestroyed()) return
   const visible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())
+  const petEnabled = getPetSnapshot().config.enabled
   const menu = Menu.buildFromTemplate([
     {
       label: visible ? '聚焦主窗口' : '显示主窗口',
@@ -460,6 +470,17 @@ function refreshTrayMenu(): void {
           }
         ]
       : []),
+    { type: 'separator' },
+    {
+      label: petEnabled ? '隐藏桌面宠物 (曼波)' : '启用桌面宠物 (曼波)',
+      click: () => {
+        updatePetConfig({ enabled: !petEnabled })
+      }
+    },
+    {
+      label: '桌面宠物设置',
+      click: () => triggerSystemUiAction('open-settings', 'pet_open_settings_pet')
+    },
     { type: 'separator' },
     {
       label: '命令面板 (Ctrl+K)',
@@ -654,6 +675,13 @@ if (gotSingleInstanceLock) {
   registerIpcHandlers(() => mainWindow)
   createTray()
   createWindow()
+  initPetService({
+    getMainWindow: () => mainWindow,
+    onStateChanged: () => refreshTrayMenu(),
+    onOpenMainSettings: (tab) => {
+      triggerSystemUiAction('open-settings', `pet_open_settings_${tab}`)
+    }
+  })
 
   app.on('activate', () => {
     showMainWindow()
@@ -670,6 +698,7 @@ app.on('will-quit', () => {
     tray.destroy()
     tray = null
   }
+  disposePetService()
   disposeHotkeyService()
   void disposeMcpService()
   stopAutoUpdater()
