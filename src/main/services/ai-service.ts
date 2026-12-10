@@ -7,6 +7,7 @@ import type {
   AiChatMessage,
   AiChatRequest,
   AiChatResponse,
+  AiChatStreamEvent,
   AiConfigSnapshot,
   AiModelsFetchResult,
   AiProfile,
@@ -14,9 +15,18 @@ import type {
   AiProfileUpsertInput,
   AiProviderKind,
   AiPublicSnapshot,
-  AiReasoningEffort,
-  AiToolCall
+  AiReasoningEffort
 } from '@shared/types'
+import {
+  consumeAnthropicSseStream,
+  consumeGeminiSseStream,
+  consumeOpenAiSseStream,
+  parseAnthropicJsonResponse,
+  parseGeminiJsonResponse,
+  parseOpenAiJsonResponse,
+  type ProviderChatOut,
+  type StreamEmitFn
+} from './ai-stream-parser'
 
 interface StoredAiProfile extends Omit<AiProfile, 'apiKey'> {
   apiKey?: string
@@ -460,34 +470,36 @@ async function fetchWithTimeout(
   }
 }
 
-function safeParseToolArgs(raw: unknown): { args: Record<string, unknown>; rawText?: string } {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return { args: raw as Record<string, unknown>, rawText: JSON.stringify(raw) }
-  }
-  const text = typeof raw === 'string' ? raw.trim() : ''
-  if (!text) return { args: {} }
-  try {
-    const parsed = JSON.parse(text)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return { args: parsed as Record<string, unknown>, rawText: text }
-    }
-  } catch {
-    // Ignore malformed JSON from model
-  }
-  return { args: {}, rawText: text }
+interface ActiveChatStream {
+  controller: AbortController
+  abortedByUser: boolean
 }
 
-type ProviderChatOut = {
-  content: string
-  toolCalls?: AiToolCall[]
-  usage?: AiChatResponse['usage']
+const activeChatStreams = new Map<string, ActiveChatStream>()
+
+export function cancelGlobalAiChat(streamId: string): boolean {
+  const entry = activeChatStreams.get(streamId)
+  if (!entry) return false
+  entry.abortedByUser = true
+  try {
+    entry.controller.abort()
+  } catch {
+    // Ignore abort error
+  }
+  return true
+}
+
+function isJsonContentType(resp: Response): boolean {
+  const ct = (resp.headers.get('content-type') || '').toLowerCase()
+  return ct.includes('application/json') && !ct.includes('text/event-stream')
 }
 
 async function callOpenAiCompatible(
   profile: AiProfile,
   model: string,
   request: AiChatRequest,
-  timeoutMs: number
+  signal: AbortSignal,
+  emit?: StreamEmitFn
 ): Promise<ProviderChatOut> {
   const endpoint = resolveOpenAiEndpoint(profile.baseUrl, 'chat/completions')
   const headers: Record<string, string> = {
@@ -523,10 +535,12 @@ async function callOpenAiCompatible(
     return { role: msg.role, content: msg.content }
   })
 
+  const wantStream = Boolean(request.stream)
   const body: Record<string, unknown> = {
     model,
     messages: openAiMessages
   }
+  if (wantStream) body.stream = true
   const temp = request.temperature ?? profile.temperature
   if (temp !== undefined) body.temperature = temp
   const maxTokens = request.maxTokens ?? profile.maxTokens
@@ -555,73 +569,35 @@ async function callOpenAiCompatible(
     }
   }
 
-  const resp = await fetchWithTimeout(
-    endpoint,
-    { method: 'POST', headers, body: JSON.stringify(body) },
-    timeoutMs
-  )
-  const raw = await resp.text()
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal
+  })
   if (!resp.ok) {
+    const raw = await resp.text()
     throw new Error(`HTTP ${resp.status}: ${raw.slice(0, 500) || resp.statusText}`)
   }
 
-  const data = JSON.parse(raw) as {
-    choices?: Array<{
-      message?: {
-        content?: string | Array<{ type?: string; text?: string }> | null
-        reasoning_content?: string
-        tool_calls?: Array<{
-          id?: string
-          function?: { name?: string; arguments?: string | Record<string, unknown> }
-        }>
-      }
-    }>
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
-  }
-  const msg = data.choices?.[0]?.message
-  let content = ''
-  if (typeof msg?.content === 'string') {
-    content = msg.content
-  } else if (Array.isArray(msg?.content)) {
-    content = msg.content.map((c) => c.text || '').join('')
-  } else if (typeof msg?.reasoning_content === 'string' && !(msg.tool_calls?.length)) {
-    content = msg.reasoning_content
+  if (wantStream && resp.body && !isJsonContentType(resp)) {
+    return await consumeOpenAiSseStream(resp.body, emit)
   }
 
-  const toolCalls: AiToolCall[] = []
-  if (Array.isArray(msg?.tool_calls)) {
-    for (let i = 0; i < msg.tool_calls.length; i++) {
-      const tc = msg.tool_calls[i]
-      const name = String(tc?.function?.name || '').trim()
-      if (!name) continue
-      const parsed = safeParseToolArgs(tc?.function?.arguments)
-      toolCalls.push({
-        id: String(tc?.id || `call_${Date.now()}_${i}`),
-        name,
-        arguments: parsed.args,
-        rawArguments: parsed.rawText
-      })
-    }
+  const raw = await resp.text()
+  const out = parseOpenAiJsonResponse(raw)
+  if (wantStream && out.content) {
+    emit?.({ kind: 'delta', delta: out.content })
   }
-
-  return {
-    content,
-    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-    usage: data.usage
-      ? {
-          promptTokens: data.usage.prompt_tokens,
-          completionTokens: data.usage.completion_tokens,
-          totalTokens: data.usage.total_tokens
-        }
-      : undefined
-  }
+  return out
 }
 
 async function callAnthropic(
   profile: AiProfile,
   model: string,
   request: AiChatRequest,
-  timeoutMs: number
+  signal: AbortSignal,
+  emit?: StreamEmitFn
 ): Promise<ProviderChatOut> {
   const clean = profile.baseUrl.trim().replace(/\/+$/, '')
   const endpoint = clean.endsWith('/v1/messages')
@@ -689,11 +665,13 @@ async function callAnthropic(
   }
   if (profile.apiKey) headers['x-api-key'] = profile.apiKey
 
+  const wantStream = Boolean(request.stream)
   const body: Record<string, unknown> = {
     model,
     max_tokens: request.maxTokens ?? profile.maxTokens ?? 4096,
     messages
   }
+  if (wantStream) body.stream = true
   if (systemParts.length > 0) body.system = systemParts.join('\n\n')
   const reasoningEffort = request.reasoningEffort ?? profile.reasoningEffort
   const temp = request.temperature ?? profile.temperature
@@ -731,62 +709,43 @@ async function callAnthropic(
     }
   }
 
-  const resp = await fetchWithTimeout(
-    endpoint,
-    { method: 'POST', headers, body: JSON.stringify(body) },
-    timeoutMs
-  )
-  const raw = await resp.text()
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal
+  })
   if (!resp.ok) {
+    const raw = await resp.text()
     throw new Error(`HTTP ${resp.status}: ${raw.slice(0, 500) || resp.statusText}`)
   }
 
-  const data = JSON.parse(raw) as {
-    content?: Array<{ type?: string; text?: string; id?: string; name?: string; input?: unknown }>
-    usage?: { input_tokens?: number; output_tokens?: number }
-  }
-  const content = (data.content ?? [])
-    .filter((b) => b.type === 'text' && typeof b.text === 'string')
-    .map((b) => b.text)
-    .join('')
-
-  const toolCalls: AiToolCall[] = []
-  for (let i = 0; i < (data.content ?? []).length; i++) {
-    const b = data.content![i]
-    if (b.type === 'tool_use' && b.name) {
-      const parsed = safeParseToolArgs(b.input)
-      toolCalls.push({
-        id: String(b.id || `toolu_${Date.now()}_${i}`),
-        name: b.name,
-        arguments: parsed.args,
-        rawArguments: parsed.rawText
-      })
-    }
+  if (wantStream && resp.body && !isJsonContentType(resp)) {
+    return await consumeAnthropicSseStream(resp.body, emit)
   }
 
-  return {
-    content,
-    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-    usage: data.usage
-      ? {
-          promptTokens: data.usage.input_tokens,
-          completionTokens: data.usage.output_tokens,
-          totalTokens: (data.usage.input_tokens ?? 0) + (data.usage.output_tokens ?? 0)
-        }
-      : undefined
+  const raw = await resp.text()
+  const out = parseAnthropicJsonResponse(raw)
+  if (wantStream && out.content) {
+    emit?.({ kind: 'delta', delta: out.content })
   }
+  return out
 }
 
 async function callGemini(
   profile: AiProfile,
   model: string,
   request: AiChatRequest,
-  timeoutMs: number
+  signal: AbortSignal,
+  emit?: StreamEmitFn
 ): Promise<ProviderChatOut> {
   const clean = profile.baseUrl.trim().replace(/\/+$/, '')
   const baseWithVer = /\/v\d+(?:beta)?$/i.test(clean) ? clean : `${clean}/v1beta`
   const modelPath = model.startsWith('models/') ? model : `models/${model}`
-  const endpoint = `${baseWithVer}/${modelPath}:generateContent`
+  const wantStream = Boolean(request.stream)
+  const endpoint = wantStream
+    ? `${baseWithVer}/${modelPath}:streamGenerateContent?alt=sse`
+    : `${baseWithVer}/${modelPath}:generateContent`
 
   const systemParts: string[] = []
   const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = []
@@ -895,63 +854,33 @@ async function callGemini(
   }
   if (profile.apiKey) headers['x-goog-api-key'] = profile.apiKey
 
-  const resp = await fetchWithTimeout(
-    endpoint,
-    { method: 'POST', headers, body: JSON.stringify(body) },
-    timeoutMs
-  )
-  const raw = await resp.text()
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal
+  })
   if (!resp.ok) {
+    const raw = await resp.text()
     throw new Error(`HTTP ${resp.status}: ${raw.slice(0, 500) || resp.statusText}`)
   }
 
-  const data = JSON.parse(raw) as {
-    candidates?: Array<{
-      content?: {
-        parts?: Array<{
-          text?: string
-          functionCall?: { name?: string; args?: Record<string, unknown> }
-        }>
-      }
-    }>
-    usageMetadata?: {
-      promptTokenCount?: number
-      candidatesTokenCount?: number
-      totalTokenCount?: number
-    }
-  }
-  const respParts = data.candidates?.[0]?.content?.parts ?? []
-  const content = respParts.map((p) => p.text || '').join('')
-  const toolCalls: AiToolCall[] = []
-  for (let i = 0; i < respParts.length; i++) {
-    const fc = respParts[i].functionCall
-    if (fc?.name) {
-      const parsed = safeParseToolArgs(fc.args)
-      toolCalls.push({
-        id: `gem_call_${Date.now()}_${i}`,
-        name: fc.name,
-        arguments: parsed.args,
-        rawArguments: parsed.rawText
-      })
-    }
+  if (wantStream && resp.body && !isJsonContentType(resp)) {
+    return await consumeGeminiSseStream(resp.body, emit)
   }
 
-  return {
-    content,
-    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-    usage: data.usageMetadata
-      ? {
-          promptTokens: data.usageMetadata.promptTokenCount,
-          completionTokens: data.usageMetadata.candidatesTokenCount,
-          totalTokens: data.usageMetadata.totalTokenCount
-        }
-      : undefined
+  const raw = await resp.text()
+  const out = parseGeminiJsonResponse(raw)
+  if (wantStream && out.content) {
+    emit?.({ kind: 'delta', delta: out.content })
   }
+  return out
 }
 
 async function runChatAgainstProfile(
   profile: AiProfile,
-  request: AiChatRequest
+  request: AiChatRequest,
+  onStreamEvent?: (event: AiChatStreamEvent) => void
 ): Promise<AiChatResponse> {
   const started = Date.now()
   const model = (request.model || profile.model || '').trim()
@@ -967,16 +896,40 @@ async function runChatAgainstProfile(
   }
 
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 90_000, 5000), 300_000)
+  const controller = new AbortController()
+  const streamEntry: ActiveChatStream = { controller, abortedByUser: false }
+  const streamId = request.streamId
+  if (streamId) {
+    activeChatStreams.set(streamId, streamEntry)
+  }
+
+  const timer = setTimeout(() => {
+    try {
+      controller.abort()
+    } catch {
+      // Ignore
+    }
+  }, timeoutMs)
+
+  const emit: StreamEmitFn | undefined =
+    request.stream && streamId && onStreamEvent
+      ? (evt) => {
+          if (!streamEntry.abortedByUser) {
+            onStreamEvent({ ...evt, streamId })
+          }
+        }
+      : undefined
 
   try {
     let out: ProviderChatOut
     if (profile.provider === 'anthropic') {
-      out = await callAnthropic(profile, model, request, timeoutMs)
+      out = await callAnthropic(profile, model, request, controller.signal, emit)
     } else if (profile.provider === 'gemini') {
-      out = await callGemini(profile, model, request, timeoutMs)
+      out = await callGemini(profile, model, request, controller.signal, emit)
     } else {
-      out = await callOpenAiCompatible(profile, model, request, timeoutMs)
+      out = await callOpenAiCompatible(profile, model, request, controller.signal, emit)
     }
+    emit?.({ kind: 'done' })
     return {
       ok: true,
       content: out.content,
@@ -990,23 +943,39 @@ async function runChatAgainstProfile(
     }
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError'
+    const cancelled = isAbort && streamEntry.abortedByUser
+    const errorMsg = cancelled
+      ? '已取消当前 AI 请求'
+      : isAbort
+        ? `请求超时（超过 ${Math.round(timeoutMs / 1000)}s）`
+        : err instanceof Error
+          ? err.message
+          : String(err)
+    if (!cancelled) {
+      emit?.({ kind: 'error', error: errorMsg })
+    }
     return {
       ok: false,
+      cancelled,
       model,
       profileId: profile.id,
       profileName: profile.name,
       provider: profile.provider,
       durationMs: Date.now() - started,
-      error: isAbort
-        ? `请求超时（超过 ${Math.round(timeoutMs / 1000)}s）`
-        : err instanceof Error
-          ? err.message
-          : String(err)
+      error: errorMsg
+    }
+  } finally {
+    clearTimeout(timer)
+    if (streamId && activeChatStreams.get(streamId) === streamEntry) {
+      activeChatStreams.delete(streamId)
     }
   }
 }
 
-export async function chatWithGlobalAi(request: AiChatRequest): Promise<AiChatResponse> {
+export async function chatWithGlobalAi(
+  request: AiChatRequest,
+  onStreamEvent?: (event: AiChatStreamEvent) => void
+): Promise<AiChatResponse> {
   const profile = resolveAiProfile(request.profileId)
   if (!profile) {
     return {
@@ -1015,7 +984,7 @@ export async function chatWithGlobalAi(request: AiChatRequest): Promise<AiChatRe
       error: '尚未配置全局 AI 接口，请先前往 ToolBox「设置 → AI 配置」添加一个模型配置'
     }
   }
-  return await runChatAgainstProfile(profile, request)
+  return await runChatAgainstProfile(profile, request, onStreamEvent)
 }
 
 function coerceProfileTarget(profileIdOrDraft: string | AiProfileUpsertInput): AiProfile | null {

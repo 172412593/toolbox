@@ -15,6 +15,7 @@ import http from 'node:http'
 import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
+import { compareSemver } from '@shared/semver'
 import type { UpdateStatusSnapshot } from '@shared/types'
 
 export const DEFAULT_UPDATE_SERVER_URL = 'http://172.168.1.52:17890'
@@ -131,16 +132,6 @@ function emitStatus(patch: Partial<UpdateStatusSnapshot>): UpdateStatusSnapshot 
   }
   statusListener?.(snapshot)
   return snapshot
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
-  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
 }
 
 function fileSha256(filePath: string): Promise<string> {

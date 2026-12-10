@@ -215,6 +215,18 @@ export interface AiChatRequest {
   tools?: AiToolDefinition[]
   toolChoice?: 'auto' | 'none' | 'required' | { name: string }
   timeoutMs?: number
+  /** Enable incremental token streaming via ai:stream IPC events */
+  stream?: boolean
+  /** Caller-generated correlation ID used for streaming events and cancellation */
+  streamId?: string
+}
+
+export interface AiChatStreamEvent {
+  streamId: string
+  kind: 'delta' | 'reasoning' | 'tool_call_start' | 'done' | 'error'
+  delta?: string
+  toolName?: string
+  error?: string
 }
 
 export interface AiChatResponse {
@@ -231,6 +243,7 @@ export interface AiChatResponse {
     totalTokens?: number
   }
   durationMs: number
+  cancelled?: boolean
   error?: string
 }
 
@@ -390,6 +403,38 @@ export interface PetFileReadResult {
   offset?: number
   hasMore?: boolean
   error?: string
+}
+
+export interface PetChatHistoryStep {
+  id: string
+  stepIndex: number
+  kind: 'builtin' | 'mcp' | 'reaction' | 'wait' | 'nudge'
+  toolName: string
+  label: string
+  status: 'running' | 'ok' | 'error' | 'aborted'
+  argsSummary?: string
+  resultSummary?: string
+  durationMs?: number
+}
+
+export interface PetChatHistoryArtifact {
+  kind: 'url' | 'file'
+  value: string
+  label: string
+  mediaKind?: 'video' | 'image' | 'audio' | 'doc' | 'file'
+}
+
+export interface PetChatHistoryItem {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  reactionBadge?: string
+  attachedLabel?: string
+  memorySummary?: string
+  totalDurationMs?: number
+  timestamp?: number
+  artifacts?: PetChatHistoryArtifact[]
+  steps?: PetChatHistoryStep[]
 }
 
 export interface McpServerConfig {
@@ -1040,6 +1085,8 @@ export interface ToolboxAPI {
     testProfile: (profileIdOrDraft: string | AiProfileUpsertInput) => Promise<AiChatResponse>
     fetchModels: (profileIdOrDraft: string | AiProfileUpsertInput) => Promise<AiModelsFetchResult>
     chat: (request: AiChatRequest) => Promise<AiChatResponse>
+    cancelChat: (streamId: string) => Promise<boolean>
+    onStream: (listener: (event: AiChatStreamEvent) => void) => () => void
     onConfigChange: (listener: (snapshot: AiConfigSnapshot) => void) => () => void
   }
   pet: {
@@ -1072,6 +1119,9 @@ export interface ToolboxAPI {
       options?: { skipDialogConfirm?: boolean }
     ) => Promise<PetMcpToolCallResult>
     openMainSettings: (tab?: 'pet' | 'ai' | 'mcp') => Promise<void>
+    loadChatHistory: () => Promise<PetChatHistoryItem[]>
+    saveChatHistory: (items: PetChatHistoryItem[]) => Promise<boolean>
+    clearChatHistory: () => Promise<boolean>
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void
     onCommand: (listener: (command: PetCommandEvent) => void) => () => void
     onCursor: (listener: (cursor: PetCursorEvent) => void) => () => void

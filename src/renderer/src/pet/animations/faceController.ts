@@ -615,4 +615,19 @@ export class ManboFaceController {
     }
     uvAttr.needsUpdate = true
   }
+
+  public dispose(): void {
+    if (this.enhancedEyeTexture) {
+      this.enhancedEyeTexture.dispose()
+      this.enhancedEyeTexture = null
+    }
+    this.eyeTargets = []
+    this.mouthTargets = []
+    this.browTargets = []
+    this.pendingEyeMeshes = []
+    this.enhancedApplied = false
+    this.appliedEyeKey = ''
+    this.appliedMouthKey = ''
+    this.appliedBrowKey = ''
+  }
 }

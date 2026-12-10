@@ -18,6 +18,8 @@ import {
 
 interface ManagedMesh {
   mesh: THREE.SkinnedMesh
+  origMat: THREE.Material | THREE.Material[] | null
+  diffuseMap: THREE.Texture | null
   toonMat: THREE.ShaderMaterial
   stdMat: THREE.MeshStandardMaterial
   outlineMesh: THREE.SkinnedMesh | null
@@ -395,7 +397,14 @@ export class ManboEngine {
         mesh.parent.add(outlineMesh)
       }
 
-      this.managedMeshes.push({ mesh, toonMat, stdMat, outlineMesh })
+      this.managedMeshes.push({
+        mesh,
+        origMat: mesh.material === origMat ? null : origMat,
+        diffuseMap,
+        toonMat,
+        stdMat,
+        outlineMesh
+      })
     }
 
     this.animator.bindModel(fbx)
@@ -657,15 +666,39 @@ export class ManboEngine {
       ;(this.heldFileGlowMesh.material as THREE.MeshBasicMaterial).map?.dispose()
       ;(this.heldFileGlowMesh.material as THREE.Material).dispose()
     }
+    this.animator.dispose()
+    const disposedTextures = new Set<THREE.Texture>()
+    const disposedMaterials = new Set<THREE.Material>()
+    const disposedGeometries = new Set<THREE.BufferGeometry>()
     for (const item of this.managedMeshes) {
+      if (item.diffuseMap && !disposedTextures.has(item.diffuseMap)) {
+        disposedTextures.add(item.diffuseMap)
+        item.diffuseMap.dispose()
+      }
+      if (item.origMat) {
+        const origList = Array.isArray(item.origMat) ? item.origMat : [item.origMat]
+        for (const m of origList) {
+          if (m && !disposedMaterials.has(m)) {
+            disposedMaterials.add(m)
+            m.dispose()
+          }
+        }
+      }
       item.toonMat.dispose()
       item.stdMat.dispose()
       if (item.outlineMesh) {
         ;(item.outlineMesh.material as THREE.Material).dispose()
       }
-      item.mesh.geometry.dispose()
+      if (!disposedGeometries.has(item.mesh.geometry)) {
+        disposedGeometries.add(item.mesh.geometry)
+        item.mesh.geometry.dispose()
+      }
     }
     this.managedMeshes = []
+    this.fbxGroup = null
+    this.headBone = null
+    this.wristLBone = null
+    this.wristRBone = null
     this.renderer.dispose()
   }
 }

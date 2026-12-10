@@ -59,6 +59,7 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   onOpenAiSettingsRef.current = onOpenAiSettings
   const [reloadKey, setReloadKey] = useState(0)
   const [exportTip, setExportTip] = useState<string | null>(null)
+  const exportTipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [nativeFileDropEnabled, setNativeFileDropEnabled] = useState(false)
   const [nativeFileDragActive, setNativeFileDragActive] = useState(false)
 
@@ -345,14 +346,34 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
       window.removeEventListener('message', onMessage)
       offMcpChanged()
       offAiChanged()
+      if (exportTipTimerRef.current) {
+        clearTimeout(exportTipTimerRef.current)
+        exportTipTimerRef.current = null
+      }
+      for (const runId of Array.from(activeRunIdsRef.current)) {
+        void window.toolbox.python.cancel(runId)
+      }
+      activeRunIdsRef.current.clear()
     }
   }, [manifest.id])
+
+  const handleReload = () => {
+    for (const runId of Array.from(activeRunIdsRef.current)) {
+      void window.toolbox.python.cancel(runId)
+    }
+    activeRunIdsRef.current.clear()
+    setReloadKey((k) => k + 1)
+  }
 
   const handleExport = async () => {
     const res = await window.toolbox.plugins.exportPackage(manifest.id)
     if (res.ok && res.filePath) {
       setExportTip('已导出 .tbplugin')
-      setTimeout(() => setExportTip(null), 2400)
+      if (exportTipTimerRef.current) clearTimeout(exportTipTimerRef.current)
+      exportTipTimerRef.current = setTimeout(() => {
+        exportTipTimerRef.current = null
+        setExportTip(null)
+      }, 2400)
     }
   }
 
@@ -384,7 +405,7 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => setReloadKey((k) => k + 1)}
+            onClick={handleReload}
             title="热重载插件界面"
           >
             <RefreshCw className="h-3 w-3" />

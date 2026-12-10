@@ -1,5 +1,7 @@
 import type {
   AiChatMessage,
+  AiChatRequest,
+  AiChatResponse,
   AiToolCall,
   AiToolDefinition,
   McpConfirmSummary,
@@ -46,6 +48,8 @@ export interface AgentHistoryMessage {
 export interface AgentHarnessCallbacks {
   onStepsChange: (steps: AgentStepRecord[]) => void
   onStatusChange: (status: string | null) => void
+  onStreamText?: (text: string) => void
+  onStreamReasoning?: (text: string) => void
   onPetReaction: (
     calls: AiToolCall[]
   ) => Promise<{ badge?: string; appliedAnim: boolean; inlineReply?: string }>
@@ -318,7 +322,7 @@ function buildAgentSystemPrompt(
 6. **3D 表演与工作并行**：你拥有 \`perform_pet_reaction\` 控制自己的 3D 表情（starry/happy/shy/smug/surprised/cry/dizzy/deadpan/sleepy/thinking）与动作（wave/dance/victory/jump/sit/sleep）。执行任务时可自然配合表情，但不要只做表情而不干正事。${mcpCatalogSection}`
 }
 
-function looksLikePendingAsyncResult(text: string): boolean {
+export function looksLikePendingAsyncResult(text: string): boolean {
   if (!text) return false
   // Explicit JSON terminal status ALWAYS wins over any loose keyword in paths/prompts
   if (
@@ -345,13 +349,13 @@ function looksLikePendingAsyncResult(text: string): boolean {
   return /\b(pending|queued|running|processing|in_progress|generating)\b/i.test(text)
 }
 
-function looksLikePromiseToCheckLater(reply: string): boolean {
+export function looksLikePromiseToCheckLater(reply: string): boolean {
   return /再等|稍等|等一下|等会|查一次|继续查|稍后|轮询|还在生成|正在生成|生成中|处理中|排队中|预计还|waiting|poll|check again/i.test(
     reply
   )
 }
 
-function looksLikeFirstTurnHesitation(reply: string): boolean {
+export function looksLikeFirstTurnHesitation(reply: string): boolean {
   return /没看到.*(通道|参数|工具|回执)|先确认下|再发一次.*开始|确认.*能不能.*开工|把.*接口接进来|尚未收到.*回执/i.test(
     reply
   )
@@ -436,6 +440,68 @@ async function cancellableWait(
   return true
 }
 
+async function callAiStepWithStream(
+  req: Omit<AiChatRequest, 'stream' | 'streamId'>,
+  signal: AbortSignal,
+  callbacks: AgentHarnessCallbacks
+): Promise<AiChatResponse> {
+  const canStream =
+    typeof window !== 'undefined' &&
+    typeof window.toolbox?.ai?.onStream === 'function' &&
+    typeof window.toolbox?.ai?.cancelChat === 'function'
+
+  if (!canStream) {
+    return await window.toolbox.ai.chat(req)
+  }
+
+  const streamId = `pet_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  let streamedText = ''
+  let streamedReasoning = ''
+  let sawToolCallStart = false
+
+  const offStream = window.toolbox.ai.onStream((evt) => {
+    if (evt.streamId !== streamId || signal.aborted) return
+    if (evt.kind === 'reasoning' && evt.delta) {
+      streamedReasoning += evt.delta
+      callbacks.onStreamReasoning?.(streamedReasoning)
+      if (!streamedText && !sawToolCallStart) {
+        callbacks.onStatusChange('正在深度思考...')
+      }
+    } else if (evt.kind === 'delta' && evt.delta) {
+      streamedText += evt.delta
+      if (!sawToolCallStart) {
+        callbacks.onStreamText?.(streamedText)
+      }
+    } else if (evt.kind === 'tool_call_start') {
+      sawToolCallStart = true
+      callbacks.onStreamText?.('')
+      if (evt.toolName && evt.toolName !== 'perform_pet_reaction') {
+        callbacks.onStatusChange(`准备调用 ${evt.toolName}...`)
+      }
+    }
+  })
+
+  const onAbort = (): void => {
+    void window.toolbox.ai.cancelChat(streamId)
+  }
+  if (signal.aborted) {
+    offStream()
+    return { ok: false, cancelled: true, durationMs: 0, error: '已取消当前 AI 请求' }
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    return await window.toolbox.ai.chat({
+      ...req,
+      stream: true,
+      streamId
+    })
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    offStream()
+  }
+}
+
 export async function runManboAgentHarness(
   options: AgentHarnessOptions,
   callbacks: AgentHarnessCallbacks
@@ -512,17 +578,23 @@ export async function runManboAgentHarness(
       }
     }
 
+    callbacks.onStreamText?.('')
     callbacks.onStatusChange(step === 0 ? '正在规划执行方案...' : `第 ${step + 1} 步思考中...`)
 
-    let res = await window.toolbox.ai.chat({
-      profileId: options.profileId || undefined,
-      temperature: options.temperature,
-      messages: convo,
-      tools: toolsSupported ? allTools : undefined,
-      toolChoice: toolsSupported ? 'auto' : undefined
-    })
+    let res = await callAiStepWithStream(
+      {
+        profileId: options.profileId || undefined,
+        temperature: options.temperature,
+        messages: convo,
+        tools: toolsSupported ? allTools : undefined,
+        toolChoice: toolsSupported ? 'auto' : undefined
+      },
+      options.signal,
+      callbacks
+    )
 
-    if (options.signal.aborted) {
+    if (options.signal.aborted || res.cancelled) {
+      callbacks.onStreamText?.('')
       return {
         ok: true,
         aborted: true,
@@ -545,24 +617,35 @@ export async function runManboAgentHarness(
       /tool|function|unsupported|400|422/i.test(res.error)
     ) {
       toolsSupported = false
+      callbacks.onStreamText?.('')
       convo = [
         { role: 'system', content: options.baseSystemPrompt },
         ...historyMsgs,
         { role: 'user', content: apiUserText }
       ]
-      res = await window.toolbox.ai.chat({
-        profileId: options.profileId || undefined,
-        temperature: options.temperature,
-        messages: convo
-      })
+      res = await callAiStepWithStream(
+        {
+          profileId: options.profileId || undefined,
+          temperature: options.temperature,
+          messages: convo
+        },
+        options.signal,
+        callbacks
+      )
     }
 
     lastResOk = res.ok
     lastError = res.error
-    if (!res.ok) break
+    if (!res.ok) {
+      callbacks.onStreamText?.('')
+      break
+    }
 
     const roundText = (res.content || '').trim()
     const roundCalls = res.toolCalls || []
+    if (roundCalls.length > 0) {
+      callbacks.onStreamText?.('')
+    }
 
     // Model produced final text without tool calls -> check Anti-Premature-Stop Guards!
     if (roundCalls.length === 0) {

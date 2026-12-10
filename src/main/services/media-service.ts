@@ -88,6 +88,14 @@ export function cancelMediaJob(runId: string): boolean {
   return true
 }
 
+export function disposeAllMediaJobs(): void {
+  for (const [runId, job] of Array.from(activeJobs.entries())) {
+    job.cancelled = true
+    killJobProcess(job.child)
+    activeJobs.delete(runId)
+  }
+}
+
 function parseFraction(rate?: string): number {
   if (!rate) return 0
   const [numStr, denStr] = rate.split('/')

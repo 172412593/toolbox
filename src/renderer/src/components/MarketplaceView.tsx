@@ -16,6 +16,7 @@ import {
   User,
   X
 } from 'lucide-react'
+import { compareSemver } from '@shared/semver'
 import type {
   HubAuthState,
   MarketPluginItem,
@@ -44,16 +45,6 @@ interface MarketplaceViewProps {
   onRequireAuth: () => void
   onPluginInstalled: (pluginId: string, pluginName: string, isUpdate: boolean) => Promise<void>
   onOpenPlugin: (pluginId: string) => void
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
-  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
 }
 
 function formatBytes(bytes: number): string {

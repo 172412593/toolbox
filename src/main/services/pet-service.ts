@@ -13,6 +13,7 @@ import {
 import path from 'node:path'
 import type {
   AiConfigSnapshot,
+  PetChatHistoryItem,
   PetCommandEvent,
   PetConfig,
   PetCursorEvent,
@@ -24,6 +25,11 @@ import type {
   PetShaderMode,
   PetSnapshot
 } from '@shared/types'
+import {
+  clearPetChatHistoryFile,
+  loadPetChatHistoryFromFile,
+  savePetChatHistoryToFile
+} from './pet-chat-store'
 
 export const PET_WIN_WIDTH = 440
 export const PET_WIN_HEIGHT = 500
@@ -751,4 +757,20 @@ export function getPetWindow(): BrowserWindow | null {
 
 export function disposePetService(): void {
   destroyPetWindow()
+}
+
+function getChatHistoryPath(): string {
+  return path.join(app.getPath('userData'), 'pet-chat-history.json')
+}
+
+export function loadPetChatHistory(): PetChatHistoryItem[] {
+  return loadPetChatHistoryFromFile(getChatHistoryPath())
+}
+
+export function savePetChatHistory(items: PetChatHistoryItem[]): boolean {
+  return savePetChatHistoryToFile(getChatHistoryPath(), items)
+}
+
+export function clearPetChatHistory(): boolean {
+  return clearPetChatHistoryFile(getChatHistoryPath())
 }

@@ -5,6 +5,7 @@ import type {
   AiToolDefinition,
   McpExposedToolInfo,
   PetAnimState,
+  PetChatHistoryItem,
   PetConfig,
   PetDanceId,
   PetDroppedFileInfo,
@@ -297,8 +298,12 @@ export function PetApp() {
   const chatLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [chatInput, setChatInput] = useState('')
   const [chatSending, setChatSending] = useState(false)
+  const [streamingText, setStreamingText] = useState('')
   const abortControllerRef = useRef<AbortController | null>(null)
   const pendingConfirmsRef = useRef<Map<string, (approved: boolean) => void>>(new Map())
+  const historyHydratedRef = useRef(false)
+  const saveHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const chatFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       id: 'welcome',
@@ -647,6 +652,7 @@ export function PetApp() {
 
     return () => {
       alive = false
+      abortCurrentRun()
       window.removeEventListener('resize', onResize)
       offState()
       offAi()
@@ -656,16 +662,117 @@ export function PetApp() {
       if (bubbleTimerRef.current) clearTimeout(bubbleTimerRef.current)
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
       if (talkingReturnTimerRef.current) clearTimeout(talkingReturnTimerRef.current)
+      if (chatLeaveTimerRef.current) clearTimeout(chatLeaveTimerRef.current)
+      if (chatFocusTimerRef.current) clearTimeout(chatFocusTimerRef.current)
+      if (saveHistoryTimerRef.current) clearTimeout(saveHistoryTimerRef.current)
       engine.dispose()
       engineRef.current = null
     }
-  }, [applyConfigToEngine, handleDroppedFilePaths, refreshAiProfiles, refreshMcpTools, sayBubble])
+  }, [abortCurrentRun, applyConfigToEngine, handleDroppedFilePaths, refreshAiProfiles, refreshMcpTools, sayBubble])
+
+  // Load persisted chat history on mount
+  useEffect(() => {
+    let active = true
+    void window.toolbox.pet
+      .loadChatHistory()
+      .then((saved) => {
+        if (!active) return
+        if (Array.isArray(saved) && saved.length > 0) {
+          const restored: ChatItem[] = saved.map((item) => ({
+            id: item.id,
+            role: item.role,
+            content: item.content,
+            reactionBadge: item.reactionBadge,
+            attachedLabel: item.attachedLabel,
+            memorySummary: item.memorySummary,
+            totalDurationMs: item.totalDurationMs,
+            artifacts: item.artifacts?.map((a) => ({
+              kind: a.kind,
+              value: a.value,
+              label: a.label,
+              mediaKind: a.mediaKind === 'file' ? 'doc' : a.mediaKind
+            })),
+            steps: item.steps?.map((s) => ({
+              ...s,
+              argsSummary: s.argsSummary ?? ''
+            }))
+          }))
+          setMessages(restored)
+        }
+      })
+      .catch(() => {
+        // Ignore history load error
+      })
+      .finally(() => {
+        if (active) historyHydratedRef.current = true
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Debounced chat history persistence when idle
+  useEffect(() => {
+    if (!historyHydratedRef.current || chatSending) return
+    if (saveHistoryTimerRef.current) clearTimeout(saveHistoryTimerRef.current)
+    saveHistoryTimerRef.current = setTimeout(() => {
+      saveHistoryTimerRef.current = null
+      const persistable: PetChatHistoryItem[] = messages
+        .filter(
+          (m) =>
+            (m.role === 'user' || m.role === 'assistant') &&
+            m.id !== 'welcome' &&
+            m.id !== 'reset' &&
+            !m.confirmCard &&
+            (m.content.trim().length > 0 || (m.steps && m.steps.length > 0))
+        )
+        .map((m) => ({
+          id: m.id,
+          role: m.role as 'user' | 'assistant',
+          content: m.content,
+          reactionBadge: m.reactionBadge,
+          attachedLabel: m.attachedLabel,
+          memorySummary: m.memorySummary,
+          totalDurationMs: m.totalDurationMs,
+          artifacts: m.artifacts?.map((a) => ({
+            kind: a.kind,
+            value: a.value,
+            label: a.label,
+            mediaKind: a.mediaKind
+          })),
+          steps: m.steps?.map((s) => ({
+            id: s.id,
+            stepIndex: s.stepIndex,
+            kind: s.kind,
+            toolName: s.toolName,
+            label: s.label,
+            status: s.status,
+            argsSummary: s.argsSummary,
+            resultSummary: s.resultSummary,
+            durationMs: s.durationMs
+          }))
+        }))
+      if (persistable.length > 0) {
+        void window.toolbox.pet.saveChatHistory(persistable)
+      }
+    }, 450)
+    return () => {
+      if (saveHistoryTimerRef.current) {
+        clearTimeout(saveHistoryTimerRef.current)
+        saveHistoryTimerRef.current = null
+      }
+    }
+  }, [messages, chatSending])
 
   // Auto-scroll chat log & focus input when opened
   useEffect(() => {
     if (chatOpen) {
       setBubbleText(null)
-      setTimeout(() => chatInputRef.current?.focus(), 40)
+      if (chatFocusTimerRef.current) clearTimeout(chatFocusTimerRef.current)
+      chatFocusTimerRef.current = setTimeout(() => {
+        chatFocusTimerRef.current = null
+        chatInputRef.current?.focus()
+      }, 40)
     } else {
       cancelChatAutoHide()
     }
@@ -675,7 +782,7 @@ export function PetApp() {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight
     }
-  }, [messages, chatSending, activeToolStatus, liveSteps])
+  }, [messages, chatSending, activeToolStatus, liveSteps, streamingText])
 
   // Pixel-accurate mouse hit-testing & drag pipeline
   useEffect(() => {
@@ -1044,6 +1151,7 @@ export function PetApp() {
     }
 
     setChatSending(true)
+    setStreamingText('')
     setActiveToolStatus('正在规划执行方案...')
     setLiveSteps([])
     const controller = new AbortController()
@@ -1093,6 +1201,15 @@ export function PetApp() {
         {
           onStepsChange: (nextSteps) => setLiveSteps(nextSteps),
           onStatusChange: (st) => setActiveToolStatus(st),
+          onStreamText: (text) => {
+            setStreamingText(text)
+            if (text && heldFilesRef.current.length === 0) {
+              const cur = engineRef.current?.getAnimation()
+              if (cur === 'thinking' || cur === 'idle') {
+                engineRef.current?.setAnimation('talking', { loop: true })
+              }
+            }
+          },
           onPetReaction: applyToolCallsToPet,
           onRefreshMcpTools: refreshMcpTools,
           onRequestConfirmation: requestInlineConfirmation
@@ -1180,6 +1297,7 @@ export function PetApp() {
       })
     } finally {
       abortControllerRef.current = null
+      setStreamingText('')
       setLiveSteps([])
       setActiveToolStatus(null)
       setChatSending(false)
@@ -1331,6 +1449,8 @@ export function PetApp() {
                 title="清空对话"
                 onClick={() => {
                   abortCurrentRun()
+                  setStreamingText('')
+                  void window.toolbox.pet.clearChatHistory()
                   setMessages([
                     { id: 'reset', role: 'assistant', content: '好呀，我们重新开始聊吧~' }
                   ])
@@ -1409,12 +1529,20 @@ export function PetApp() {
               </div>
             ))}
             {chatSending && (
-              <AgentTraceCard
-                live
-                steps={liveSteps}
-                statusText={activeToolStatus}
-                onAbort={abortCurrentRun}
-              />
+              <>
+                <AgentTraceCard
+                  live
+                  steps={liveSteps}
+                  statusText={activeToolStatus}
+                  onAbort={abortCurrentRun}
+                />
+                {streamingText && (
+                  <div className="pet-msg assistant streaming">
+                    <RichAgentText text={streamingText} />
+                    <span className="pet-stream-cursor" aria-hidden="true" />
+                  </div>
+                )}
+              </>
             )}
             {messages.length <= 1 && !chatSending && heldFiles.length === 0 && (
               <div className="pet-quick-chips">

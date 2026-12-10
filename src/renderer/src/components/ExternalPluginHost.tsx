@@ -140,6 +140,10 @@ function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHos
     return () => {
       off()
       if (rafId !== null) cancelAnimationFrame(rafId)
+      if (activeRunIdRef.current) {
+        void window.toolbox.python.cancel(activeRunIdRef.current)
+        activeRunIdRef.current = null
+      }
     }
   }, [])
 

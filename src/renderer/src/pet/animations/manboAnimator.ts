@@ -778,4 +778,10 @@ export class ManboAnimator {
       this.eyeOpenness = 1.0
     }
   }
+
+  public dispose(): void {
+    this.faceController.dispose()
+    this.rigByName.clear()
+    this.externalDance = null
+  }
 }

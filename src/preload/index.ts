@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AiChatRequest,
+  AiChatStreamEvent,
   AiConfigSnapshot,
   AiProfileUpsertInput,
   AudioExtractRequest,
@@ -11,6 +12,7 @@ import type {
   HotkeyTriggerEvent,
   McpServerSnapshot,
   MediaProgressEvent,
+  PetChatHistoryItem,
   PetCommandEvent,
   PetConfig,
   PetCursorEvent,
@@ -224,6 +226,16 @@ const api: ToolboxAPI = {
     fetchModels: (profileIdOrDraft: string | AiProfileUpsertInput) =>
       ipcRenderer.invoke('ai:fetchModels', profileIdOrDraft),
     chat: (request: AiChatRequest) => ipcRenderer.invoke('ai:chat', request),
+    cancelChat: (streamId: string) => ipcRenderer.invoke('ai:cancelChat', streamId),
+    onStream: (listener: (event: AiChatStreamEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: AiChatStreamEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('ai:stream', wrapped)
+      return () => {
+        ipcRenderer.removeListener('ai:stream', wrapped)
+      }
+    },
     onConfigChange: (listener: (snapshot: AiConfigSnapshot) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: AiConfigSnapshot): void => {
         listener(payload)
@@ -263,6 +275,10 @@ const api: ToolboxAPI = {
     ) => ipcRenderer.invoke('pet:callMcpTool', exposedName, args, options),
     openMainSettings: (tab?: 'pet' | 'ai' | 'mcp') =>
       ipcRenderer.invoke('pet:openMainSettings', tab),
+    loadChatHistory: () => ipcRenderer.invoke('pet:loadChatHistory'),
+    saveChatHistory: (items: PetChatHistoryItem[]) =>
+      ipcRenderer.invoke('pet:saveChatHistory', items),
+    clearChatHistory: () => ipcRenderer.invoke('pet:clearChatHistory'),
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: PetSnapshot): void => {
         listener(payload)

@@ -56,8 +56,11 @@ const SettingsView = lazy(() =>
 function ViewLoadingFallback() {
   return <BrandLogoLoader />
 }
+import { useAppPreferences } from './hooks/useAppPreferences'
+import { useAppShortcuts } from './hooks/useAppShortcuts'
+import { useGlobalFileDrop } from './hooks/useGlobalFileDrop'
+import { useToast } from './hooks/useToast'
 import { cn } from './lib/cn'
-import { matchesAcceleratorEvent } from './lib/hotkeys'
 import { getPluginIcon } from './lib/icons'
 import {
   CATEGORY_META,
@@ -72,11 +75,6 @@ type ActiveView =
   | { kind: 'manager' }
   | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'general' }
   | { kind: 'plugin'; id: string }
-
-const FAVORITES_KEY = 'toolbox.favorites.v1'
-const THEME_KEY = 'toolbox.theme.v1'
-const SIDEBAR_COLLAPSED_KEY = 'toolbox.sidebar.collapsed.v1'
-const SIDEBAR_GROUPS_KEY = 'toolbox.sidebar.groups.v1'
 
 function BrandMark() {
   return (
@@ -126,10 +124,8 @@ export default function App() {
   const [studioOpen, setStudioOpen] = useState(false)
   const [studioTab, setStudioTab] = useState<StudioTab>('prompt')
   const [dropPreview, setDropPreview] = useState<PluginPackagePreview | null>(null)
-  const [globalPluginDrag, setGlobalPluginDrag] = useState(false)
   const [openTabs, setOpenTabs] = useState<string[]>([])
   const [activeView, setActiveView] = useState<ActiveView>({ kind: 'home' })
-  const [toast, setToast] = useState<string | null>(null)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusSnapshot | null>(null)
   const [restartDismissedFor, setRestartDismissedFor] = useState<string | null>(null)
   const [restartingUpdate, setRestartingUpdate] = useState(false)
@@ -153,44 +149,17 @@ export default function App() {
   const [pluginReloadVersions, setPluginReloadVersions] = useState<Record<string, number>>({})
   const actionSeqRef = useRef(0)
 
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem(THEME_KEY)
-    return saved === 'light' ? 'light' : 'dark'
-  })
-
-  const [favorites, setFavorites] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(FAVORITES_KEY)
-      return raw ? (JSON.parse(raw) as string[]) : []
-    } catch {
-      return []
-    }
-  })
-
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
-
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_GROUPS_KEY)
-      const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {}
-      return parsed && typeof parsed === 'object' ? parsed : {}
-    } catch {
-      return {}
-    }
-  })
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev))
-    }, 2200)
-  }, [])
+  const { toast, showToast } = useToast()
+  const {
+    theme,
+    setTheme,
+    favorites,
+    toggleFavorite,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    collapsedGroups,
+    toggleSidebarGroup
+  } = useAppPreferences()
 
   const allPlugins = useMemo(
     () => [...builtinPlugins, ...externalPlugins],
@@ -304,6 +273,13 @@ export default function App() {
         setExternalErrors(snapshot.errors)
         setExternalPlugins(snapshot.plugins.map((manifest) => ({ manifest })))
         if (notify) {
+          setPluginReloadVersions((prev) => {
+            const next = { ...prev }
+            for (const p of snapshot.plugins) {
+              next[p.id] = (next[p.id] ?? 0) + 1
+            }
+            return next
+          })
           showToast(`已热重载外部插件 · 共 ${snapshot.plugins.length} 个`)
         }
       } catch (err) {
@@ -436,171 +412,41 @@ export default function App() {
     }
   }, [showToast])
 
-  useEffect(() => {
-    const root = document.documentElement
-    if (theme === 'dark') {
-      root.classList.add('dark')
-    } else {
-      root.classList.remove('dark')
-    }
-    localStorage.setItem(THEME_KEY, theme)
-    window.toolbox?.app.setThemeOverlay(theme).catch(() => undefined)
-  }, [theme])
-
-  useEffect(() => {
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites))
-  }, [favorites])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0')
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [sidebarCollapsed])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_GROUPS_KEY, JSON.stringify(collapsedGroups))
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [collapsedGroups])
-
-  const toggleSidebarGroup = useCallback((groupKey: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }))
-  }, [])
-
   const openPluginStudio = useCallback((tab: StudioTab = 'prompt') => {
     setDropPreview(null)
     setStudioTab(tab)
     setStudioOpen(true)
   }, [])
 
-  useEffect(() => {
-    const MEDIA_DROP_PLUGINS = new Set(['video-cover', 'video-to-gif', 'audio-extractor'])
-    const isMediaDropView =
-      activeView.kind === 'plugin' && MEDIA_DROP_PLUGINS.has(activeView.id)
-
-    const hasVisibleFileDropPlugin = () =>
-      Array.from(document.querySelectorAll('[data-plugin-file-drop="true"]')).some(
-        (el) => (el as HTMLElement).offsetParent !== null
-      )
-
-    let depth = 0
-
-    const onDragEnter = (e: DragEvent) => {
-      e.preventDefault()
-      if (!e.dataTransfer?.types?.includes('Files')) return
-      depth += 1
-      if (!isMediaDropView && !studioOpen && !hasVisibleFileDropPlugin()) {
-        setGlobalPluginDrag(true)
-      }
-    }
-
-    const onDragOver = (e: DragEvent) => {
-      e.preventDefault()
-    }
-
-    const onDragLeave = () => {
-      depth = Math.max(0, depth - 1)
-      if (depth === 0) {
-        setGlobalPluginDrag(false)
-      }
-    }
-
-    const onDropCapture = async (e: DragEvent) => {
-      depth = 0
-      setGlobalPluginDrag(false)
-      if (studioOpen) return
-
-      const file = e.dataTransfer?.files?.[0]
-      if (!file) return
-      const filePath = window.toolbox.app.getFilePath(file)
-      if (!filePath) return
-
-      const lower = filePath.toLowerCase()
-      const pluginHandlesDrop = hasVisibleFileDropPlugin()
-      const isPluginExt = lower.endsWith('.tbplugin') || lower.endsWith('.tbplugin.json')
-      const isExplicitPackage = isPluginExt || (!pluginHandlesDrop && lower.endsWith('.zip'))
-
-      if (!isExplicitPackage && (isMediaDropView || pluginHandlesDrop)) {
-        return
-      }
-
-      if (isExplicitPackage) {
-        e.preventDefault()
-        e.stopPropagation()
-        const inspected = await window.toolbox.plugins.inspectPackagePath(filePath)
-        setDropPreview(inspected)
-        setStudioTab('install')
-        setStudioOpen(true)
-        return
-      }
-
-      // On non-media views, check if dropped folder / .json is a valid plugin package
-      const inspected = await window.toolbox.plugins.inspectPackagePath(filePath)
-      if (inspected.ok) {
-        e.preventDefault()
-        e.stopPropagation()
-        setDropPreview(inspected)
-        setStudioTab('install')
-        setStudioOpen(true)
-      }
-    }
-
-    window.addEventListener('dragenter', onDragEnter)
-    window.addEventListener('dragover', onDragOver)
-    window.addEventListener('dragleave', onDragLeave)
-    window.addEventListener('drop', onDropCapture, true)
-    return () => {
-      window.removeEventListener('dragenter', onDragEnter)
-      window.removeEventListener('dragover', onDragOver)
-      window.removeEventListener('dragleave', onDragLeave)
-      window.removeEventListener('drop', onDropCapture, true)
-    }
-  }, [activeView, studioOpen])
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.repeat) return
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPaletteOpen((open) => !open)
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault()
-        setSidebarCollapsed((prev) => !prev)
-      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
-        e.preventDefault()
-        setActiveView({ kind: 'settings' })
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
-        if (activeView.kind === 'plugin') {
-          e.preventDefault()
-          closePluginTab(activeView.id)
-        }
-      } else if (e.altKey && e.key === 'ArrowLeft') {
-        e.preventDefault()
-        setActiveView({ kind: 'home' })
-      } else {
-        for (const binding of hotkeysSnapshot.bindings) {
-          if (!binding.enabled || binding.scope !== 'app' || !binding.accelerator) continue
-          if (matchesAcceleratorEvent(e, binding.accelerator)) {
-            e.preventDefault()
-            void handleTriggerHotkeyBinding(binding.id)
-            break
-          }
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeView, closePluginTab, hotkeysSnapshot.bindings, handleTriggerHotkeyBinding])
-
-  const toggleFavorite = useCallback((pluginId: string) => {
-    setFavorites((prev) =>
-      prev.includes(pluginId) ? prev.filter((id) => id !== pluginId) : [...prev, pluginId]
-    )
+  const handlePackageInspected = useCallback((inspected: PluginPackagePreview) => {
+    setDropPreview(inspected)
+    setStudioTab('install')
+    setStudioOpen(true)
   }, [])
+
+  const activePluginId = activeView.kind === 'plugin' ? activeView.id : null
+
+  const { globalPluginDrag } = useGlobalFileDrop({
+    activePluginId,
+    studioOpen,
+    onPackageInspected: handlePackageInspected
+  })
+
+  const handleTogglePalette = useCallback(() => setPaletteOpen((open) => !open), [])
+  const handleToggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), [setSidebarCollapsed])
+  const handleOpenSettingsView = useCallback(() => setActiveView({ kind: 'settings' }), [])
+  const handleGoHomeView = useCallback(() => setActiveView({ kind: 'home' }), [])
+
+  useAppShortcuts({
+    activePluginId,
+    bindings: hotkeysSnapshot.bindings,
+    onTogglePalette: handleTogglePalette,
+    onToggleSidebar: handleToggleSidebar,
+    onOpenSettings: handleOpenSettingsView,
+    onClosePluginTab: closePluginTab,
+    onGoHome: handleGoHomeView,
+    onTriggerHotkeyBinding: handleTriggerHotkeyBinding
+  })
 
   const favoritePlugins = useMemo(
     () => allPlugins.filter((p) => favorites.includes(p.manifest.id)),

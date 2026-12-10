@@ -9,6 +9,7 @@
     "dev": "node scripts/ensure-electron.mjs && electron-vite dev",
     "build": "electron-vite build",
     "preview": "node scripts/ensure-electron.mjs && electron-vite preview",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "start": "node scripts/ensure-electron.mjs && electron-vite preview",
     "prepare:bins": "node scripts/prepare-binaries.mjs",

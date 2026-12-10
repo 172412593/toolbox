@@ -210,12 +210,29 @@ function killProcessTree(child: ChildProcess): void {
   }
 }
 
+const MAX_STDOUT_CHARS = 16 * 1024 * 1024
+const MAX_STDERR_CHARS = 2 * 1024 * 1024
+
+export function appendCappedOutput(current: string, chunk: string, maxChars: number): string {
+  const next = current + chunk
+  if (next.length <= maxChars) return next
+  return next.slice(next.length - maxChars)
+}
+
 export function cancelRun(runId: string): boolean {
   const active = activeRuns.get(runId)
   if (!active) return false
   active.cancelled = true
   killProcessTree(active.child)
   return true
+}
+
+export function disposeAllActiveRuns(): void {
+  for (const [runId, active] of Array.from(activeRuns.entries())) {
+    active.cancelled = true
+    killProcessTree(active.child)
+    activeRuns.delete(runId)
+  }
 }
 
 export function registerExternalChild(runId: string, child: ChildProcess): ActiveRun {
@@ -377,7 +394,7 @@ export async function runPython(
 
       child.stdout.setEncoding('utf-8')
       child.stdout.on('data', (chunk: string) => {
-        stdout += chunk
+        stdout = appendCappedOutput(stdout, chunk, MAX_STDOUT_CHARS)
         onStream({
           runId: request.runId,
           stream: 'stdout',
@@ -388,7 +405,7 @@ export async function runPython(
 
       child.stderr.setEncoding('utf-8')
       child.stderr.on('data', (chunk: string) => {
-        stderr += chunk
+        stderr = appendCappedOutput(stderr, chunk, MAX_STDERR_CHARS)
         onStream({
           runId: request.runId,
           stream: 'stderr',

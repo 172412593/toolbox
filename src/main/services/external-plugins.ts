@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { compareSemver } from '@shared/semver'
 import type {
   ExternalPluginLoadError,
   ExternalPluginRunRequest,
@@ -25,6 +26,8 @@ import {
   normalizeNodeDependencies
 } from './node-deps-service'
 import {
+  appendCappedOutput,
+  cancelRun,
   extractStructuredResult,
   registerExternalChild,
   runPython,
@@ -33,24 +36,6 @@ import {
 
 let cachedPlugins: PluginManifest[] = []
 let seededDefaultPlugins = false
-
-function compareSemver(a: string, b: string): number {
-  const parse = (raw: string): number[] =>
-    String(raw || '0.0.0')
-      .trim()
-      .replace(/^v/i, '')
-      .split('-')[0]
-      .split('.')
-      .map((n) => Number.parseInt(n, 10) || 0)
-  const pa = parse(a)
-  const pb = parse(b)
-  const len = Math.max(pa.length, pb.length, 3)
-  for (let i = 0; i < len; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
-}
 
 function readManifestBrief(folderPath: string): { id: string; version: string } | null {
   const manifestPath = path.join(folderPath, 'manifest.json')
@@ -1014,20 +999,29 @@ async function runNodeScript(
     const record = registerExternalChild(runId, child)
     let stdout = ''
     let stderr = ''
+    let timedOut = false
+    const MAX_NODE_STDOUT_CHARS = 16 * 1024 * 1024
+    const MAX_NODE_STDERR_CHARS = 2 * 1024 * 1024
+    const timeoutMs = 600_000
+    const timer = setTimeout(() => {
+      timedOut = true
+      cancelRun(runId)
+    }, timeoutMs)
 
     child.stdout.setEncoding('utf-8')
     child.stdout.on('data', (chunk: string) => {
-      stdout += chunk
+      stdout = appendCappedOutput(stdout, chunk, MAX_NODE_STDOUT_CHARS)
       onStream({ runId, stream: 'stdout', data: chunk, timestamp: Date.now() })
     })
 
     child.stderr.setEncoding('utf-8')
     child.stderr.on('data', (chunk: string) => {
-      stderr += chunk
+      stderr = appendCappedOutput(stderr, chunk, MAX_NODE_STDERR_CHARS)
       onStream({ runId, stream: 'stderr', data: chunk, timestamp: Date.now() })
     })
 
     child.on('error', (err) => {
+      clearTimeout(timer)
       unregisterExternalChild(runId)
       resolve({
         runId,
@@ -1041,22 +1035,25 @@ async function runNodeScript(
     })
 
     child.on('close', (code) => {
+      clearTimeout(timer)
       unregisterExternalChild(runId)
-      const ok = !record.cancelled && code === 0
+      const ok = !record.cancelled && !timedOut && code === 0
       resolve({
         runId,
         ok,
-        cancelled: record.cancelled,
+        cancelled: record.cancelled && !timedOut,
         durationMs: Date.now() - startTime,
         stdout,
         stderr,
         engineUsed: 'node',
         result: ok ? extractStructuredResult(stdout) : undefined,
-        error: record.cancelled
-          ? '任务已被手动中止'
-          : code !== 0
-            ? stderr.trim() || `Node 插件异常退出 (code: ${code})`
-            : undefined
+        error: timedOut
+          ? `Node 插件执行超时（超过 ${Math.round(timeoutMs / 1000)}s）`
+          : record.cancelled
+            ? '任务已被手动中止'
+            : code !== 0
+              ? stderr.trim() || `Node 插件异常退出 (code: ${code})`
+              : undefined
       })
     })
 
