@@ -177,7 +177,7 @@ export class ManboEngine {
       if (!isFacialOverlay && mesh.parent && mesh.skeleton) {
         const outlineMat = createGenshinToonMaterial(diffuseMap, {
           isOutline: true,
-          outlineWidth: 0.0045
+          outlineWidth: 0.0038 * this.userScale
         })
         outlineMesh = new THREE.SkinnedMesh(mesh.geometry, outlineMat)
         outlineMesh.name = `${mesh.name}_outline`
@@ -199,13 +199,13 @@ export class ManboEngine {
   }
 
   private applyScale(): void {
-    const s = 0.01 * this.userScale
+    const s = 0.0074 * this.userScale
     this.modelRoot.scale.set(s, s, s)
     for (const item of this.managedMeshes) {
       if (item.outlineMesh) {
         const mat = item.outlineMesh.material as THREE.ShaderMaterial
         if (mat.uniforms?.uOutlineWidth) {
-          mat.uniforms.uOutlineWidth.value = 0.0045 * this.userScale
+          mat.uniforms.uOutlineWidth.value = 0.0038 * this.userScale
         }
       }
     }
@@ -338,11 +338,11 @@ export class ManboEngine {
       return { x: w * 0.5, y: Math.max(96, h * 0.28) }
     }
     this.headBone.getWorldPosition(this.headProjVec)
-    this.headProjVec.y += 0.62 * this.userScale
+    this.headProjVec.y += 0.48 * this.userScale
     this.headProjVec.project(this.camera)
     return {
       x: Math.max(138, Math.min(w - 138, (this.headProjVec.x * 0.5 + 0.5) * w)),
-      y: Math.max(92, Math.min(h * 0.34, (-this.headProjVec.y * 0.5 + 0.5) * h))
+      y: Math.max(92, Math.min(h * 0.56, (-this.headProjVec.y * 0.5 + 0.5) * h))
     }
   }
 
@@ -368,7 +368,7 @@ export class ManboEngine {
       this.modelRoot.rotation.y = this.currentYaw
 
       const yOff = this.animator.getWholeBodyYOffset()
-      this.modelRoot.position.y = -0.34 + yOff * this.userScale
+      this.modelRoot.position.y = -0.48 + yOff * 0.74 * this.userScale
 
       this.renderer.render(this.scene, this.camera)
     }

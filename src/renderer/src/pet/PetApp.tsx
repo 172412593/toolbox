@@ -124,8 +124,8 @@ export function PetApp() {
     }
   }, [])
 
-  const setIgnoreMouse = useCallback((ignore: boolean) => {
-    if (lastIgnoreRef.current === ignore) return
+  const setIgnoreMouse = useCallback((ignore: boolean, force = false) => {
+    if (!force && lastIgnoreRef.current === ignore) return
     lastIgnoreRef.current = ignore
     window.toolbox.pet.setIgnoreMouseEvents(ignore)
   }, [])
@@ -195,6 +195,9 @@ export function PetApp() {
     })
 
     const offCursor = window.toolbox.pet.onCursor((c) => {
+      if (!c.inside && !isDraggingRef.current) {
+        lastIgnoreRef.current = true
+      }
       engine.updateCursor(c.relX, c.relY, c.winW, c.winH)
     })
 
@@ -277,15 +280,17 @@ export function PetApp() {
         return
       }
 
-      const now = performance.now()
-      if (now - lastHitCheckMsRef.current < 24) return
-      lastHitCheckMsRef.current = now
-
+      // Interactive UI panels (chat, bubble, context menu) must capture clicks immediately
+      // without waiting for the WebGL pixel-sampling throttle.
       if (isOverInteractiveDom(e.clientX, e.clientY)) {
         setHoverOnPet(false)
         setIgnoreMouse(false)
         return
       }
+
+      const now = performance.now()
+      if (now - lastHitCheckMsRef.current < 24) return
+      lastHitCheckMsRef.current = now
 
       const hitPixel = engineRef.current?.hitTestCanvasPixel(e.clientX, e.clientY) ?? false
       setHoverOnPet(hitPixel)
@@ -351,15 +356,24 @@ export function PetApp() {
       }
     }
 
+    const onMouseLeave = () => {
+      if (!isDraggingRef.current) {
+        setHoverOnPet(false)
+        setIgnoreMouse(true, true)
+      }
+    }
+
     window.addEventListener('mousemove', onMouseMove, true)
     window.addEventListener('mouseup', onMouseUp, true)
     window.addEventListener('blur', onBlur)
     window.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mouseleave', onMouseLeave)
     return () => {
       window.removeEventListener('mousemove', onMouseMove, true)
       window.removeEventListener('mouseup', onMouseUp, true)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mouseleave', onMouseLeave)
     }
   }, [sayBubble, setIgnoreMouse])
 
@@ -528,6 +542,7 @@ export function PetApp() {
           className="pet-bubble"
           data-pet-interactive="true"
           style={{ left: `${bubblePos.x}px`, top: `${bubblePos.y}px` }}
+          onMouseEnter={() => setIgnoreMouse(false, true)}
           onClick={() => setBubbleText(null)}
           title="点击关闭气泡"
         >
@@ -550,7 +565,11 @@ export function PetApp() {
 
       {/* Floating AI Chat Drawer */}
       {chatOpen && (
-        <section className="pet-chat-panel" data-pet-interactive="true">
+        <section
+          className="pet-chat-panel"
+          data-pet-interactive="true"
+          onMouseEnter={() => setIgnoreMouse(false, true)}
+        >
           <header className="pet-chat-head">
             <div className="pet-chat-title">
               <span>✨ 曼波</span>
@@ -657,6 +676,7 @@ export function PetApp() {
           className="pet-menu"
           data-pet-interactive="true"
           style={{ left: `${menuPos.x}px`, top: `${menuPos.y}px` }}
+          onMouseEnter={() => setIgnoreMouse(false, true)}
           onContextMenu={(e) => e.preventDefault()}
         >
           <button
