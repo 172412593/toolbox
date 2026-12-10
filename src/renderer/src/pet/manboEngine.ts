@@ -172,6 +172,8 @@ export class ManboEngine {
       const stdMat = createStandardPetMaterial(diffuseMap, { isFacialOverlay })
       stdMat.name = matName
       mesh.userData.materialName = matName
+      mesh.userData.toonMat = toonMat
+      mesh.userData.stdMat = stdMat
 
       mesh.material = this.shaderMode === 'toon' ? toonMat : stdMat
       if (isFacialOverlay) {
