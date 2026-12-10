@@ -1,5 +1,5 @@
 import { app, BrowserWindow, screen } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   AiConfigSnapshot,
@@ -7,6 +7,7 @@ import type {
   PetConfig,
   PetCursorEvent,
   PetDanceId,
+  PetDroppedFileInfo,
   PetShaderMode,
   PetSnapshot
 } from '@shared/types'
@@ -24,7 +25,7 @@ const VALID_SHADERS = new Set<PetShaderMode>(['toon', 'standard'])
 interface PetServiceCallbacks {
   getMainWindow: () => BrowserWindow | null
   onStateChanged?: (snapshot: PetSnapshot) => void
-  onOpenMainSettings?: (tab: 'pet' | 'ai') => void
+  onOpenMainSettings?: (tab: 'pet' | 'ai' | 'mcp') => void
 }
 
 let callbacks: PetServiceCallbacks | null = null
@@ -40,6 +41,8 @@ let overlayActive = false
 let lastIgnored = true
 let lastCursorX = -99999
 let lastCursorY = -99999
+let lastRendererPointerAt = 0
+let externalDragWakeActive = false
 
 let cursorTimer: NodeJS.Timeout | null = null
 let reminderTimer: NodeJS.Timeout | null = null
@@ -56,6 +59,7 @@ function defaultPetConfig(): PetConfig {
     aiSystemPrompt: DEFAULT_SYSTEM_PROMPT,
     aiTemperature: 0.75,
     aiMaxHistory: 12,
+    mcpEnabled: true,
     scale: 1.0,
     shaderMode: 'toon',
     defaultDance: 'procedural',
@@ -105,6 +109,7 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
       typeof raw.aiMaxHistory === 'number' && Number.isFinite(raw.aiMaxHistory)
         ? clamp(Math.round(raw.aiMaxHistory), 2, 40)
         : base.aiMaxHistory,
+    mcpEnabled: typeof raw.mcpEnabled === 'boolean' ? raw.mcpEnabled : base.mcpEnabled,
     scale:
       typeof raw.scale === 'number' && Number.isFinite(raw.scale)
         ? clamp(Math.round(raw.scale * 100) / 100, 0.6, 1.6)
@@ -236,15 +241,36 @@ function startCursorLoop(): void {
       const relX = pt.x - bounds.x
       const relY = pt.y - bounds.y
       const inside = relX >= 0 && relX <= bounds.width && relY >= 0 && relY <= bounds.height
+      const cursorMoved = pt.x !== lastCursorX || pt.y !== lastCursorY
+      const cfg = loadConfig()
 
-      // Safety watchdog: if cursor left the transparent window and nothing is dragged/open,
-      // guarantee click-through is immediately restored.
-      if (!inside && !isDragging && !overlayActive && !lastIgnored) {
+      // Windows OLE file drag (from Explorer/Desktop) suspends Chromium forwarded mousemove events.
+      // When the cursor moves into Manbo's compact body silhouette while renderer mousemove went silent,
+      // temporarily enable hit-testing so Chromium's IDropTarget accepts file drops seamlessly!
+      const s = cfg.scale || 1.0
+      const halfW = 78 * s
+      const topY = Math.max(80, 445 - 230 * s)
+      const inBodyBox =
+        relX >= bounds.width * 0.5 - halfW &&
+        relX <= bounds.width * 0.5 + halfW &&
+        relY >= topY &&
+        relY <= 460
+      const rendererSilent = Date.now() - lastRendererPointerAt > 110
+
+      if (inBodyBox && cursorMoved && rendererSilent && lastIgnored && !isDragging && !overlayActive) {
+        externalDragWakeActive = true
+        applyIgnoreMouse(false)
+      } else if (externalDragWakeActive && !inBodyBox && !isDragging && !overlayActive) {
+        externalDragWakeActive = false
+        applyIgnoreMouse(true)
+      } else if (!inside && !isDragging && !overlayActive && !lastIgnored) {
+        // Safety watchdog: if cursor left the transparent window and nothing is dragged/open,
+        // guarantee click-through is immediately restored.
+        externalDragWakeActive = false
         applyIgnoreMouse(true)
       }
 
-      const cfg = loadConfig()
-      if (cfg.headFollowsCursor && (pt.x !== lastCursorX || pt.y !== lastCursorY)) {
+      if (cfg.headFollowsCursor && cursorMoved) {
         lastCursorX = pt.x
         lastCursorY = pt.y
         const payload: PetCursorEvent = {
@@ -255,6 +281,9 @@ function startCursorLoop(): void {
           inside
         }
         petWindow.webContents.send('pet:cursor', payload)
+      } else if (cursorMoved) {
+        lastCursorX = pt.x
+        lastCursorY = pt.y
       }
     } catch {
       // Ignore display query errors during sleep/lock
@@ -467,7 +496,90 @@ export function sendPetCommand(command: PetCommandEvent): boolean {
 }
 
 export function setPetIgnoreMouseEvents(ignore: boolean): void {
+  lastRendererPointerAt = Date.now()
+  externalDragWakeActive = false
   applyIgnoreMouse(Boolean(ignore))
+}
+
+export function notifyPetPointerHeartbeat(): void {
+  lastRendererPointerAt = Date.now()
+  if (externalDragWakeActive) {
+    externalDragWakeActive = false
+  }
+}
+
+const TEXT_PREVIEW_EXTS = new Set([
+  '.txt',
+  '.md',
+  '.markdown',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.ini',
+  '.env',
+  '.log',
+  '.csv',
+  '.xml',
+  '.html',
+  '.css',
+  '.js',
+  '.ts',
+  '.tsx',
+  '.jsx',
+  '.py',
+  '.java',
+  '.go',
+  '.rs',
+  '.c',
+  '.cpp',
+  '.h',
+  '.sh',
+  '.ps1',
+  '.sql'
+])
+
+export function inspectDroppedFiles(filePaths: string[]): PetDroppedFileInfo[] {
+  const results: PetDroppedFileInfo[] = []
+  const seen = new Set<string>()
+  for (const raw of filePaths || []) {
+    const p = String(raw || '').trim()
+    if (!p || seen.has(p) || !existsSync(p)) continue
+    seen.add(p)
+    try {
+      const st = statSync(p)
+      const isDirectory = st.isDirectory()
+      const name = path.basename(p) || p
+      const ext = isDirectory ? '' : path.extname(name).toLowerCase()
+      let previewText: string | undefined
+      if (!isDirectory && st.size > 0 && st.size <= 512 * 1024 && TEXT_PREVIEW_EXTS.has(ext)) {
+        try {
+          const fd = openSync(p, 'r')
+          try {
+            const buf = Buffer.alloc(Math.min(st.size, 1800))
+            const bytesRead = readSync(fd, buf, 0, buf.length, 0)
+            const text = buf.subarray(0, bytesRead).toString('utf8').replace(/\0/g, '').trim()
+            if (text) previewText = text
+          } finally {
+            closeSync(fd)
+          }
+        } catch {
+          // Ignore unreadable text preview
+        }
+      }
+      results.push({
+        path: p,
+        name,
+        ext,
+        sizeBytes: isDirectory ? 0 : st.size,
+        isDirectory,
+        previewText
+      })
+    } catch {
+      // Skip inaccessible paths
+    }
+  }
+  return results
 }
 
 export function setPetOverlayActive(active: boolean): void {
@@ -514,7 +626,7 @@ export function endPetDrag(): void {
   }
 }
 
-export function openPetSettingsInMain(tab: 'pet' | 'ai' = 'pet'): void {
+export function openPetSettingsInMain(tab: 'pet' | 'ai' | 'mcp' = 'pet'): void {
   callbacks?.onOpenMainSettings?.(tab)
 }
 

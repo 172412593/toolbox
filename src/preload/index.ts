@@ -242,11 +242,18 @@ const api: ToolboxAPI = {
     sendCommand: (command: PetCommandEvent) => ipcRenderer.invoke('pet:sendCommand', command),
     resetPosition: () => ipcRenderer.invoke('pet:resetPosition'),
     setIgnoreMouseEvents: (ignore: boolean) => ipcRenderer.send('pet:setIgnoreMouseEvents', ignore),
+    notifyPointerHeartbeat: () => ipcRenderer.send('pet:pointerHeartbeat'),
     setOverlayActive: (active: boolean) => ipcRenderer.send('pet:setOverlayActive', active),
     startDrag: () => ipcRenderer.send('pet:startDrag'),
     moveDrag: () => ipcRenderer.send('pet:moveDrag'),
     endDrag: () => ipcRenderer.send('pet:endDrag'),
-    openMainSettings: (tab?: 'pet' | 'ai') => ipcRenderer.invoke('pet:openMainSettings', tab),
+    inspectDroppedFiles: (filePaths: string[]) =>
+      ipcRenderer.invoke('pet:inspectDroppedFiles', filePaths),
+    listMcpTools: () => ipcRenderer.invoke('pet:listMcpTools'),
+    callMcpTool: (exposedName: string, args?: Record<string, unknown>) =>
+      ipcRenderer.invoke('pet:callMcpTool', exposedName, args),
+    openMainSettings: (tab?: 'pet' | 'ai' | 'mcp') =>
+      ipcRenderer.invoke('pet:openMainSettings', tab),
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: PetSnapshot): void => {
         listener(payload)

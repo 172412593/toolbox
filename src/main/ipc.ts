@@ -89,9 +89,11 @@ import {
   triggerHotkeyBinding
 } from './services/hotkey-service'
 import {
+  callInternalMcpTool,
   clearMcpLogs,
   getMcpSnapshot,
   initMcpService,
+  listEnabledInternalMcpTools,
   notifyMcpPluginsChanged,
   setMcpPluginToolsEnabled,
   setMcpToolEnabled,
@@ -107,8 +109,10 @@ import {
   completePetOnboarding,
   endPetDrag,
   getPetSnapshot,
+  inspectDroppedFiles,
   movePetDrag,
   notifyPetAiConfigChanged,
+  notifyPetPointerHeartbeat,
   openPetSettingsInMain,
   resetPetPosition,
   sendPetCommand,
@@ -900,6 +904,10 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     setPetIgnoreMouseEvents(Boolean(ignore))
   })
 
+  ipcMain.on('pet:pointerHeartbeat', () => {
+    notifyPetPointerHeartbeat()
+  })
+
   ipcMain.on('pet:setOverlayActive', (_e, active: boolean) => {
     setPetOverlayActive(Boolean(active))
   })
@@ -916,7 +924,22 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     endPetDrag()
   })
 
-  ipcMain.handle('pet:openMainSettings', (_e, tab?: 'pet' | 'ai') => {
-    openPetSettingsInMain(tab === 'ai' ? 'ai' : 'pet')
+  ipcMain.handle('pet:inspectDroppedFiles', (_e, filePaths: string[]) => {
+    return inspectDroppedFiles(Array.isArray(filePaths) ? filePaths : [])
+  })
+
+  ipcMain.handle('pet:listMcpTools', () => {
+    return listEnabledInternalMcpTools()
+  })
+
+  ipcMain.handle(
+    'pet:callMcpTool',
+    (_e, exposedName: string, args?: Record<string, unknown>) => {
+      return callInternalMcpTool(String(exposedName || ''), args || {}, '桌面宠物 (曼波)')
+    }
+  )
+
+  ipcMain.handle('pet:openMainSettings', (_e, tab?: 'pet' | 'ai' | 'mcp') => {
+    openPetSettingsInMain(tab === 'ai' || tab === 'mcp' ? tab : 'pet')
   })
 }

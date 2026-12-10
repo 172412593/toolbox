@@ -251,6 +251,7 @@ export type PetAnimState =
   | 'sleep'
   | 'thinking'
   | 'talking'
+  | 'hold_file'
 
 export type PetDanceId = 'shakeit' | 'mmd1' | 'robot' | 'walk' | 'procedural'
 
@@ -280,6 +281,8 @@ export interface PetConfig {
   aiSystemPrompt: string
   aiTemperature: number
   aiMaxHistory: number
+  /** Allow desktop pet AI chat to call enabled internal ToolBox MCP plugin tools */
+  mcpEnabled: boolean
   scale: number
   shaderMode: PetShaderMode
   defaultDance: PetDanceId
@@ -308,11 +311,13 @@ export interface PetCommandEvent {
     | 'say'
     | 'trigger-reminder'
     | 'reset-position'
+    | 'drop-files'
   anim?: PetAnimState
   dance?: PetDanceId
   expression?: PetExpressionId
   text?: string
   durationMs?: number
+  filePaths?: string[]
 }
 
 export interface PetCursorEvent {
@@ -321,6 +326,25 @@ export interface PetCursorEvent {
   winW: number
   winH: number
   inside: boolean
+}
+
+export interface PetDroppedFileInfo {
+  path: string
+  name: string
+  ext: string
+  sizeBytes: number
+  isDirectory: boolean
+  /** Optional short UTF-8 preview for small text/code/json files */
+  previewText?: string
+}
+
+export interface PetMcpToolCallResult {
+  ok: boolean
+  text: string
+  error?: string
+  toolTitle?: string
+  pluginName?: string
+  durationMs: number
 }
 
 export interface McpServerConfig {
@@ -979,11 +1003,18 @@ export interface ToolboxAPI {
     sendCommand: (command: PetCommandEvent) => Promise<boolean>
     resetPosition: () => Promise<PetSnapshot>
     setIgnoreMouseEvents: (ignore: boolean) => void
+    notifyPointerHeartbeat: () => void
     setOverlayActive: (active: boolean) => void
     startDrag: () => void
     moveDrag: () => void
     endDrag: () => void
-    openMainSettings: (tab?: 'pet' | 'ai') => Promise<void>
+    inspectDroppedFiles: (filePaths: string[]) => Promise<PetDroppedFileInfo[]>
+    listMcpTools: () => Promise<McpExposedToolInfo[]>
+    callMcpTool: (
+      exposedName: string,
+      args?: Record<string, unknown>
+    ) => Promise<PetMcpToolCallResult>
+    openMainSettings: (tab?: 'pet' | 'ai' | 'mcp') => Promise<void>
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void
     onCommand: (listener: (command: PetCommandEvent) => void) => () => void
     onCursor: (listener: (cursor: PetCursorEvent) => void) => () => void

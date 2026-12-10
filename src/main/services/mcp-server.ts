@@ -8,6 +8,7 @@ import type {
   McpExposedToolInfo,
   McpServerConfig,
   McpServerSnapshot,
+  PetMcpToolCallResult,
   PluginManifest,
   PluginMcpToolManifest
 } from '@shared/types'
@@ -1040,6 +1041,59 @@ export async function testMcpTool(
     durationMs: res.durationMs,
     content: res.content,
     error: res.error
+  }
+}
+
+export async function listEnabledInternalMcpTools(): Promise<McpExposedToolInfo[]> {
+  if (getCachedExternalPlugins().length === 0) {
+    await scanExternalPlugins()
+  }
+  return resolveAllDeclaredTools()
+    .map((e) => e.info)
+    .filter((info) => info.enabled)
+}
+
+export async function callInternalMcpTool(
+  exposedName: string,
+  args: Record<string, unknown> = {},
+  clientName = '桌面宠物 (曼波)'
+): Promise<PetMcpToolCallResult> {
+  if (getCachedExternalPlugins().length === 0) {
+    await scanExternalPlugins()
+  }
+  const entry = resolveAllDeclaredTools().find((e) => e.info.exposedName === exposedName)
+  if (!entry) {
+    return { ok: false, text: '', error: `未找到 MCP 工具: ${exposedName}`, durationMs: 0 }
+  }
+  if (!entry.info.enabled) {
+    return {
+      ok: false,
+      text: '',
+      error: `工具「${entry.info.pluginName} · ${entry.info.title}」未在 ToolBox MCP 设置中启用，请先前往「设置 → MCP 服务」勾选放行`,
+      toolTitle: entry.info.title,
+      pluginName: entry.info.pluginName,
+      durationMs: 0
+    }
+  }
+  const res = await executeResolvedTool(entry, args, clientName)
+  const textParts = (res.content ?? [])
+    .map((item) => {
+      if (item && typeof item === 'object' && 'type' in item) {
+        const obj = item as { type?: string; text?: string; mimeType?: string }
+        if (obj.type === 'text' && typeof obj.text === 'string') return obj.text
+        if (obj.type === 'image') return `[返回图片: ${obj.mimeType || 'image/png'}]`
+      }
+      return ''
+    })
+    .filter(Boolean)
+
+  return {
+    ok: res.ok,
+    text: textParts.join('\n').trim() || (res.ok ? '执行成功' : res.error || '执行失败'),
+    error: res.error,
+    toolTitle: entry.info.title,
+    pluginName: entry.info.pluginName,
+    durationMs: res.durationMs
   }
 }
 

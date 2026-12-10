@@ -406,6 +406,8 @@ export function buildActionPose(
       return buildThinkingPose(t, out)
     case 'talking':
       return buildTalkingPose(t, out)
+    case 'hold_file':
+      return buildHoldFilePose(t, out)
   }
 }
 
@@ -873,5 +875,41 @@ function buildTalkingPose(t: number, out: PoseTargets): PoseMoodOutput {
     earExcitement: 0.35,
     fingerCurlL: 0.18,
     fingerCurlR: 0.18
+  }
+}
+
+/**
+ * Adorable two-handed cradling pose: Manbo lifts both forearms forward with palms cupped
+ * upward right in front of her chest to hold the dropped file and eagerly ask what to do!
+ */
+function buildHoldFilePose(t: number, out: PoseTargets): PoseMoodOutput {
+  const breath = Math.sin(t * 2.4)
+  const sway = Math.sin(t * 1.45)
+
+  setB(out, 'Hip', 1.5, sway * 2.6, sway * 1.8)
+  setB(out, 'Waist', -1.8 - breath * 0.9, -sway * 1.8, -sway * 1.2)
+  setB(out, 'Chest', -2.5 - breath * 1.2, -sway * 1.8, -sway * 1.0)
+  setB(out, 'Neck', -1.0, sway * 1.8, 1.5)
+  setB(out, 'Head', -2.5 + breath * 1.4, sway * 4.0, 5.5 + sway * 2.5)
+
+  // Both arms sweep forward at chest/waist height so her cupped hands visibly cradle the 3D file
+  // without blocking her face or starry eyes!
+  const liftWave = breath * 2.2
+  setArm(out, 'L', 56 - liftWave, 42, 22, 28 + breath * 2, 2, 18, 5)
+  setArm(out, 'R', 56 - liftWave, 42, -22, 28 + breath * 2, 2, 18, 5)
+
+  // Stable proud little stance
+  setLeg(out, 'L', 2, 3.5, 6, 4 + Math.max(0, -breath) * 2, -2)
+  setLeg(out, 'R', -1, 3.5, 6, 4 + Math.max(0, breath) * 2, -2)
+
+  return {
+    ...DEFAULT_MOOD,
+    wholeBodyY: breath * 0.01 + 0.006,
+    skirtFlare: 0.16,
+    sitSkirtLift: 0,
+    earPerk: 0.58 + breath * 0.1,
+    earExcitement: 0.28,
+    fingerCurlL: 0.14,
+    fingerCurlR: 0.14
   }
 }

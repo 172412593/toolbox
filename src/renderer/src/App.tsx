@@ -388,6 +388,8 @@ export default function App() {
             setActiveView({ kind: 'settings', tab: 'pet' })
           } else if (ev.bindingId === 'pet_open_settings_ai') {
             setActiveView({ kind: 'settings', tab: 'ai' })
+          } else if (ev.bindingId === 'pet_open_settings_mcp') {
+            setActiveView({ kind: 'settings', tab: 'mcp' })
           } else {
             setActiveView({ kind: 'settings' })
           }

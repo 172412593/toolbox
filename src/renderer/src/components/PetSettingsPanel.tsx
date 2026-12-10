@@ -6,12 +6,14 @@ import {
   MessageCircle,
   Music,
   Palette,
+  PlugZap,
   RotateCcw,
   Sliders,
   Sparkles
 } from 'lucide-react'
 import type {
   AiConfigSnapshot,
+  McpServerSnapshot,
   PetAnimState,
   PetConfig,
   PetDanceId,
@@ -25,7 +27,9 @@ import { Button, Card, DropdownSelect, Input, SegmentedControl, ToggleSwitch } f
 interface PetSettingsPanelProps {
   snapshot: PetSnapshot | null
   aiConfig: AiConfigSnapshot | null
+  mcpSnapshot: McpServerSnapshot | null
   onOpenAiSettings: () => void
+  onOpenMcpSettings: () => void
 }
 
 const DEFAULT_PROMPT =
@@ -69,7 +73,9 @@ const DANCE_CHOICES: { value: PetDanceId; label: string; description: string }[]
 export function PetSettingsPanel({
   snapshot,
   aiConfig,
-  onOpenAiSettings
+  mcpSnapshot,
+  onOpenAiSettings,
+  onOpenMcpSettings
 }: PetSettingsPanelProps) {
   const cfg = snapshot?.config ?? null
 
@@ -198,8 +204,8 @@ export function PetSettingsPanel({
                 )}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-2)]">
-                移植自 manbo-pet 的 WebGL / Three.js 3D 桌宠：支持原神卡通描边、12 种骨骼动作与 4 套
-                MMD 舞蹈、双击 AI 聊天、空白区域全透明穿透不挡操作。
+                移植自 manbo-pet 的 WebGL / Three.js 3D 桌宠：支持原神卡通描边、13 套原画表情、多种舞蹈、双击 AI
+                对话、调用系统内部 MCP 工具，并支持直接拖拽本地文件给曼波双手捧住处理。
               </p>
             </div>
           </div>
@@ -266,7 +272,7 @@ export function PetSettingsPanel({
               召回右下角
             </Button>
             <span className="ml-auto hidden font-mono text-[10.5px] text-[var(--text-3)] md:inline">
-              单击互动 · 拖动移动 · 双击聊天 · 右键菜单
+              单击互动 · 拖动移动 · 双击聊天 · 拖入文件捧住 · 右键菜单
             </span>
           </div>
         )}
@@ -383,6 +389,59 @@ export function PetSettingsPanel({
             >
               保存人设提示词
             </Button>
+          </div>
+        </div>
+
+        {/* Internal MCP Integration & File Drop */}
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--code-bg)] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div
+                className={cn(
+                  'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
+                  cfg.mcpEnabled
+                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                    : 'border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-3)]'
+                )}
+              >
+                <PlugZap className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-1)]">
+                    允许曼波调用 ToolBox 内部 MCP 工具
+                  </span>
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 font-mono text-[10px]',
+                      cfg.mcpEnabled && (mcpSnapshot?.enabledToolsCount ?? 0) > 0
+                        ? 'bg-emerald-500/15 text-emerald-500'
+                        : 'bg-[var(--surface-2)] text-[var(--text-3)]'
+                    )}
+                  >
+                    已放行 {mcpSnapshot?.enabledToolsCount ?? 0} / {mcpSnapshot?.totalToolsCount ?? 0} 项工具
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-3)]">
+                  开启后曼波聊天可直接调用「设置 → MCP 服务」中已勾选放行的插件工具（内部直连，无需开启外部 HTTP 监听）。把本地文件直接拖给曼波，她会双手捧住文件并主动询问如何处理。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              <Button size="xs" variant="secondary" onClick={onOpenMcpSettings}>
+                管理 MCP 权限
+              </Button>
+              <ToggleSwitch
+                checked={cfg.mcpEnabled}
+                onChange={(checked) =>
+                  void patchConfig(
+                    { mcpEnabled: checked },
+                    checked ? '已允许曼波调用内部 MCP 工具' : '已关闭曼波内部 MCP 调用'
+                  )
+                }
+              />
+            </div>
           </div>
         </div>
       </Card>

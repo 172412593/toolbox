@@ -589,7 +589,9 @@ export function SettingsView({
         <PetSettingsPanel
           snapshot={petSnapshot}
           aiConfig={aiConfig}
+          mcpSnapshot={mcpSnapshot}
           onOpenAiSettings={() => setActiveTab('ai')}
+          onOpenMcpSettings={() => setActiveTab('mcp')}
         />
       )}
 

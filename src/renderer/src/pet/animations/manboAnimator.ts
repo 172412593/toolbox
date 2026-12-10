@@ -39,7 +39,8 @@ const ANIM_PROPS: Record<PetAnimState, AnimProps> = {
   hurt: { defaultSpeed: 1.0, transitionDuration: 0.12, defaultLoop: false, oneShotDuration: 1.15 },
   sleep: { defaultSpeed: 0.7, transitionDuration: 0.80, defaultLoop: true, oneShotDuration: 0 },
   thinking: { defaultSpeed: 0.95, transitionDuration: 0.35, defaultLoop: true, oneShotDuration: 0 },
-  talking: { defaultSpeed: 1.05, transitionDuration: 0.26, defaultLoop: true, oneShotDuration: 0 }
+  talking: { defaultSpeed: 1.05, transitionDuration: 0.26, defaultLoop: true, oneShotDuration: 0 },
+  hold_file: { defaultSpeed: 1.0, transitionDuration: 0.26, defaultLoop: true, oneShotDuration: 0 }
 }
 
 /**
@@ -424,6 +425,8 @@ export class ManboAnimator {
         return 'thinking'
       case 'talking':
         return 'normal'
+      case 'hold_file':
+        return this.localTime < 2.2 ? 'starry' : 'smile'
       case 'hurt':
         return this.localTime < 0.45 ? 'surprised' : 'cry'
       case 'run':

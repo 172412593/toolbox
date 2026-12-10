@@ -119,6 +119,181 @@ body,
   z-index: 30;
 }
 
+.pet-chat-panel.has-held-files {
+  top: 4px;
+  height: 248px;
+}
+
+/* File Drop Catch Overlay */
+.pet-drop-overlay {
+  position: absolute;
+  inset: 14px;
+  border-radius: 20px;
+  border: 2px dashed rgba(251, 191, 36, 0.85);
+  background: radial-gradient(circle at 50% 65%, rgba(245, 158, 11, 0.2), rgba(16, 16, 22, 0.34));
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 28px;
+  pointer-events: none;
+  z-index: 40;
+  animation: pet-pop 0.14s ease-out;
+}
+
+.pet-drop-pill {
+  padding: 7px 14px;
+  border-radius: 99px;
+  background: rgba(16, 16, 22, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.pet-mcp-pill {
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(14, 165, 233, 0.13);
+  color: #7dd3fc;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.pet-mcp-pill:hover {
+  background: rgba(14, 165, 233, 0.24);
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+.pet-mcp-pill.empty {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #a1a1aa;
+}
+
+/* Held Files Context Strip inside Chat Panel */
+.pet-held-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
+  border-top: 1px solid rgba(251, 191, 36, 0.24);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.12), rgba(245, 158, 11, 0.05));
+  flex-shrink: 0;
+}
+
+.pet-held-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pet-held-info {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: #fde68a;
+}
+
+.pet-held-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 190px;
+}
+
+.pet-held-meta {
+  font-size: 10px;
+  color: rgba(253, 230, 138, 0.72);
+  flex-shrink: 0;
+}
+
+.pet-held-release {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #d4d4d8;
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pet-held-release:hover {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.pet-held-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+
+.pet-held-chips::-webkit-scrollbar {
+  height: 3px;
+}
+.pet-held-chips::-webkit-scrollbar-thumb {
+  background: rgba(251, 191, 36, 0.35);
+  border-radius: 99px;
+}
+
+.pet-held-chip {
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fef3c7;
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pet-held-chip:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: rgba(251, 191, 36, 0.7);
+}
+
+.pet-held-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pet-msg-attached {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.82;
+  margin-bottom: 3px;
+}
+
+.pet-tool-status {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
 .pet-chat-head {
   display: flex;
   align-items: center;
