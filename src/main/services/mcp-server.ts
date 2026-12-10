@@ -14,6 +14,12 @@ import type {
   PluginManifest,
   PluginMcpToolManifest
 } from '@shared/types'
+import {
+  copyClipboardItem,
+  copyPlainTextAndRecord,
+  getClipboardSnapshot,
+  searchClipboardHistory
+} from './clipboard-service'
 import { getCachedExternalPlugins, runExternalPlugin, scanExternalPlugins } from './external-plugins'
 import { cancelRun } from './python-runner'
 
@@ -28,6 +34,155 @@ interface ResolvedToolEntry {
   info: McpExposedToolInfo
   plugin: PluginManifest
   tool: PluginMcpToolManifest
+  nativeHandler?: (args: Record<string, unknown>) => Promise<unknown> | unknown
+}
+
+const BUILTIN_CLIPBOARD_PLUGIN: PluginManifest = {
+  id: 'clipboard-history',
+  name: '剪贴板历史',
+  description: '内置 200MB 内存热队列剪贴板历史，支持文本/代码/图片/多文件检索与回填',
+  version: '1.0.0',
+  category: 'utility',
+  runtime: 'node',
+  icon: 'ClipboardList',
+  keywords: ['clipboard', '剪贴板']
+}
+
+function createBuiltinClipboardMcpTools(): Array<{
+  tool: PluginMcpToolManifest
+  handler: (args: Record<string, unknown>) => Promise<unknown> | unknown
+}> {
+  const formatEntry = (
+    item: ReturnType<typeof searchClipboardHistory>[number],
+    includeFullText: boolean
+  ) => ({
+    id: item.id,
+    kind: item.kind,
+    pinned: item.pinned,
+    updatedAt: new Date(item.updatedAt).toISOString(),
+    copyCount: item.copyCount,
+    preview: item.preview,
+    text: includeFullText ? item.text?.slice(0, 6000) : item.text?.slice(0, 500),
+    imageWidth: item.imageWidth,
+    imageHeight: item.imageHeight,
+    imageFilePath: item.imageFilePath,
+    files: item.files?.map((f) => ({
+      path: f.path,
+      name: f.name,
+      sizeBytes: f.sizeBytes,
+      isDirectory: f.isDirectory,
+      hasSnapshot: f.hasSnapshot
+    }))
+  })
+
+  return [
+    {
+      tool: {
+        name: 'list_recent',
+        title: '查看最近剪贴板历史',
+        description:
+          '读取用户最近复制过的文本、代码、链接、截图路径或文件列表（可用于回答“刚才复制了什么/帮我分析刚才复制的报错或图片”）',
+        readOnly: true,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['all', 'pinned', 'text', 'code', 'url', 'color', 'image', 'files'],
+              description: '按类型过滤，默认 all'
+            },
+            limit: {
+              type: 'number',
+              description: '返回条数（1~30，默认 10）'
+            }
+          }
+        }
+      },
+      handler: (args) => {
+        const kind = (typeof args.kind === 'string' ? args.kind : 'all') as
+          | 'all'
+          | 'pinned'
+          | 'text'
+          | 'code'
+          | 'url'
+          | 'color'
+          | 'image'
+          | 'files'
+        const limit = Math.max(1, Math.min(30, Math.floor(Number(args.limit) || 10)))
+        const snap = getClipboardSnapshot()
+        const rows = searchClipboardHistory({ kind, limit })
+        return {
+          totalItems: snap.items.length,
+          usedMemoryMB: Number((snap.totalMemoryBytes / 1024 / 1024).toFixed(2)),
+          maxMemoryMB: snap.config.maxMemoryMB,
+          items: rows.map((r) => formatEntry(r, limit <= 5))
+        }
+      }
+    },
+    {
+      tool: {
+        name: 'search',
+        title: '搜索剪贴板历史',
+        description: '按关键词搜索剪贴板历史记录并返回完整内容或文件路径',
+        readOnly: true,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '搜索关键词' },
+            kind: {
+              type: 'string',
+              enum: ['all', 'pinned', 'text', 'code', 'url', 'color', 'image', 'files']
+            },
+            limit: { type: 'number', description: '返回条数（默认 10）' }
+          },
+          required: ['query']
+        }
+      },
+      handler: (args) => {
+        const query = String(args.query || '').trim()
+        const kind = (typeof args.kind === 'string' ? args.kind : 'all') as
+          | 'all'
+          | 'pinned'
+          | 'text'
+          | 'code'
+          | 'url'
+          | 'color'
+          | 'image'
+          | 'files'
+        const limit = Math.max(1, Math.min(30, Math.floor(Number(args.limit) || 10)))
+        const rows = searchClipboardHistory({ query, kind, limit })
+        return {
+          query,
+          count: rows.length,
+          items: rows.map((r) => formatEntry(r, true))
+        }
+      }
+    },
+    {
+      tool: {
+        name: 'copy_item',
+        title: '回填或写入剪贴板',
+        description: '将指定历史记录 ID（或新文本）写入系统剪贴板供用户直接粘贴',
+        readOnly: false,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '历史记录 ID（与 text 二选一）' },
+            text: { type: 'string', description: '直接写入系统剪贴板的新文本' }
+          }
+        }
+      },
+      handler: async (args) => {
+        if (typeof args.id === 'string' && args.id.trim()) {
+          return await copyClipboardItem(args.id.trim())
+        }
+        if (typeof args.text === 'string' && args.text.length > 0) {
+          return copyPlainTextAndRecord(args.text)
+        }
+        return { ok: false, error: '请提供 id 或 text 参数' }
+      }
+    }
+  ]
 }
 
 interface McpSession {
@@ -156,6 +311,42 @@ function resolveAllDeclaredTools(): ResolvedToolEntry[] {
   const plugins = getCachedExternalPlugins()
   const usedNames = new Set<string>()
   const entries: ResolvedToolEntry[] = []
+
+  // Built-in native clipboard history MCP tools
+  for (const builtin of createBuiltinClipboardMcpTools()) {
+    const exposedName = buildExposedToolName(
+      BUILTIN_CLIPBOARD_PLUGIN.id,
+      builtin.tool.name,
+      usedNames
+    )
+    const readOnly = Boolean(builtin.tool.readOnly)
+    const destructive = Boolean(builtin.tool.destructive)
+    const defaultEnabled = readOnly && !destructive
+    const override = cfg.toolOverrides[exposedName]
+    const enabled = typeof override === 'boolean' ? override : defaultEnabled
+    entries.push({
+      plugin: BUILTIN_CLIPBOARD_PLUGIN,
+      tool: builtin.tool,
+      nativeHandler: builtin.handler,
+      info: {
+        exposedName,
+        toolName: builtin.tool.name,
+        pluginId: BUILTIN_CLIPBOARD_PLUGIN.id,
+        pluginName: BUILTIN_CLIPBOARD_PLUGIN.name,
+        pluginIcon: BUILTIN_CLIPBOARD_PLUGIN.icon,
+        pluginRuntime: BUILTIN_CLIPBOARD_PLUGIN.runtime,
+        title: builtin.tool.title || builtin.tool.name,
+        description: builtin.tool.description,
+        inputSchema: builtin.tool.inputSchema ?? { type: 'object', properties: {} },
+        readOnly,
+        destructive,
+        requireConfirmation: false,
+        timeoutMs: 15_000,
+        enabled,
+        defaultEnabled
+      }
+    })
+  }
 
   for (const plugin of plugins) {
     if (!plugin.mcpTools || plugin.mcpTools.length === 0) continue
@@ -556,6 +747,26 @@ async function executeResolvedTool(
         }
         mergedInput.__mcpConfirmed = true
       }
+    }
+
+    if (entry.nativeHandler) {
+      const nativeResult = await entry.nativeHandler(args)
+      const durationMs = Date.now() - startTime
+      const content = formatResultAsMcpContent(nativeResult, '')
+      const firstText = content.find((c) => c.type === 'text' && typeof c.text === 'string')?.text
+      pushLog({
+        id: runId,
+        timestamp: Date.now(),
+        exposedName: entry.info.exposedName,
+        pluginId: entry.plugin.id,
+        pluginName: entry.plugin.name,
+        ok: true,
+        durationMs,
+        argsSummary: summarizeValue(args),
+        resultSummary: summarizeValue(firstText ?? nativeResult ?? 'OK'),
+        clientName
+      })
+      return { ok: true, durationMs, content }
     }
 
     const runPromise = runExternalPlugin(

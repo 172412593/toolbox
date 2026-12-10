@@ -13,6 +13,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { registerIpcHandlers } from './ipc'
+import { disposeClipboardService } from './services/clipboard-service'
 import { getExternalPluginDirById } from './services/external-plugins'
 import { disposeHotkeyService } from './services/hotkey-service'
 import { disposeMcpService } from './services/mcp-server'
@@ -650,11 +651,30 @@ if (gotSingleInstanceLock) {
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
     try {
       const pending = consumePendingCaptureSource()
-      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] })
-      const matched =
-        (pending?.sourceId ? sources.find((s) => s.id === pending.sourceId) : undefined) ??
-        sources.find((s) => s.id.startsWith('screen:')) ??
-        sources[0]
+      const preferredTypes: ('screen' | 'window')[] = pending?.sourceId?.startsWith('screen:')
+        ? ['screen']
+        : pending?.sourceId?.startsWith('window:')
+          ? ['window']
+          : ['screen', 'window']
+
+      // Skip thumbnail & icon rendering here: we only need source IDs to match the selected target
+      let sources = await desktopCapturer.getSources({
+        types: preferredTypes,
+        thumbnailSize: { width: 0, height: 0 },
+        fetchWindowIcons: false
+      })
+      let matched = pending?.sourceId ? sources.find((s) => s.id === pending.sourceId) : undefined
+
+      if (!matched && preferredTypes.length === 1) {
+        sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 0, height: 0 },
+          fetchWindowIcons: false
+        })
+        matched = pending?.sourceId ? sources.find((s) => s.id === pending.sourceId) : undefined
+      }
+
+      matched = matched ?? sources.find((s) => s.id.startsWith('screen:')) ?? sources[0]
 
       if (!matched) {
         callback(null)
@@ -701,6 +721,7 @@ app.on('will-quit', () => {
   }
   disposeAllActiveRuns()
   disposeAllMediaJobs()
+  disposeClipboardService()
   disposePetService()
   disposeHotkeyService()
   void disposeMcpService()

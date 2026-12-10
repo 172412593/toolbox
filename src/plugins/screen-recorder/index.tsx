@@ -107,6 +107,9 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
   const audioCtxRef = useRef<AudioContext | null>(null)
   const rafRef = useRef<number | null>(null)
   const timerRef = useRef<number | null>(null)
+  const countdownTimerRef = useRef<number | null>(null)
+  const countdownTokenRef = useRef(0)
+  const preparedCaptureRef = useRef<PreparedCapture | null>(null)
   const elapsedRef = useRef(0)
   const exportRunIdRef = useRef<string | null>(null)
 
@@ -149,6 +152,15 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
     })
     return () => {
       off()
+      countdownTokenRef.current += 1
+      if (countdownTimerRef.current) {
+        window.clearInterval(countdownTimerRef.current)
+        countdownTimerRef.current = null
+      }
+      if (preparedCaptureRef.current) {
+        disposePrepared(preparedCaptureRef.current)
+        preparedCaptureRef.current = null
+      }
       cleanupStreams()
       clips.forEach((c) => URL.revokeObjectURL(c.url))
     }
@@ -184,6 +196,190 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
     }
   }, [status, liveStream])
 
+  interface PreparedCapture {
+    displayStream: MediaStream
+    streamsToStop: MediaStream[]
+    audioCtx: AudioContext | null
+    analyser: AnalyserNode | null
+    recorder: MediaRecorder
+    mimeType: string
+    micFailed: boolean
+  }
+
+  const disposePrepared = (prep: PreparedCapture) => {
+    prep.streamsToStop.forEach((s) => s.getTracks().forEach((t) => t.stop()))
+    if (prep.audioCtx) {
+      prep.audioCtx.close().catch(() => undefined)
+    }
+  }
+
+  const prepareCaptureSession = async (targetSourceId: string): Promise<PreparedCapture> => {
+    const localStreams: MediaStream[] = []
+    let audioCtx: AudioContext | null = null
+    let micFailed = false
+
+    try {
+      const displayPromise = window.toolbox.media
+        .selectCaptureSource({
+          sourceId: targetSourceId,
+          includeSystemAudio
+        })
+        .then(() =>
+          navigator.mediaDevices.getDisplayMedia({
+            video: {
+              frameRate: { ideal: Number(fps), max: Number(fps) }
+            },
+            audio: includeSystemAudio
+          })
+        )
+
+      const micPromise: Promise<MediaStream | null> = includeMic
+        ? navigator.mediaDevices
+            .getUserMedia({
+              audio: {
+                deviceId: selectedMicId ? { exact: selectedMicId } : undefined,
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+              },
+              video: false
+            })
+            .then((stream) => {
+              refreshMics()
+              return stream
+            })
+            .catch(() => {
+              micFailed = true
+              return null
+            })
+        : Promise.resolve(null)
+
+      const [displayStream, micStream] = await Promise.all([displayPromise, micPromise])
+      localStreams.push(displayStream)
+      if (micStream) localStreams.push(micStream)
+
+      const combinedTracks: MediaStreamTrack[] = [...displayStream.getVideoTracks()]
+      const sysAudioTracks = displayStream.getAudioTracks()
+      const micAudioTracks = micStream ? micStream.getAudioTracks() : []
+      let analyser: AnalyserNode | null = null
+
+      if (sysAudioTracks.length > 0 || micAudioTracks.length > 0) {
+        audioCtx = new AudioContext()
+        const dest = audioCtx.createMediaStreamDestination()
+        analyser = audioCtx.createAnalyser()
+        analyser.fftSize = 256
+
+        if (sysAudioTracks.length > 0) {
+          const sysNode = audioCtx.createMediaStreamSource(new MediaStream(sysAudioTracks))
+          sysNode.connect(dest)
+          sysNode.connect(analyser)
+        }
+        if (micAudioTracks.length > 0) {
+          const micNode = audioCtx.createMediaStreamSource(new MediaStream(micAudioTracks))
+          micNode.connect(dest)
+          micNode.connect(analyser)
+        }
+
+        combinedTracks.push(...dest.stream.getAudioTracks())
+      }
+
+      const finalStream = new MediaStream(combinedTracks)
+      const mimeType = pickSupportedMime()
+      const recorder = new MediaRecorder(finalStream, {
+        mimeType,
+        videoBitsPerSecond: Number(bitrate)
+      })
+
+      return {
+        displayStream,
+        streamsToStop: localStreams,
+        audioCtx,
+        analyser,
+        recorder,
+        mimeType,
+        micFailed
+      }
+    } catch (err) {
+      localStreams.forEach((s) => s.getTracks().forEach((t) => t.stop()))
+      if (audioCtx) audioCtx.close().catch(() => undefined)
+      throw err
+    }
+  }
+
+  const activatePreparedCapture = (prep: PreparedCapture) => {
+    streamsToStopRef.current = prep.streamsToStop
+    audioCtxRef.current = prep.audioCtx
+
+    if (prep.micFailed) {
+      setFeedback({ kind: 'err', text: '麦克风权限获取失败，已仅录制屏幕画面' })
+    }
+
+    if (prep.analyser) {
+      const analyser = prep.analyser
+      const data = new Uint8Array(analyser.frequencyBinCount)
+      const tickMeter = () => {
+        analyser.getByteFrequencyData(data)
+        let sum = 0
+        for (let i = 0; i < data.length; i++) sum += data[i]
+        setAudioLevel(Math.min(100, Math.round((sum / data.length / 180) * 100)))
+        rafRef.current = requestAnimationFrame(tickMeter)
+      }
+      rafRef.current = requestAnimationFrame(tickMeter)
+    }
+
+    const { recorder, mimeType, displayStream } = prep
+    chunksRef.current = []
+    setLiveBytes(0)
+    elapsedRef.current = 0
+    setElapsedSec(0)
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        chunksRef.current.push(ev.data)
+        setLiveBytes((prev) => prev + ev.data.size)
+      }
+    }
+
+    recorder.onstop = () => {
+      const blob = new Blob(chunksRef.current, { type: mimeType })
+      const url = URL.createObjectURL(blob)
+      const now = new Date()
+      const tag = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`
+      const clip: RecordedClip = {
+        id: `clip_${Date.now()}`,
+        name: `录屏_${tag}`,
+        createdAt: now.toLocaleTimeString('zh-CN', { hour12: false }),
+        durationSec: elapsedRef.current,
+        sizeBytes: blob.size,
+        blob,
+        url
+      }
+      setClips((prev) => [clip, ...prev])
+      setActiveClipId(clip.id)
+      setStatus('idle')
+      cleanupStreams()
+    }
+
+    // Stop recording cleanly if user closes the captured window
+    displayStream.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop()
+      }
+    })
+
+    recorderRef.current = recorder
+    recorder.start(500)
+    setLiveStream(displayStream)
+    setStatus('recording')
+
+    timerRef.current = window.setInterval(() => {
+      if (recorderRef.current?.state === 'recording') {
+        elapsedRef.current += 0.1
+        setElapsedSec(elapsedRef.current)
+      }
+    }, 100)
+  }
+
   const startCaptureNow = async (overrideSourceId?: string) => {
     const targetSourceId = overrideSourceId || selectedSourceId
     if (!targetSourceId) {
@@ -194,130 +390,8 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
     setActiveClipId(null)
 
     try {
-      await window.toolbox.media.selectCaptureSource({
-        sourceId: targetSourceId,
-        includeSystemAudio
-      })
-
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate: { ideal: Number(fps), max: Number(fps) }
-        },
-        audio: includeSystemAudio
-      })
-      streamsToStopRef.current.push(displayStream)
-
-      let micStream: MediaStream | null = null
-      if (includeMic) {
-        try {
-          micStream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              deviceId: selectedMicId ? { exact: selectedMicId } : undefined,
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true
-            },
-            video: false
-          })
-          streamsToStopRef.current.push(micStream)
-          refreshMics()
-        } catch {
-          setFeedback({ kind: 'err', text: '麦克风权限获取失败，已仅录制屏幕画面' })
-        }
-      }
-
-      const combinedTracks: MediaStreamTrack[] = [...displayStream.getVideoTracks()]
-      const sysAudioTracks = displayStream.getAudioTracks()
-      const micAudioTracks = micStream ? micStream.getAudioTracks() : []
-
-      if (sysAudioTracks.length > 0 || micAudioTracks.length > 0) {
-        const ctx = new AudioContext()
-        audioCtxRef.current = ctx
-        const dest = ctx.createMediaStreamDestination()
-        const analyser = ctx.createAnalyser()
-        analyser.fftSize = 256
-
-        if (sysAudioTracks.length > 0) {
-          const sysNode = ctx.createMediaStreamSource(new MediaStream(sysAudioTracks))
-          sysNode.connect(dest)
-          sysNode.connect(analyser)
-        }
-        if (micAudioTracks.length > 0) {
-          const micNode = ctx.createMediaStreamSource(new MediaStream(micAudioTracks))
-          micNode.connect(dest)
-          micNode.connect(analyser)
-        }
-
-        combinedTracks.push(...dest.stream.getAudioTracks())
-
-        const data = new Uint8Array(analyser.frequencyBinCount)
-        const tickMeter = () => {
-          analyser.getByteFrequencyData(data)
-          let sum = 0
-          for (let i = 0; i < data.length; i++) sum += data[i]
-          setAudioLevel(Math.min(100, Math.round((sum / data.length / 180) * 100)))
-          rafRef.current = requestAnimationFrame(tickMeter)
-        }
-        rafRef.current = requestAnimationFrame(tickMeter)
-      }
-
-      const finalStream = new MediaStream(combinedTracks)
-      const mimeType = pickSupportedMime()
-      const recorder = new MediaRecorder(finalStream, {
-        mimeType,
-        videoBitsPerSecond: Number(bitrate)
-      })
-
-      chunksRef.current = []
-      setLiveBytes(0)
-      elapsedRef.current = 0
-      setElapsedSec(0)
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunksRef.current.push(ev.data)
-          setLiveBytes((prev) => prev + ev.data.size)
-        }
-      }
-
-      recorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: mimeType })
-        const url = URL.createObjectURL(blob)
-        const now = new Date()
-        const tag = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`
-        const clip: RecordedClip = {
-          id: `clip_${Date.now()}`,
-          name: `录屏_${tag}`,
-          createdAt: now.toLocaleTimeString('zh-CN', { hour12: false }),
-          durationSec: elapsedRef.current,
-          sizeBytes: blob.size,
-          blob,
-          url
-        }
-        setClips((prev) => [clip, ...prev])
-        setActiveClipId(clip.id)
-        setStatus('idle')
-        cleanupStreams()
-      }
-
-      // Stop recording cleanly if user closes the captured window
-      displayStream.getVideoTracks()[0]?.addEventListener('ended', () => {
-        if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-          recorderRef.current.stop()
-        }
-      })
-
-      recorderRef.current = recorder
-      recorder.start(500)
-      setLiveStream(displayStream)
-      setStatus('recording')
-
-      timerRef.current = window.setInterval(() => {
-        if (recorderRef.current?.state === 'recording') {
-          elapsedRef.current += 0.1
-          setElapsedSec(elapsedRef.current)
-        }
-      }, 100)
+      const prepared = await prepareCaptureSession(targetSourceId)
+      activatePreparedCapture(prepared)
     } catch (err) {
       cleanupStreams()
       setStatus('idle')
@@ -328,23 +402,97 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
     }
   }
 
+  const cancelCountdown = () => {
+    countdownTokenRef.current += 1
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current)
+      countdownTimerRef.current = null
+    }
+    if (preparedCaptureRef.current) {
+      disposePrepared(preparedCaptureRef.current)
+      preparedCaptureRef.current = null
+    }
+    setCountdown(null)
+  }
+
   const handleStartClick = () => {
     if (!selectedSourceId) {
       setFeedback({ kind: 'err', text: '请先选择要录制的屏幕或窗口' })
       return
     }
     if (!useCountdown) {
-      startCaptureNow()
+      void startCaptureNow()
       return
     }
+
+    setFeedback(null)
+    setActiveClipId(null)
+    cancelCountdown()
+    const token = countdownTokenRef.current + 1
+    countdownTokenRef.current = token
+
+    // Pre-warm display + mic streams & MediaRecorder IN PARALLEL during the 3-2-1 countdown
+    // so recording starts on the exact millisecond countdown hits 0 with zero post-countdown lag.
+    let prepareError: unknown = null
+    const preparePromise = prepareCaptureSession(selectedSourceId)
+      .then((prep) => {
+        if (countdownTokenRef.current !== token) {
+          disposePrepared(prep)
+          return null
+        }
+        preparedCaptureRef.current = prep
+        return prep
+      })
+      .catch((err) => {
+        prepareError = err
+        if (countdownTokenRef.current === token) {
+          if (countdownTimerRef.current) {
+            window.clearInterval(countdownTimerRef.current)
+            countdownTimerRef.current = null
+          }
+          setCountdown(null)
+          setFeedback({
+            kind: 'err',
+            text: err instanceof Error ? err.message : '启动录屏失败'
+          })
+        }
+        return null
+      })
+
     setCountdown(3)
     let left = 3
-    const iv = window.setInterval(() => {
+    countdownTimerRef.current = window.setInterval(() => {
+      if (countdownTokenRef.current !== token) {
+        if (countdownTimerRef.current) {
+          window.clearInterval(countdownTimerRef.current)
+          countdownTimerRef.current = null
+        }
+        return
+      }
       left -= 1
       if (left <= 0) {
-        window.clearInterval(iv)
+        if (countdownTimerRef.current) {
+          window.clearInterval(countdownTimerRef.current)
+          countdownTimerRef.current = null
+        }
         setCountdown(null)
-        startCaptureNow()
+        if (preparedCaptureRef.current) {
+          const ready = preparedCaptureRef.current
+          preparedCaptureRef.current = null
+          activatePreparedCapture(ready)
+        } else if (!prepareError) {
+          void preparePromise.then((ready) => {
+            if (!ready) return
+            if (countdownTokenRef.current !== token) {
+              disposePrepared(ready)
+              return
+            }
+            if (preparedCaptureRef.current === ready) {
+              preparedCaptureRef.current = null
+            }
+            activatePreparedCapture(ready)
+          })
+        }
       } else {
         setCountdown(left)
       }
@@ -374,6 +522,10 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
   const actionHandlerRef = useRef<(actionId: string) => void>(() => undefined)
   actionHandlerRef.current = (actionId: string) => {
     if (actionId === 'toggle-recording') {
+      if (countdown !== null) {
+        cancelCountdown()
+        return
+      }
       if (status !== 'idle') {
         handleStop()
         return
@@ -456,7 +608,15 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
       {countdown !== null && (
         <div className="absolute inset-0 z-40 flex flex-col items-center justify-center rounded-xl bg-black/75 backdrop-blur-xs">
           <div className="font-mono text-7xl font-bold tabular-nums text-white">{countdown}</div>
-          <p className="mt-3 text-xs text-zinc-300">即将开始录制，请切换到目标画面...</p>
+          <p className="mt-3 text-xs text-zinc-300">正在预热采集流，倒计时结束立即开录...</p>
+          <Button
+            size="xs"
+            variant="secondary"
+            className="mt-4"
+            onClick={cancelCountdown}
+          >
+            取消
+          </Button>
         </div>
       )}
 

@@ -5,6 +5,8 @@ import type {
   AiConfigSnapshot,
   AiProfileUpsertInput,
   AudioExtractRequest,
+  ClipboardConfig,
+  ClipboardSnapshot,
   ExternalPluginRunRequest,
   FfmpegFrameRequest,
   FilePickOptions,
@@ -304,6 +306,30 @@ const api: ToolboxAPI = {
       ipcRenderer.on('pet:cursor', wrapped)
       return () => {
         ipcRenderer.removeListener('pet:cursor', wrapped)
+      }
+    }
+  },
+  clipboard: {
+    getSnapshot: () => ipcRenderer.invoke('clipboard:getSnapshot'),
+    updateConfig: (patch: Partial<ClipboardConfig>) =>
+      ipcRenderer.invoke('clipboard:updateConfig', patch),
+    copyItem: (id: string) => ipcRenderer.invoke('clipboard:copyItem', id),
+    togglePin: (id: string) => ipcRenderer.invoke('clipboard:togglePin', id),
+    deleteItem: (id: string) => ipcRenderer.invoke('clipboard:deleteItem', id),
+    clearUnpinned: () => ipcRenderer.invoke('clipboard:clearUnpinned'),
+    clearAll: () => ipcRenderer.invoke('clipboard:clearAll'),
+    getImageDataUrl: (id: string) => ipcRenderer.invoke('clipboard:getImageDataUrl', id),
+    saveImage: (id: string) => ipcRenderer.invoke('clipboard:saveImage', id),
+    restoreFileSnapshot: (id: string, fileIndex: number) =>
+      ipcRenderer.invoke('clipboard:restoreFileSnapshot', id, fileIndex),
+    refreshFileStates: () => ipcRenderer.invoke('clipboard:refreshFileStates'),
+    onChange: (listener: (snapshot: ClipboardSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: ClipboardSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('clipboard:changed', wrapped)
+      return () => {
+        ipcRenderer.removeListener('clipboard:changed', wrapped)
       }
     }
   }

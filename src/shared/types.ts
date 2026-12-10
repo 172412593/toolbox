@@ -437,6 +437,58 @@ export interface PetChatHistoryItem {
   steps?: PetChatHistoryStep[]
 }
 
+export type ClipboardItemKind = 'text' | 'code' | 'url' | 'color' | 'image' | 'files'
+
+export interface ClipboardFileRef {
+  path: string
+  name: string
+  sizeBytes: number
+  isDirectory: boolean
+  exists?: boolean
+  hasSnapshot?: boolean
+  snapshotBytes?: number
+}
+
+export interface ClipboardHistoryEntry {
+  id: string
+  kind: ClipboardItemKind
+  fingerprint: string
+  pinned: boolean
+  createdAt: number
+  updatedAt: number
+  copyCount: number
+  memoryBytes: number
+  preview: string
+  text?: string
+  textTruncated?: boolean
+  charCount?: number
+  lineCount?: number
+  imageWidth?: number
+  imageHeight?: number
+  imageBytes?: number
+  thumbnailDataUrl?: string
+  imageFilePath?: string
+  files?: ClipboardFileRef[]
+}
+
+export interface ClipboardConfig {
+  enabled: boolean
+  paused: boolean
+  maxItems: number
+  maxMemoryMB: number
+  snapshotSmallFiles: boolean
+  maxSnapshotFileMB: number
+}
+
+export interface ClipboardSnapshot {
+  config: ClipboardConfig
+  items: ClipboardHistoryEntry[]
+  totalMemoryBytes: number
+  maxMemoryBytes: number
+  pinnedCount: number
+  countsByKind: Record<ClipboardItemKind, number>
+}
+
 export interface McpServerConfig {
   enabled: boolean
   port: number
@@ -1125,5 +1177,22 @@ export interface ToolboxAPI {
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void
     onCommand: (listener: (command: PetCommandEvent) => void) => () => void
     onCursor: (listener: (cursor: PetCursorEvent) => void) => () => void
+  }
+  clipboard: {
+    getSnapshot: () => Promise<ClipboardSnapshot>
+    updateConfig: (patch: Partial<ClipboardConfig>) => Promise<ClipboardSnapshot>
+    copyItem: (id: string) => Promise<{ ok: boolean; error?: string }>
+    togglePin: (id: string) => Promise<ClipboardSnapshot>
+    deleteItem: (id: string) => Promise<ClipboardSnapshot>
+    clearUnpinned: () => Promise<ClipboardSnapshot>
+    clearAll: () => Promise<ClipboardSnapshot>
+    getImageDataUrl: (id: string) => Promise<string | null>
+    saveImage: (id: string) => Promise<SaveBinaryFileResult>
+    restoreFileSnapshot: (
+      id: string,
+      fileIndex: number
+    ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>
+    refreshFileStates: () => Promise<ClipboardSnapshot>
+    onChange: (listener: (snapshot: ClipboardSnapshot) => void) => () => void
   }
 }

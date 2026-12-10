@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron'
 import type {
   AiConfigSnapshot,
+  ClipboardSnapshot,
   HotkeyTriggerEvent,
   McpServerSnapshot,
   MediaProgressEvent,
@@ -9,12 +10,14 @@ import type {
 } from '@shared/types'
 import { registerAiAndMcpIpc } from './ipc/ai-mcp-ipc'
 import { registerAppIpc } from './ipc/app-ipc'
+import { registerClipboardIpc } from './ipc/clipboard-ipc'
 import { registerHubAndUpdaterIpc } from './ipc/hub-updater-ipc'
 import { registerMediaIpc } from './ipc/media-ipc'
 import { registerPetIpc } from './ipc/pet-ipc'
 import { registerPluginsIpc } from './ipc/plugins-ipc'
 import type { IpcContext } from './ipc/shared'
 import { initAiService } from './services/ai-service'
+import { initClipboardService } from './services/clipboard-service'
 import { initHotkeyService } from './services/hotkey-service'
 import { initMcpService } from './services/mcp-server'
 import { notifyPetAiConfigChanged } from './services/pet-service'
@@ -45,8 +48,12 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     sendToMain('ai:configChanged', snapshot)
     notifyPetAiConfigChanged(snapshot)
   }
+  const emitClipboardChanged = (snapshot: ClipboardSnapshot): void => {
+    sendToMain('clipboard:changed', snapshot)
+  }
 
   initAiService(emitAiConfigChanged)
+  initClipboardService(emitClipboardChanged)
   initAutoUpdater(emitUpdateStatus)
   void initMcpService({
     onStatus: emitMcpStatus,
@@ -61,6 +68,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   }
 
   registerAppIpc(ctx)
+  registerClipboardIpc(ctx)
   registerMediaIpc(ctx)
   registerPluginsIpc(ctx)
   registerHubAndUpdaterIpc()
