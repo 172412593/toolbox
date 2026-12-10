@@ -393,6 +393,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   flex-direction: column;
   gap: 6px;
 }
+.entry-list > * { flex-shrink: 0; }
 
 .entry-card {
   border-radius: 9px;
@@ -574,7 +575,8 @@ mark.hl {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 .detail-title-wrap {
   display: flex;
@@ -628,9 +630,11 @@ mark.hl {
   flex-direction: column;
   gap: 14px;
 }
+.detail-scroll > * { flex-shrink: 0; }
 
 /* Credential Structured Card */
 .section-card {
+  flex-shrink: 0;
   border-radius: 10px;
   border: 1px solid var(--tb-border);
   background: var(--tb-surface);
@@ -769,7 +773,7 @@ mark.hl {
 .kv-val-cell {
   font-family: var(--mono);
   color: var(--tb-text);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   cursor: pointer;
   user-select: text;
 }
@@ -828,6 +832,7 @@ mark.hl {
   flex-direction: column;
   gap: 14px;
 }
+.editor-body > * { flex-shrink: 0; }
 
 .type-seg {
   display: grid;
@@ -935,6 +940,7 @@ mark.hl {
 
 /* KV Block Editor Card */
 .kv-edit-block {
+  flex-shrink: 0;
   border-radius: 10px;
   border: 1px solid var(--tb-border-strong);
   background: var(--tb-surface);

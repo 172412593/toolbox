@@ -2,7 +2,7 @@
   "id": "ext-quick-vault",
   "name": "快捷配置与凭据库",
   "description": "随手存放与秒查常用账号密码、常用文本片段及表格形式的块级 Key-Value 配置：支持多配置块自由组合、分类与多标签筛选、全字段高亮搜索、一键复制账号/密码/单行配置、.env/JSON/YAML 批量导入导出与隐私一键脱敏",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "category": "utility",
   "runtime": "node",
   "icon": "KeyRound",
