@@ -308,7 +308,7 @@ export function renderHubLandingPage({
   const contributorsGridClass =
     contributors.length === 1
       ? 'ctb-grid ctb-cols-1'
-      : contributors.length === 2
+      : contributors.length === 2 || contributors.length === 4
         ? 'ctb-grid ctb-cols-2'
         : 'ctb-grid ctb-cols-3'
 
@@ -955,7 +955,7 @@ export function renderHubLandingPage({
       margin: 0 auto;
     }
     .ctb-cols-1 { grid-template-columns: 1fr; max-width: 460px; }
-    .ctb-cols-2 { grid-template-columns: repeat(2, 1fr); max-width: 860px; }
+    .ctb-cols-2 { grid-template-columns: repeat(2, 1fr); max-width: 920px; }
     .ctb-cols-3 { grid-template-columns: repeat(3, 1fr); }
     .ctb-card {
       position: relative;
