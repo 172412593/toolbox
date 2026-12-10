@@ -159,13 +159,22 @@ export class ManboEngine {
       const matName = origMat?.name || mesh.name
 
       const isFace = isFaceMaterialName(matName) || isFaceMaterialName(mesh.name)
-      const toonMat = createGenshinToonMaterial(diffuseMap, { isOutline: false, isFace })
-      const stdMat = createStandardPetMaterial(diffuseMap)
+      const isFacialOverlay =
+        shouldSkipOutlineForMaterial(matName) || shouldSkipOutlineForMaterial(mesh.name)
+      const toonMat = createGenshinToonMaterial(diffuseMap, {
+        isOutline: false,
+        isFace,
+        isFacialOverlay
+      })
+      const stdMat = createStandardPetMaterial(diffuseMap, { isFacialOverlay })
 
       mesh.material = this.shaderMode === 'toon' ? toonMat : stdMat
+      if (isFacialOverlay) {
+        mesh.renderOrder = 2
+      }
 
       let outlineMesh: THREE.SkinnedMesh | null = null
-      if (!shouldSkipOutlineForMaterial(matName) && mesh.parent && mesh.skeleton) {
+      if (!isFacialOverlay && mesh.parent && mesh.skeleton) {
         const outlineMat = createGenshinToonMaterial(diffuseMap, {
           isOutline: true,
           outlineWidth: 0.0045

@@ -97,7 +97,7 @@ vec3 stylizedSpecular(vec3 normal, vec3 lightDir, vec3 viewDir) {
 
 void main() {
   vec4 texColor = uHasMap ? texture2D(uMap, vTexUv) : vec4(DEFAULT_COLOR, 1.0);
-  if (texColor.a < 0.12) {
+  if (texColor.a < 0.04) {
     discard;
   }
 
@@ -106,7 +106,7 @@ void main() {
     return;
   }
 
-  vec3 baseColor = (length(texColor.rgb) < 0.05) ? DEFAULT_COLOR : texColor.rgb;
+  vec3 baseColor = uHasMap ? texColor.rgb : DEFAULT_COLOR;
   vec3 norm = normalize(vWorldNormal);
   vec3 lDir = normalize(uLightDir);
   vec3 vDir = normalize(vViewDir);
@@ -126,11 +126,12 @@ void main() {
 
 export function createGenshinToonMaterial(
   diffuseMap: THREE.Texture | null,
-  options?: { isOutline?: boolean; outlineWidth?: number; isFace?: boolean }
+  options?: { isOutline?: boolean; outlineWidth?: number; isFace?: boolean; isFacialOverlay?: boolean }
 ): THREE.ShaderMaterial {
   const isOutline = Boolean(options?.isOutline)
   const outlineWidth = options?.outlineWidth ?? 0.0045
   const isFace = Boolean(options?.isFace)
+  const isFacialOverlay = Boolean(options?.isFacialOverlay)
 
   return new THREE.ShaderMaterial({
     vertexShader: GENSHIN_VERTEX_SHADER,
@@ -154,9 +155,9 @@ export function createGenshinToonMaterial(
       uIsFace: { value: isFace ? 1.0 : 0.0 }
     },
     side: isOutline ? THREE.BackSide : THREE.FrontSide,
-    depthWrite: !isOutline,
+    depthWrite: !isOutline && !isFacialOverlay,
     depthTest: true,
-    transparent: false
+    transparent: !isOutline && isFacialOverlay
   })
 }
 
@@ -172,14 +173,19 @@ export function isFaceMaterialName(materialName?: string): boolean {
   )
 }
 
-export function createStandardPetMaterial(diffuseMap: THREE.Texture | null): THREE.MeshStandardMaterial {
+export function createStandardPetMaterial(
+  diffuseMap: THREE.Texture | null,
+  options?: { isFacialOverlay?: boolean }
+): THREE.MeshStandardMaterial {
+  const isFacialOverlay = Boolean(options?.isFacialOverlay)
   return new THREE.MeshStandardMaterial({
     map: diffuseMap,
     color: diffuseMap ? 0xffffff : 0xd8d8e0,
     roughness: 0.72,
     metalness: 0.04,
-    alphaTest: 0.12,
-    transparent: false,
+    alphaTest: isFacialOverlay ? 0.04 : 0.12,
+    transparent: isFacialOverlay,
+    depthWrite: !isFacialOverlay,
     side: THREE.FrontSide
   })
 }
