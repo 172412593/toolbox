@@ -1,5 +1,15 @@
 import { app, BrowserWindow, screen } from 'electron'
-import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, statSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import path from 'node:path'
 import type {
   AiConfigSnapshot,
@@ -7,7 +17,10 @@ import type {
   PetConfig,
   PetCursorEvent,
   PetDanceId,
+  PetDirEntryInfo,
+  PetDirListResult,
   PetDroppedFileInfo,
+  PetFileReadResult,
   PetShaderMode,
   PetSnapshot
 } from '@shared/types'
@@ -580,6 +593,102 @@ export function inspectDroppedFiles(filePaths: string[]): PetDroppedFileInfo[] {
     }
   }
   return results
+}
+
+export function readPetFileSnippet(
+  filePath: string,
+  offset = 0,
+  maxBytes = 16_384
+): PetFileReadResult {
+  const cleanPath = String(filePath || '').trim()
+  if (!cleanPath) return { ok: false, filePath: '', error: '缺少文件路径 filePath' }
+  if (!existsSync(cleanPath)) return { ok: false, filePath: cleanPath, error: '文件不存在' }
+  try {
+    const st = statSync(cleanPath)
+    if (st.isDirectory()) {
+      return { ok: false, filePath: cleanPath, error: '目标路径是文件夹，请改用 agent_list_dir 查看目录' }
+    }
+    const safeOffset = Math.max(0, Math.min(st.size, Math.floor(Number(offset) || 0)))
+    const safeLimit = Math.max(512, Math.min(32_768, Math.floor(Number(maxBytes) || 16_384)))
+    const toRead = Math.min(safeLimit, Math.max(0, st.size - safeOffset))
+    const buf = Buffer.alloc(toRead)
+    let bytesRead = 0
+    if (toRead > 0) {
+      const fd = openSync(cleanPath, 'r')
+      try {
+        bytesRead = readSync(fd, buf, 0, toRead, safeOffset)
+      } finally {
+        closeSync(fd)
+      }
+    }
+    const content = buf.subarray(0, bytesRead).toString('utf8').replace(/\0/g, '')
+    return {
+      ok: true,
+      filePath: cleanPath,
+      content,
+      sizeBytes: st.size,
+      offset: safeOffset,
+      hasMore: safeOffset + bytesRead < st.size
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      filePath: cleanPath,
+      error: err instanceof Error ? err.message : String(err)
+    }
+  }
+}
+
+export function listPetDirectory(dirPath: string, limit = 80): PetDirListResult {
+  const cleanDir = String(dirPath || '').trim()
+  if (!cleanDir) return { ok: false, dirPath: '', entries: [], error: '缺少目录路径 dirPath' }
+  if (!existsSync(cleanDir)) {
+    return { ok: false, dirPath: cleanDir, entries: [], error: '目录不存在' }
+  }
+  try {
+    const st = statSync(cleanDir)
+    if (!st.isDirectory()) {
+      return { ok: false, dirPath: cleanDir, entries: [], error: '目标路径不是文件夹' }
+    }
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 80)))
+    const rawNames = readdirSync(cleanDir)
+    const entries: PetDirEntryInfo[] = []
+    for (const name of rawNames.slice(0, safeLimit)) {
+      const full = path.join(cleanDir, name)
+      try {
+        const est = statSync(full)
+        entries.push({
+          name,
+          path: full,
+          isDirectory: est.isDirectory(),
+          sizeBytes: est.isDirectory() ? 0 : est.size,
+          mtimeMs: Math.round(est.mtimeMs)
+        })
+      } catch {
+        entries.push({
+          name,
+          path: full,
+          isDirectory: false,
+          sizeBytes: 0,
+          mtimeMs: 0
+        })
+      }
+    }
+    entries.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name))
+    return {
+      ok: true,
+      dirPath: cleanDir,
+      entries,
+      truncated: rawNames.length > safeLimit
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      dirPath: cleanDir,
+      entries: [],
+      error: err instanceof Error ? err.message : String(err)
+    }
+  }
 }
 
 export function setPetOverlayActive(active: boolean): void {

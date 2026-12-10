@@ -349,6 +349,32 @@ export interface PetMcpToolCallResult {
   durationMs: number
 }
 
+export interface PetDirEntryInfo {
+  name: string
+  path: string
+  isDirectory: boolean
+  sizeBytes: number
+  mtimeMs: number
+}
+
+export interface PetDirListResult {
+  ok: boolean
+  dirPath: string
+  entries: PetDirEntryInfo[]
+  truncated?: boolean
+  error?: string
+}
+
+export interface PetFileReadResult {
+  ok: boolean
+  filePath: string
+  content?: string
+  sizeBytes?: number
+  offset?: number
+  hasMore?: boolean
+  error?: string
+}
+
 export interface McpServerConfig {
   enabled: boolean
   port: number
@@ -1012,6 +1038,12 @@ export interface ToolboxAPI {
     moveDrag: () => void
     endDrag: () => void
     inspectDroppedFiles: (filePaths: string[]) => Promise<PetDroppedFileInfo[]>
+    readFileSnippet: (
+      filePath: string,
+      offset?: number,
+      maxBytes?: number
+    ) => Promise<PetFileReadResult>
+    listDirectory: (dirPath: string, limit?: number) => Promise<PetDirListResult>
     listMcpTools: () => Promise<McpExposedToolInfo[]>
     callMcpTool: (
       exposedName: string,

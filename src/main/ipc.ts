@@ -110,10 +110,12 @@ import {
   endPetDrag,
   getPetSnapshot,
   inspectDroppedFiles,
+  listPetDirectory,
   movePetDrag,
   notifyPetAiConfigChanged,
   notifyPetPointerHeartbeat,
   openPetSettingsInMain,
+  readPetFileSnippet,
   resetPetPosition,
   sendPetCommand,
   setPetIgnoreMouseEvents,
@@ -926,6 +928,17 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
   ipcMain.handle('pet:inspectDroppedFiles', (_e, filePaths: string[]) => {
     return inspectDroppedFiles(Array.isArray(filePaths) ? filePaths : [])
+  })
+
+  ipcMain.handle(
+    'pet:readFileSnippet',
+    (_e, filePath: string, offset?: number, maxBytes?: number) => {
+      return readPetFileSnippet(filePath, offset, maxBytes)
+    }
+  )
+
+  ipcMain.handle('pet:listDirectory', (_e, dirPath: string, limit?: number) => {
+    return listPetDirectory(dirPath, limit)
   })
 
   ipcMain.handle('pet:listMcpTools', () => {

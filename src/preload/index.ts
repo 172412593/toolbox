@@ -249,6 +249,10 @@ const api: ToolboxAPI = {
     endDrag: () => ipcRenderer.send('pet:endDrag'),
     inspectDroppedFiles: (filePaths: string[]) =>
       ipcRenderer.invoke('pet:inspectDroppedFiles', filePaths),
+    readFileSnippet: (filePath: string, offset?: number, maxBytes?: number) =>
+      ipcRenderer.invoke('pet:readFileSnippet', filePath, offset, maxBytes),
+    listDirectory: (dirPath: string, limit?: number) =>
+      ipcRenderer.invoke('pet:listDirectory', dirPath, limit),
     listMcpTools: () => ipcRenderer.invoke('pet:listMcpTools'),
     callMcpTool: (exposedName: string, args?: Record<string, unknown>) =>
       ipcRenderer.invoke('pet:callMcpTool', exposedName, args),

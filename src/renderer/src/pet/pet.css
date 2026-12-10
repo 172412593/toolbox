@@ -124,6 +124,13 @@ body,
   height: 248px;
 }
 
+.pet-chat-panel.is-expanded {
+  left: 10px;
+  right: 10px;
+  top: 6px;
+  height: 392px;
+}
+
 /* File Drop Catch Overlay */
 .pet-drop-overlay {
   position: absolute;
@@ -298,8 +305,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 11px;
+  gap: 5px;
+  padding: 7px 9px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   background: rgba(255, 255, 255, 0.03);
   flex-shrink: 0;
@@ -308,10 +315,15 @@ body,
 .pet-chat-title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 12px;
   font-weight: 600;
   min-width: 0;
+}
+
+.pet-chat-title > span:first-child {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pet-chat-badge {
@@ -321,7 +333,7 @@ body,
   background: rgba(255, 255, 255, 0.07);
   padding: 1px 6px;
   border-radius: 99px;
-  max-width: 108px;
+  max-width: 74px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -397,6 +409,7 @@ body,
 
 .pet-msg.assistant {
   align-self: flex-start;
+  max-width: 96%;
   background: rgba(255, 255, 255, 0.08);
   color: #f4f4f6;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -404,14 +417,15 @@ body,
 
 .pet-msg-reaction {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   font-size: 10px;
-  line-height: 1.2;
+  line-height: 1.35;
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.14);
   border: 1px solid rgba(245, 158, 11, 0.3);
-  border-radius: 99px;
+  border-radius: 7px;
   padding: 2px 7px;
   margin-bottom: 5px;
 }
@@ -490,6 +504,350 @@ body,
 .pet-chat-send:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.pet-chat-stop {
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.2);
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pet-chat-stop:hover {
+  background: rgba(239, 68, 68, 0.34);
+  color: #fff;
+}
+
+/* Agent Harness Execution Trace */
+.pet-trace {
+  margin-bottom: 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.pet-trace.is-live {
+  align-self: stretch;
+  max-width: 100%;
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(14, 165, 233, 0.08);
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.pet-trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: #d4d4d8;
+  cursor: pointer;
+}
+
+.pet-trace.is-live .pet-trace-head {
+  cursor: default;
+  color: #bae6fd;
+}
+
+.pet-trace-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pet-trace-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.pet-trace-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.pet-trace-dot.ok {
+  background: #34d399;
+}
+
+.pet-trace-dot.warn {
+  background: #f59e0b;
+}
+
+.pet-trace-dot.pulse {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+  animation: pet-pulse 1.1s ease-in-out infinite;
+}
+
+.pet-trace-chevron {
+  font-size: 10px;
+  color: #71717a;
+  flex-shrink: 0;
+}
+
+.pet-trace-stop {
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pet-trace-stop:hover {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+.pet-trace-list {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pet-trace-row {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 2px 5px;
+}
+
+.pet-trace-row-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: #e4e4e7;
+  font-size: 10.5px;
+  padding: 1px 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pet-trace-icon {
+  font-size: 10px;
+  width: 12px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.pet-trace-icon.status-ok {
+  color: #34d399;
+}
+.pet-trace-icon.status-error {
+  color: #f87171;
+}
+.pet-trace-icon.status-running {
+  color: #38bdf8;
+}
+.pet-trace-icon.status-aborted {
+  color: #fbbf24;
+}
+
+.pet-trace-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pet-trace-meta {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: #a1a1aa;
+  flex-shrink: 0;
+}
+
+.pet-trace-sub {
+  padding-left: 17px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: #71717a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pet-trace-detail {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pet-trace-pre {
+  margin: 0;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #d4d4d8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 110px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+/* Rich Agent Text & Delivered Artifacts */
+.pet-rich-text {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pet-text-seg {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pet-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 0 4px;
+  color: #fde68a;
+}
+
+.pet-link {
+  color: #7dd3fc;
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.pet-link:hover {
+  color: #bae6fd;
+}
+
+.pet-code-block {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.pet-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px;
+  background: rgba(255, 255, 255, 0.05);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #a1a1aa;
+}
+
+.pet-code-copy {
+  border: none;
+  background: rgba(255, 255, 255, 0.09);
+  color: #e4e4e7;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.pet-code-copy:hover {
+  background: rgba(245, 158, 11, 0.26);
+  color: #fde68a;
+}
+
+.pet-code-pre {
+  margin: 0;
+  padding: 6px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  max-height: 150px;
+  user-select: text;
+}
+
+.pet-artifacts {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pet-artifact-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  background: rgba(14, 165, 233, 0.1);
+  font-size: 10.5px;
+}
+
+.pet-artifact-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e0f2fe;
+  font-weight: 500;
+}
+
+.pet-artifact-ops {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.pet-artifact-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f6;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.pet-artifact-btn:hover {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+@keyframes pet-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
 }
 
 /* Custom Context Menu */

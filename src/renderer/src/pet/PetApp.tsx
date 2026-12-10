@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  AiChatMessage,
   AiProfilePublic,
   AiToolCall,
   AiToolDefinition,
@@ -12,6 +11,12 @@ import type {
   PetExpressionId,
   PetSnapshot
 } from '@shared/types'
+import {
+  runManboAgentHarness,
+  type AgentStepRecord,
+  type DeliveredArtifact
+} from './agentHarness'
+import { AgentTraceCard, ArtifactStrip, RichAgentText } from './AgentMessageView'
 import { PET_EXPRESSIONS, PET_EXPRESSION_LIST } from './animations/faceController'
 import { PET_DANCE_META } from './animations/manboDanceLoader'
 import { ManboEngine } from './manboEngine'
@@ -22,6 +27,10 @@ interface ChatItem {
   content: string
   reactionBadge?: string
   attachedLabel?: string
+  steps?: AgentStepRecord[]
+  artifacts?: DeliveredArtifact[]
+  totalDurationMs?: number
+  memorySummary?: string
 }
 
 const PAT_QUOTES = [
@@ -133,9 +142,6 @@ const PET_REACTION_TOOL: AiToolDefinition = {
   }
 }
 
-const TOOL_SYSTEM_HINT =
-  '\n\n[演出指令] 你拥有工具 `perform_pet_reaction` 可以实时控制你自己的 3D 表情（如 starry 星星眼、happy 眯眼笑、shy 害羞><、smug 得意、surprised 惊讶、cry 哭哭、dizzy 晕乎乎、deadpan 无语、sleepy 困倦等）与肢体动作（wave/dance/victory/jump/sit/sleep/thinking/hurt）。对话时请积极调用该工具匹配情绪或主人的互动指令，让表演更生动。'
-
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tiff', '.avif'])
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.flac', '.ogg', '.aac'])
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi'])
@@ -148,52 +154,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-function sanitizeJsonSchema(raw: Record<string, unknown> | undefined): Record<string, unknown> {
-  if (!raw || typeof raw !== 'object') {
-    return { type: 'object', properties: {} }
-  }
-  const cloned: Record<string, unknown> = { ...raw }
-  if (cloned.type !== 'object') cloned.type = 'object'
-  if (!cloned.properties || typeof cloned.properties !== 'object') {
-    cloned.properties = {}
-  }
-  return cloned
-}
-
-function convertMcpToolsToAiDefs(mcpTools: McpExposedToolInfo[]): AiToolDefinition[] {
-  return mcpTools.map((t) => ({
-    name: t.exposedName,
-    description: `[ToolBox 插件 · ${t.pluginName}] ${t.title}：${t.description}`.slice(0, 480),
-    parameters: sanitizeJsonSchema(t.inputSchema)
-  }))
-}
-
-function buildSystemPromptWithTools(
-  basePrompt: string,
-  mcpTools: McpExposedToolInfo[],
-  mcpEnabled: boolean
-): string {
-  let prompt = `${basePrompt}${TOOL_SYSTEM_HINT}`
-  if (mcpEnabled && mcpTools.length > 0) {
-    const grouped = new Map<string, string[]>()
-    for (const t of mcpTools) {
-      const list = grouped.get(t.pluginName) ?? []
-      list.push(`${t.title}(${t.exposedName})`)
-      grouped.set(t.pluginName, list)
-    }
-    const summaryLines = Array.from(grouped.entries())
-      .map(([plugin, list]) => `- ${plugin}：${list.join('、')}`)
-      .join('\n')
-    prompt +=
-      `\n\n[ToolBox 内部 MCP 工具能力]\n你已获准直接调用以下 ToolBox 本地插件工具来真正帮主人干活（共 ${mcpTools.length} 项）：\n${summaryLines}\n` +
-      '使用准则：\n' +
-      '1. 当主人要求处理文件、识别图片文字、抠图、存取文件中转站、上传 OSS、管理待办、查询端口/密码箱/文本统计等任务时，请主动调用对应的 MCP 工具，而不是只口头建议。\n' +
-      '2. 若上下文附带了「当前曼波双手捧着的文件」，请准确传入其中的绝对路径（path）。\n' +
-      '3. 调用工具后，用简洁活泼的曼波口吻汇报实际执行结果，并可同时调用 `perform_pet_reaction` 配合开心/星星眼/得意等 3D 表情。'
-  }
-  return prompt
-}
-
 function buildHeldFileGreeting(files: PetDroppedFileInfo[]): string {
   if (files.length === 1) {
     const f = files[0]
@@ -202,22 +162,6 @@ function buildHeldFileGreeting(files: PetDroppedFileInfo[]): string {
   }
   const first = files[0]
   return `呀！我双手接住 ${files.length} 份文件啦~ 📄「${first.name}」等 ${files.length} 项，主人想怎么处理它们呀？✨`
-}
-
-function buildHeldFilesContextBlock(files: PetDroppedFileInfo[]): string {
-  const lines: string[] = ['[当前曼波双手捧着的文件（由主人直接拖给曼波）]']
-  files.forEach((f, idx) => {
-    const kind = f.isDirectory ? '文件夹' : `文件 (${f.ext || '无扩展名'}) | ${formatBytes(f.sizeBytes)}`
-    lines.push(`${idx + 1}. 文件名: ${f.name}`)
-    lines.push(`   绝对路径: ${f.path}`)
-    lines.push(`   类型: ${kind}`)
-    if (f.previewText) {
-      const clipped = f.previewText.slice(0, 1500)
-      lines.push(`   文本预览:\n\`\`\`\n${clipped}\n\`\`\``)
-    }
-  })
-  lines.push('请结合上述文件的准确绝对路径或预览内容，按主人要求直接解答或调用 ToolBox 内部 MCP 工具处理。')
-  return lines.join('\n')
 }
 
 function buildHeldFileQuickChips(
@@ -329,22 +273,31 @@ export function PetApp() {
       return false
     }
   })
+  const [chatExpanded, setChatExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('toolbox.pet.chatExpanded') === '1'
+    } catch {
+      return false
+    }
+  })
   const chatAutoHideRef = useRef(chatAutoHide)
   chatAutoHideRef.current = chatAutoHide
   const chatLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [chatInput, setChatInput] = useState('')
   const [chatSending, setChatSending] = useState(false)
+  const abortControllerRef = useRef<AbortController | null>(null)
   const [messages, setMessages] = useState<ChatItem[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      content: '主人好呀！我是曼波~ 有什么想聊的，或者让我跳支舞给你看吗？'
+      content: '主人好呀！我是曼波~ 可以聊天、跳支舞，也可以直接把任务或文件交给我自动调工具完成哦 ✨'
     }
   ])
   const [aiProfiles, setAiProfiles] = useState<AiProfilePublic[]>([])
   const [globalDefaultAiId, setGlobalDefaultAiId] = useState<string | null>(null)
   const [mcpTools, setMcpTools] = useState<McpExposedToolInfo[]>([])
   const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null)
+  const [liveSteps, setLiveSteps] = useState<AgentStepRecord[]>([])
 
   // Dragged & held files state (Manbo holds them with both hands!)
   const [heldFiles, setHeldFiles] = useState<PetDroppedFileInfo[]>([])
@@ -430,6 +383,22 @@ export function PetApp() {
       return next
     })
   }, [cancelChatAutoHide])
+
+  const toggleChatExpanded = useCallback(() => {
+    setChatExpanded((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('toolbox.pet.chatExpanded', next ? '1' : '0')
+      } catch {
+        // Ignore storage errors
+      }
+      return next
+    })
+  }, [])
+
+  const abortCurrentRun = useCallback(() => {
+    abortControllerRef.current?.abort()
+  }, [])
 
   const setIgnoreMouse = useCallback((ignore: boolean, force = false) => {
     if (!force && lastIgnoreRef.current === ignore) return
@@ -631,7 +600,7 @@ export function PetApp() {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight
     }
-  }, [messages, chatSending, activeToolStatus])
+  }, [messages, chatSending, activeToolStatus, liveSteps])
 
   // Pixel-accurate mouse hit-testing & drag pipeline
   useEffect(() => {
@@ -1000,9 +969,12 @@ export function PetApp() {
     }
 
     setChatSending(true)
-    setActiveToolStatus(null)
+    setActiveToolStatus('正在规划执行方案...')
+    setLiveSteps([])
+    const controller = new AbortController()
+    abortControllerRef.current = controller
     if (talkingReturnTimerRef.current) clearTimeout(talkingReturnTimerRef.current)
-    engineRef.current?.setExpression('thinking', 35)
+    engineRef.current?.setExpression('thinking', 60)
     if (currentHeld.length === 0) {
       engineRef.current?.setAnimation('thinking', { loop: true })
     } else {
@@ -1011,204 +983,63 @@ export function PetApp() {
 
     try {
       const allowMcp = configRef.current?.mcpEnabled !== false
-      const liveMcpTools = allowMcp ? await refreshMcpTools() : []
-      const mcpByName = new Map(liveMcpTools.map((t) => [t.exposedName, t]))
-      const allTools: AiToolDefinition[] = [
-        PET_REACTION_TOOL,
-        ...convertMcpToolsToAiDefs(liveMcpTools)
-      ]
-
       const maxHist = config?.aiMaxHistory ?? 12
-      const historyForApi: AiChatMessage[] = messages
+      const historyForHarness = messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .slice(-maxHist)
         .map((m) => ({
           role: m.role as 'user' | 'assistant',
-          content: m.content
+          content: m.content,
+          memorySummary: m.memorySummary
         }))
 
       const baseSystemPrompt =
         config?.aiSystemPrompt || '你是曼波（Manbo），一只可爱的 3D 桌面宠物小助手，回答简短活泼。'
 
-      const apiUserText =
-        currentHeld.length > 0
-          ? `${buildHeldFilesContextBlock(currentHeld)}\n\n主人说：${raw}`
-          : raw
+      const testOverrides = (
+        window as unknown as { __MANBO_HARNESS_OPTS__?: { waitTickMs?: number; maxSteps?: number } }
+      ).__MANBO_HARNESS_OPTS__
 
-      let convo: AiChatMessage[] = [
+      const runRes = await runManboAgentHarness(
         {
-          role: 'system',
-          content: buildSystemPromptWithTools(baseSystemPrompt, liveMcpTools, allowMcp)
-        },
-        ...historyForApi,
-        { role: 'user', content: apiUserText }
-      ]
-
-      let toolsSupported = true
-      const badgeCollector: string[] = []
-      let appliedAnim = false
-      let appliedPetExpr = false
-      let reply = ''
-      let lastResOk = false
-      let lastError: string | undefined
-
-      const MAX_ROUNDS = 5
-      for (let round = 0; round < MAX_ROUNDS; round++) {
-        let res = await window.toolbox.ai.chat({
+          userInput: raw,
+          heldFiles: currentHeld,
+          history: historyForHarness,
+          baseSystemPrompt,
           profileId: config?.aiProfileId || undefined,
           temperature: config?.aiTemperature ?? 0.75,
-          messages: convo,
-          tools: toolsSupported ? allTools : undefined,
-          toolChoice: toolsSupported ? 'auto' : undefined
-        })
-
-        // Graceful fallback on round 0 if the configured endpoint rejects function calling
-        if (
-          round === 0 &&
-          toolsSupported &&
-          !res.ok &&
-          res.error &&
-          /tool|function|unsupported|400|422/i.test(res.error)
-        ) {
-          toolsSupported = false
-          convo = [
-            { role: 'system', content: baseSystemPrompt },
-            ...historyForApi,
-            { role: 'user', content: apiUserText }
-          ]
-          res = await window.toolbox.ai.chat({
-            profileId: config?.aiProfileId || undefined,
-            temperature: config?.aiTemperature ?? 0.75,
-            messages: convo
-          })
+          maxHistory: maxHist,
+          mcpEnabled: allowMcp,
+          petReactionTool: PET_REACTION_TOOL,
+          signal: controller.signal,
+          waitTickMs: testOverrides?.waitTickMs,
+          maxSteps: testOverrides?.maxSteps
+        },
+        {
+          onStepsChange: (nextSteps) => setLiveSteps(nextSteps),
+          onStatusChange: (st) => setActiveToolStatus(st),
+          onPetReaction: applyToolCallsToPet,
+          onRefreshMcpTools: refreshMcpTools
         }
-
-        lastResOk = res.ok
-        lastError = res.error
-        if (!res.ok) break
-
-        const roundText = (res.content || '').trim()
-        const roundCalls = res.toolCalls || []
-
-        if (roundCalls.length === 0) {
-          reply = roundText
-          break
-        }
-
-        const reactionCalls = roundCalls.filter((tc) => tc.name === 'perform_pet_reaction')
-        const mcpCalls = roundCalls.filter((tc) => tc.name !== 'perform_pet_reaction')
-
-        let reactionInlineReply: string | undefined
-        let reactionSummary = 'ok'
-        if (reactionCalls.length > 0) {
-          const applied = await applyToolCallsToPet(reactionCalls)
-          if (applied.badge) {
-            badgeCollector.push(applied.badge)
-            reactionSummary = applied.badge
-            appliedPetExpr = true
-          }
-          if (applied.appliedAnim) appliedAnim = true
-          if (applied.inlineReply) reactionInlineReply = applied.inlineReply
-        }
-
-        // Fast path: only perform_pet_reaction called and model already gave us text or inline reply
-        if (mcpCalls.length === 0 && (roundText || reactionInlineReply)) {
-          reply = roundText || reactionInlineReply || ''
-          break
-        }
-
-        const toolResultMessages: AiChatMessage[] = []
-        for (const tc of roundCalls) {
-          if (tc.name === 'perform_pet_reaction') {
-            toolResultMessages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              content: JSON.stringify({ ok: true, applied: reactionSummary })
-            })
-            continue
-          }
-
-          const toolInfo = mcpByName.get(tc.name)
-          const friendly = toolInfo ? `${toolInfo.pluginName} · ${toolInfo.title}` : tc.name
-          setActiveToolStatus(`正在调用「${friendly}」...`)
-
-          if (!allowMcp) {
-            toolResultMessages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              content: JSON.stringify({
-                ok: false,
-                error: '桌面宠物的内部 MCP 调用开关已关闭，请在「设置 → 桌面宠物」中开启。'
-              })
-            })
-            badgeCollector.push(`⚠️ MCP 已关闭`)
-            continue
-          }
-
-          const mcpRes = await window.toolbox.pet.callMcpTool(tc.name, tc.arguments || {})
-          const pluginLabel = mcpRes.pluginName || toolInfo?.pluginName || 'MCP'
-          const titleLabel = mcpRes.toolTitle || toolInfo?.title || tc.name
-          if (mcpRes.ok) {
-            badgeCollector.push(`🔧 ${pluginLabel}: ${titleLabel}`)
-          } else {
-            badgeCollector.push(`⚠️ ${titleLabel} 失败`)
-          }
-
-          const rawText = mcpRes.text || (mcpRes.ok ? '执行成功' : mcpRes.error || '执行失败')
-          const clippedText =
-            rawText.length > 6000 ? `${rawText.slice(0, 6000)}\n...(已截断，共 ${rawText.length} 字符)` : rawText
-
-          toolResultMessages.push({
-            role: 'tool',
-            toolCallId: tc.id,
-            name: tc.name,
-            content: JSON.stringify({
-              ok: mcpRes.ok,
-              plugin: pluginLabel,
-              tool: titleLabel,
-              durationMs: mcpRes.durationMs,
-              result: clippedText,
-              error: mcpRes.error
-            })
-          })
-        }
-
-        setActiveToolStatus(null)
-        convo = [
-          ...convo,
-          {
-            role: 'assistant',
-            content: res.content || '',
-            toolCalls: roundCalls
-          },
-          ...toolResultMessages
-        ]
-
-        // If we hit the final round without a text reply yet, request one clean final summary without tools
-        if (round === MAX_ROUNDS - 1 && !reply) {
-          const finalRes = await window.toolbox.ai.chat({
-            profileId: config?.aiProfileId || undefined,
-            temperature: config?.aiTemperature ?? 0.75,
-            messages: convo
-          })
-          lastResOk = finalRes.ok
-          lastError = finalRes.error
-          if (finalRes.ok && finalRes.content) {
-            reply = finalRes.content.trim()
-          }
-        }
-      }
+      )
 
       const reactionBadge =
-        badgeCollector.length > 0 ? Array.from(new Set(badgeCollector)).join(' · ') : undefined
+        runRes.badges.length > 0 ? runRes.badges.join(' · ') : undefined
 
-      if (lastResOk && (reply || reactionBadge)) {
-        const finalText = reply || '（曼波已经帮你处理好啦 ✨）'
+      if (runRes.ok && (runRes.reply || reactionBadge || runRes.steps.length > 0)) {
+        const finalText = runRes.reply || '（曼波已经帮你处理好啦 ✨）'
         setMessages((prev) => [
           ...prev,
-          { id: `a_${Date.now()}`, role: 'assistant', content: finalText, reactionBadge }
+          {
+            id: `a_${Date.now()}`,
+            role: 'assistant',
+            content: finalText,
+            reactionBadge,
+            steps: runRes.steps,
+            artifacts: runRes.artifacts,
+            totalDurationMs: runRes.totalDurationMs,
+            memorySummary: runRes.memorySummary
+          }
         ])
 
         // If chat drawer auto-hid while waiting for AI, surface the reply in Manbo's floating bubble!
@@ -1217,17 +1048,22 @@ export function PetApp() {
         }
 
         // Fallback expression inference when model didn't explicitly set a 3D expression
-        if (!appliedPetExpr) {
+        if (!runRes.appliedPetExpr) {
           const inferred = inferExpressionFromText(`${raw} ${finalText}`)
-          engineRef.current?.setExpression(inferred ?? (reactionBadge ? 'happy' : 'normal'), 8.5)
+          engineRef.current?.setExpression(
+            runRes.aborted ? 'normal' : inferred ?? (reactionBadge ? 'happy' : 'normal'),
+            8.5
+          )
         }
 
         const stillHolding = heldFilesRef.current.length > 0
-        if (!appliedAnim) {
+        if (!runRes.appliedAnim) {
           if (stillHolding) {
             engineRef.current?.setAnimation('hold_file', { loop: true })
           } else if (hintedAnim) {
             engineRef.current?.setAnimation(hintedAnim)
+          } else if (runRes.aborted) {
+            engineRef.current?.setAnimation('idle', { loop: true })
           } else {
             engineRef.current?.setAnimation('talking', { loop: true })
             const talkMs = Math.min(7200, Math.max(2400, finalText.length * 85))
@@ -1244,7 +1080,8 @@ export function PetApp() {
           {
             id: `e_${Date.now()}`,
             role: 'error',
-            content: `AI 回复失败：${lastError || '未知错误'}`
+            content: `AI 回复失败：${runRes.error || '未知错误'}`,
+            steps: runRes.steps
           }
         ])
         engineRef.current?.setExpression('sad', 4.5)
@@ -1266,6 +1103,8 @@ export function PetApp() {
         loop: true
       })
     } finally {
+      abortControllerRef.current = null
+      setLiveSteps([])
       setActiveToolStatus(null)
       setChatSending(false)
     }
@@ -1343,14 +1182,14 @@ export function PetApp() {
       {/* Floating AI Chat Drawer */}
       {chatOpen && (
         <section
-          className={`pet-chat-panel ${heldFiles.length > 0 ? 'has-held-files' : ''}`}
+          className={`pet-chat-panel ${heldFiles.length > 0 ? 'has-held-files' : ''} ${chatExpanded ? 'is-expanded' : ''}`}
           data-pet-interactive="true"
           onMouseEnter={() => {
             cancelChatAutoHide()
             setIgnoreMouse(false, true)
           }}
           onMouseLeave={() => {
-            if (chatAutoHideRef.current) {
+            if (chatAutoHideRef.current && !chatSending) {
               scheduleChatAutoHide()
             }
           }}
@@ -1370,7 +1209,7 @@ export function PetApp() {
                   className={`pet-mcp-pill ${mcpTools.length === 0 ? 'empty' : ''}`}
                   title={
                     mcpTools.length > 0
-                      ? `已接入 ${mcpTools.length} 个 ToolBox 内部 MCP 工具（点击前往管理权限）`
+                      ? `Agent 模式已挂载 ${mcpTools.length} 个 ToolBox MCP 工具 + 6 个内置自主工具（点击管理权限）`
                       : '当前尚未放行任何 MCP 工具（点击前往设置 → MCP 服务开启）'
                   }
                   onClick={() => void window.toolbox.pet.openMainSettings('mcp')}
@@ -1392,6 +1231,14 @@ export function PetApp() {
               )}
               <button
                 type="button"
+                className={`pet-icon-btn ${chatExpanded ? 'active' : ''}`}
+                title={chatExpanded ? '收起为紧凑对话条' : '展开为 Agent 工作台视图'}
+                onClick={toggleChatExpanded}
+              >
+                {chatExpanded ? '⤡' : '⤢'}
+              </button>
+              <button
+                type="button"
                 className={`pet-icon-btn ${chatAutoHide ? 'active' : ''}`}
                 title={
                   chatAutoHide
@@ -1406,11 +1253,12 @@ export function PetApp() {
                 type="button"
                 className="pet-icon-btn"
                 title="清空对话"
-                onClick={() =>
+                onClick={() => {
+                  abortCurrentRun()
                   setMessages([
                     { id: 'reset', role: 'assistant', content: '好呀，我们重新开始聊吧~' }
                   ])
-                }
+                }}
               >
                 清空
               </button>
@@ -1438,16 +1286,24 @@ export function PetApp() {
               <div key={m.id} className={`pet-msg ${m.role}`}>
                 {m.attachedLabel && <div className="pet-msg-attached">{m.attachedLabel}</div>}
                 {m.reactionBadge && <div className="pet-msg-reaction">{m.reactionBadge}</div>}
-                <div>{m.content}</div>
+                {m.steps && m.steps.length > 0 && (
+                  <AgentTraceCard steps={m.steps} totalDurationMs={m.totalDurationMs} />
+                )}
+                {m.role === 'assistant' ? <RichAgentText text={m.content} /> : <div>{m.content}</div>}
+                {m.artifacts && m.artifacts.length > 0 && <ArtifactStrip artifacts={m.artifacts} />}
               </div>
             ))}
-            {activeToolStatus && <div className="pet-tool-status">⚡ {activeToolStatus}</div>}
-            {chatSending && !activeToolStatus && (
-              <div className="pet-msg assistant">曼波正在思考中...</div>
+            {chatSending && (
+              <AgentTraceCard
+                live
+                steps={liveSteps}
+                statusText={activeToolStatus}
+                onAbort={abortCurrentRun}
+              />
             )}
             {messages.length <= 1 && !chatSending && heldFiles.length === 0 && (
               <div className="pet-quick-chips">
-                {['打个招呼', '跳支舞吧', '讲个冷笑话', '给我打打气'].map((q) => (
+                {['打个招呼', '跳支舞吧', '整理今天的工作周报', '给我打打气'].map((q) => (
                   <button
                     key={q}
                     type="button"
@@ -1524,13 +1380,24 @@ export function PetApp() {
               }
               disabled={chatSending}
             />
-            <button
-              type="submit"
-              className="pet-chat-send"
-              disabled={chatSending || !chatInput.trim()}
-            >
-              发送
-            </button>
+            {chatSending ? (
+              <button
+                type="button"
+                className="pet-chat-stop"
+                onClick={abortCurrentRun}
+                title="立即中止当前 Agent 执行"
+              >
+                停止
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="pet-chat-send"
+                disabled={!chatInput.trim()}
+              >
+                发送
+              </button>
+            )}
           </form>
         </section>
       )}
