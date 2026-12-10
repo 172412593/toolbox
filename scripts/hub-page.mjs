@@ -82,6 +82,7 @@ const CATEGORY_LABELS = {
 
 export function renderHubLandingPage({
   release,
+  macRelease = null,
   hostHeader,
   gitRepos = [],
   marketStore = [],
@@ -94,7 +95,41 @@ export function renderHubLandingPage({
   const primaryPortable =
     release?.artifacts?.portable || release?.latestFull?.artifacts?.portable || null
   const primaryDownload = primarySetup || primaryPortable
-  const displayVersion = release?.version || release?.latestFull?.version || '0.1.17'
+  const macArts = macRelease?.artifacts || macRelease?.latestFull?.artifacts || {}
+  const primaryMacDmg =
+    macArts.dmgArm64 ||
+    macArts.dmgUniversal ||
+    macArts.dmgX64 ||
+    macArts.zipArm64 ||
+    macArts.zipUniversal ||
+    macArts.zipX64 ||
+    null
+  const primaryMacAlt =
+    primaryMacDmg && primaryMacDmg !== macArts.dmgX64 && macArts.dmgX64
+      ? macArts.dmgX64
+      : primaryMacDmg && primaryMacDmg !== macArts.zipArm64 && macArts.zipArm64
+        ? macArts.zipArm64
+        : null
+  const displayVersion = release?.version || macRelease?.version || release?.latestFull?.version || '0.1.17'
+  const macDisplayVersion = macRelease?.version || macRelease?.latestFull?.version || null
+  const heroMacMeta = JSON.stringify(
+    primaryMacDmg
+      ? {
+          version: macDisplayVersion,
+          primaryUrl: primaryMacDmg.url,
+          primaryLabel:
+            primaryMacDmg === macArts.dmgArm64 || primaryMacDmg === macArts.zipArm64
+              ? '下载 macOS 版 (Apple Silicon)'
+              : primaryMacDmg === macArts.dmgX64 || primaryMacDmg === macArts.zipX64
+                ? '下载 macOS 版 (Intel)'
+                : '下载 macOS 版',
+          primarySize: formatMB(primaryMacDmg.sizeBytes),
+          altUrl: primaryMacAlt?.url || null,
+          altLabel: primaryMacAlt === macArts.dmgX64 ? 'Intel Mac 版' : 'macOS ZIP 便携包',
+          altSize: primaryMacAlt ? formatMB(primaryMacAlt.sizeBytes) : ''
+        }
+      : null
+  ).replace(/</g, '\\u003c')
 
   const totalDownloads = marketStore.reduce((sum, p) => sum + (Number(p.downloads) || 0), 0)
 
@@ -121,31 +156,76 @@ export function renderHubLandingPage({
   const serializedSlides = JSON.stringify(SHOWCASE_SLIDES).replace(/</g, '\\u003c')
 
   const kindMeta = (kind) => {
-    if (kind === 'setup') {
-      return {
+    const map = {
+      setup: {
         tag: '推荐 · 标准安装版',
         accent: 'primary',
         title: 'Windows 安装程序 (Setup)',
         desc: '自动安装并创建桌面与开始菜单快捷方式，后续版本更新可全自动静默完成。'
-      }
-    }
-    if (kind === 'portable') {
-      return {
+      },
+      portable: {
         tag: '免安装 · 单文件',
         accent: 'secondary',
         title: 'Windows 便携单文件版 (Portable)',
         desc: '无需安装，下载即运行，支持 U 盘随身携带或在受限权限环境下直接启动。'
+      },
+      dmgArm64: {
+        tag: '推荐 · Apple Silicon (M1~M4)',
+        accent: 'primary',
+        title: 'macOS 安装镜像 · Apple Silicon (DMG)',
+        desc: '专为 M1 / M2 / M3 / M4 芯片原生编译，拖入「应用程序」即装即用，支持应用内自动更新。'
+      },
+      dmgUniversal: {
+        tag: '推荐 · 全芯片通用',
+        accent: 'primary',
+        title: 'macOS 通用安装镜像 (Universal DMG)',
+        desc: '同时原生适配 Apple Silicon 与 Intel Mac，拖入「应用程序」即可使用。'
+      },
+      dmgX64: {
+        tag: 'Intel Mac (x64)',
+        accent: 'secondary',
+        title: 'macOS 安装镜像 · Intel 芯片 (DMG)',
+        desc: '适配传统 Intel 处理器 MacBook / iMac，拖入「应用程序」即装即用。'
+      },
+      zipArm64: {
+        tag: 'Apple Silicon · ZIP / 自动更新包',
+        accent: 'secondary',
+        title: 'macOS 绿色压缩包 · Apple Silicon (ZIP)',
+        desc: '解压直接运行，同时供 Mac 客户端静默全量自动更新拉取使用。'
+      },
+      zipUniversal: {
+        tag: '全芯片通用 · ZIP / 自动更新包',
+        accent: 'secondary',
+        title: 'macOS 通用压缩包 (Universal ZIP)',
+        desc: '解压即用，同时用于客户端应用内静默全量升级。'
+      },
+      zipX64: {
+        tag: 'Intel x64 · ZIP / 自动更新包',
+        accent: 'secondary',
+        title: 'macOS 绿色压缩包 · Intel 芯片 (ZIP)',
+        desc: '解压直接运行，同时供 Intel Mac 客户端静默自动更新拉取。'
+      },
+      patch: {
+        tag: '客户端自动热更新专用',
+        accent: 'muted',
+        title: '极速差量热更新包 (Patch)',
+        desc: '已安装客户端自动拉取的轻量增量包，通常无需手动下载。'
       }
     }
-    return {
-      tag: '客户端自动热更新专用',
-      accent: 'muted',
-      title: '极速差量热更新包 (Patch)',
-      desc: '已安装客户端自动拉取的轻量增量包，通常无需手动下载。'
-    }
+    return map[kind] || map.patch
   }
 
-  const kindOrder = { setup: 0, portable: 1, patch: 2 }
+  const kindOrder = {
+    setup: 0,
+    portable: 1,
+    dmgArm64: 0,
+    dmgUniversal: 1,
+    dmgX64: 2,
+    zipArm64: 3,
+    zipUniversal: 4,
+    zipX64: 5,
+    patch: 9
+  }
   const renderArtifactCards = (arts, verLabel) =>
     Object.entries(arts || {})
       .sort(([a], [b]) => (kindOrder[a] ?? 9) - (kindOrder[b] ?? 9))
@@ -177,13 +257,42 @@ export function renderHubLandingPage({
       })
       .join('')
 
-  const downloadsHtml = release
-    ? `<div class="dl-grid">${renderArtifactCards(release.artifacts, release.version)}</div>` +
+  const winDownloadsHtml = release
+    ? (release.notes
+        ? `<div class="release-notes-box">
+            <span class="rn-badge">Windows v${escapeHtml(release.version)} 更新日志</span>
+            <div class="rn-text">${escapeHtml(release.notes)}</div>
+          </div>`
+        : '') +
+      `<div class="dl-grid">${renderArtifactCards(release.artifacts, release.version)}</div>` +
       (release.latestFull
         ? `<div class="sub-banner">首次安装请优先下载基础安装包 <strong>v${escapeHtml(release.latestFull.version)}</strong>，首次启动后将自动秒级热更新至 <strong>v${escapeHtml(release.version)}</strong>。</div>
            <div class="dl-grid">${renderArtifactCards(release.latestFull.artifacts, release.latestFull.version)}</div>`
         : '')
-    : `<div class="empty-panel"><code>dist/</code> 目录中暂未发现已打包的安装包，请在服务端执行 <code>pnpm dist:win</code> 构建发布。</div>`
+    : `<div class="empty-panel">暂未发布 Windows 安装包。</div>`
+
+  const macDownloadsHtml = macRelease
+    ? (macRelease.notes
+        ? `<div class="release-notes-box">
+            <span class="rn-badge" style="color:#38bdf8;background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.28);">macOS v${escapeHtml(macRelease.version)} 更新日志</span>
+            <div class="rn-text">${escapeHtml(macRelease.notes)}</div>
+          </div>`
+        : '') +
+      `<div class="dl-grid">${renderArtifactCards(macRelease.artifacts, macRelease.version)}</div>` +
+      (macRelease.latestFull
+        ? `<div class="sub-banner">新 Mac 首次安装请下载基础完整版 <strong>v${escapeHtml(macRelease.latestFull.version)}</strong>，启动后将自动热更新至 <strong>v${escapeHtml(macRelease.version)}</strong>。</div>
+           <div class="dl-grid">${renderArtifactCards(macRelease.latestFull.artifacts, macRelease.latestFull.version)}</div>`
+        : '') +
+      `<div class="mac-tip-box">
+        <div>
+          <strong>macOS 首次打开提示</strong>：若系统提示「已损坏，无法打开」或「无法验证开发者」（内网未公证包正常现象），请在终端执行右侧命令后重新打开即可：
+        </div>
+        <div class="mac-cmd-pill">
+          <code>xattr -cr /Applications/ToolBox.app</code>
+          <button type="button" class="btn-icon-sm" data-copy="xattr -cr /Applications/ToolBox.app">复制命令</button>
+        </div>
+      </div>`
+    : `<div class="empty-panel">macOS 版本（Apple Silicon / Intel）即将上线，敬请期待。</div>`
 
   const accentGrad = (accent) => {
     const map = {
@@ -995,6 +1104,74 @@ export function renderHubLandingPage({
     .ctb-stat-chip strong { color: var(--text); font-weight: 600; }
 
     /* Downloads Section */
+    .plat-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 12px;
+      background: rgba(18, 18, 24, 0.9);
+      border: 1px solid var(--border);
+    }
+    .plat-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .plat-tab:hover { color: var(--text); }
+    .plat-tab.active {
+      background: rgba(255, 255, 255, 0.095);
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.14);
+      font-weight: 600;
+    }
+    .plat-ver {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-3);
+    }
+    .plat-tab.active .plat-ver { color: #fbbf24; background: rgba(245, 158, 11, 0.15); }
+    .dl-panel { display: none; }
+    .dl-panel.active { display: block; }
+    .mac-tip-box {
+      margin-top: 14px;
+      padding: 13px 16px;
+      border-radius: 12px;
+      background: rgba(56, 189, 248, 0.06);
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-2);
+    }
+    .mac-tip-box strong { color: #bae6fd; }
+    .mac-cmd-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 6px 4px 11px;
+      border-radius: 8px;
+      background: #08080b;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .mac-cmd-pill code { font-family: var(--mono); font-size: 11.5px; color: #e4e4e7; }
+
     .release-notes-box {
       margin-bottom: 18px;
       padding: 16px 20px;
@@ -1567,21 +1744,21 @@ export function renderHubLandingPage({
           内置 Python (<code>uv</code>)、Node (<code>pnpm</code>) 与 FFmpeg 引擎，将常用效率工具、团队热插拔插件广场、MCP AI 工具服务与局域网 Git 协作融于一体，开箱即用。
         </p>
 
-        <div class="hero-cta">
+        <div class="hero-cta" id="heroCtaBar">
           ${
             primarySetup
-              ? `<a class="btn btn-lg btn-primary" href="${escapeHtml(primarySetup.url)}">
+              ? `<a id="heroPrimaryBtn" class="btn btn-lg btn-primary" href="${escapeHtml(primarySetup.url)}">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                  <span>下载 Windows 安装包</span>
-                  <span class="btn-meta">v${escapeHtml(release?.artifacts?.setup ? release.version : release?.latestFull?.version || displayVersion)} · ${escapeHtml(formatMB(primarySetup.sizeBytes))}</span>
+                  <span id="heroPrimaryLabel">下载 Windows 安装包</span>
+                  <span id="heroPrimaryMeta" class="btn-meta">v${escapeHtml(release?.artifacts?.setup ? release.version : release?.latestFull?.version || displayVersion)} · ${escapeHtml(formatMB(primarySetup.sizeBytes))}</span>
                 </a>`
-              : `<a class="btn btn-lg btn-primary" href="#downloads">查看下载选项</a>`
+              : `<a id="heroPrimaryBtn" class="btn btn-lg btn-primary" href="#downloads"><span id="heroPrimaryLabel">查看下载选项</span><span id="heroPrimaryMeta" class="btn-meta"></span></a>`
           }
           ${
             primaryPortable
-              ? `<a class="btn btn-lg btn-glass" href="${escapeHtml(primaryPortable.url)}">
-                  <span>免安装便携版</span>
-                  <span class="btn-meta">${escapeHtml(formatMB(primaryPortable.sizeBytes))}</span>
+              ? `<a id="heroSecondaryBtn" class="btn btn-lg btn-glass" href="${escapeHtml(primaryPortable.url)}">
+                  <span id="heroSecondaryLabel">免安装便携版</span>
+                  <span id="heroSecondaryMeta" class="btn-meta">${escapeHtml(formatMB(primaryPortable.sizeBytes))}</span>
                 </a>`
               : ''
           }
@@ -1730,33 +1907,40 @@ export function renderHubLandingPage({
       </div>
     </section>
 
-    <!-- Downloads -->
+    <!-- Downloads (Windows + macOS) -->
     <section id="downloads" class="section">
       <div class="container">
         <div class="sec-head">
           <div>
-            <div class="sec-kicker">RELEASE · v${escapeHtml(displayVersion)}</div>
+            <div class="sec-kicker">MULTI-PLATFORM RELEASE</div>
             <h2 class="sec-title">下载 ToolBox 桌面客户端</h2>
-            <p class="sec-sub">支持 Windows 10 / 11 (x64)，内置完整运行环境。安装后自动接入本局域网中心服务。</p>
+            <p class="sec-sub">全面支持 Windows 10 / 11 与 macOS（Apple Silicon / Intel），安装后自动接入本局域网中心并支持应用内自动更新。</p>
           </div>
-          ${release?.publishedAt ? `<span class="mono-dim">最近构建：${escapeHtml(formatDateShort(release.publishedAt))}</span>` : ''}
+          <div class="plat-switcher" id="platSwitcher" role="tablist">
+            <button type="button" class="plat-tab active" data-plat="win32" role="tab" aria-selected="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 2.5L7.3 1.6V7.5H1V2.5ZM8.2 1.5L15 0.5V7.5H8.2V1.5ZM1 8.4H7.3V14.3L1 13.4V8.4ZM8.2 8.4H15V15.4L8.2 14.4V8.4Z"/></svg>
+              <span>Windows</span>
+              <span class="plat-ver">${release ? `v${escapeHtml(release.version)}` : '暂无'}</span>
+            </button>
+            <button type="button" class="plat-tab" data-plat="darwin" role="tab" aria-selected="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.32c.67-.81 1.12-1.94 1-3.07-.96.04-2.13.64-2.82 1.45-.61.7-.115 1.85-.99 2.95 1.07.08 2.15-.52 2.81-1.33Z"/></svg>
+              <span>macOS</span>
+              <span class="plat-ver">${macDisplayVersion ? `v${escapeHtml(macDisplayVersion)}` : '即将上线'}</span>
+            </button>
+          </div>
         </div>
 
-        ${
-          release?.notes
-            ? `<div class="release-notes-box">
-                <span class="rn-badge">v${escapeHtml(release.version)} 更新日志</span>
-                <div class="rn-text">${escapeHtml(release.notes)}</div>
-              </div>`
-            : ''
-        }
-
-        ${downloadsHtml}
+        <div id="dlPanelWin" class="dl-panel active">
+          ${winDownloadsHtml}
+        </div>
+        <div id="dlPanelMac" class="dl-panel">
+          ${macDownloadsHtml}
+        </div>
 
         <div class="quickstart-strip">
-          <div class="qs-item"><span class="qs-num">1</span><span>下载并运行 <strong>Setup 安装包</strong>（或直接打开便携版）</span></div>
+          <div class="qs-item"><span class="qs-num">1</span><span>下载适配系统的 <strong>Windows / macOS 安装包</strong></span></div>
           <div class="qs-item"><span class="qs-num">2</span><span>首次启动自动连接 <code>${escapeHtml(baseUrl)}</code></span></div>
-          <div class="qs-item"><span class="qs-num">3</span><span>进入「插件广场」一键热装团队工具，按 <code>Ctrl+K</code> 秒级唤起</span></div>
+          <div class="qs-item"><span class="qs-num">3</span><span>进入「插件广场」一键热装团队工具，按 <code>Ctrl+K / ⌘K</code> 秒级唤起</span></div>
         </div>
       </div>
     </section>
@@ -1850,6 +2034,51 @@ export function renderHubLandingPage({
     (function () {
       const SLIDES = ${serializedSlides};
       const PLUGINS = ${serializedPlugins};
+      const HERO_MAC = ${heroMacMeta};
+
+      // Platform Download Switcher + Smart macOS Visitor Detection
+      function selectDownloadPlatform(plat) {
+        document.querySelectorAll('#platSwitcher [data-plat]').forEach((btn) => {
+          const on = btn.getAttribute('data-plat') === plat;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        const winP = document.getElementById('dlPanelWin');
+        const macP = document.getElementById('dlPanelMac');
+        if (winP) winP.classList.toggle('active', plat === 'win32');
+        if (macP) macP.classList.toggle('active', plat === 'darwin');
+      }
+
+      document.querySelectorAll('#platSwitcher [data-plat]').forEach((btn) => {
+        btn.addEventListener('click', () => selectDownloadPlatform(btn.getAttribute('data-plat')));
+      });
+
+      const isMacVisitor = /Macintosh|Mac OS X/i.test(navigator.userAgent || '');
+      if (isMacVisitor && HERO_MAC) {
+        selectDownloadPlatform('darwin');
+        const pBtn = document.getElementById('heroPrimaryBtn');
+        const pLbl = document.getElementById('heroPrimaryLabel');
+        const pMeta = document.getElementById('heroPrimaryMeta');
+        if (pBtn && pLbl && pMeta) {
+          pBtn.href = HERO_MAC.primaryUrl;
+          pLbl.textContent = HERO_MAC.primaryLabel;
+          pMeta.textContent = 'v' + HERO_MAC.version + ' · ' + HERO_MAC.primarySize;
+        }
+        const sBtn = document.getElementById('heroSecondaryBtn');
+        const sLbl = document.getElementById('heroSecondaryLabel');
+        const sMeta = document.getElementById('heroSecondaryMeta');
+        if (sBtn && sLbl && sMeta) {
+          if (HERO_MAC.altUrl) {
+            sBtn.href = HERO_MAC.altUrl;
+            sLbl.textContent = HERO_MAC.altLabel;
+            sMeta.textContent = HERO_MAC.altSize;
+          } else {
+            sBtn.href = '#downloads';
+            sLbl.textContent = '查看 Windows 版';
+            sMeta.textContent = '';
+          }
+        }
+      }
 
       let activeSlide = 0;
       let activeRuntime = 'all';

@@ -16,6 +16,7 @@
     "dist:setup": "node scripts/build-release.mjs nsis",
     "dist:win": "node scripts/build-release.mjs all",
     "dist:patch": "node scripts/build-patch.mjs",
+    "publish:release": "node scripts/publish-release.mjs",
     "update-server": "node scripts/update-server.mjs"
   },
   "dependencies": {

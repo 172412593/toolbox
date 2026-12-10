@@ -379,7 +379,7 @@ export interface UpdateStatusSnapshot {
   latestVersion?: string
   releaseNotes?: string
   publishedAt?: string
-  artifactKind?: 'setup' | 'portable' | 'patch'
+  artifactKind?: 'setup' | 'portable' | 'patch' | 'dmg' | 'zip'
   artifactName?: string
   totalBytes?: number
   downloadedBytes?: number

@@ -476,6 +476,48 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
     }
     .pill.admin { color: #fbbf24; background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.32); }
     .pill.featured { color: #34d399; background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.3); }
+    .pill.mac { color: #93c5fd; background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.32); }
+
+    .rel-dropzone {
+      padding: 26px 20px;
+      border-radius: 14px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.02);
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .rel-dropzone:hover, .rel-dropzone.dragover {
+      border-color: var(--amber);
+      background: rgba(245, 158, 11, 0.07);
+    }
+    .prog-track {
+      height: 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .prog-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #f59e0b, #fbbf24);
+      transition: width 0.12s linear;
+    }
+    .cli-box {
+      padding: 11px 14px;
+      border-radius: 10px;
+      background: #08080b;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #d4d4d8;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      overflow-x: auto;
+    }
 
     .toast {
       position: fixed; right: 22px; bottom: 22px; z-index: 100;
@@ -562,6 +604,10 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
         <button type="button" class="nav-btn active" data-view="contributors">
           <span>核心贡献者</span>
           <span class="nav-count" id="navCntCtb">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="releases">
+          <span>版本发布</span>
+          <span class="nav-count" id="navCntRel">0</span>
         </button>
         <button type="button" class="nav-btn" data-view="plugins">
           <span>插件广场管理</span>
@@ -707,6 +753,92 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
         </div>
       </section>
 
+      <!-- View 1.5: Multi-Platform Release Publishing (Windows + macOS) -->
+      <section id="view-releases" class="view">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">客户端版本发布（Windows &amp; macOS）</h1>
+            <p class="page-sub">直接拖拽上传打包好的安装包（支持大文件流式直传与实时进度），上传后主页下载区与应用内自动更新即刻生效。</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" id="refreshBtnRel" class="btn">刷新列表</button>
+          </div>
+        </div>
+
+        <div class="ctb-split" style="grid-template-columns:1fr 400px;margin-bottom:18px;">
+          <div class="panel">
+            <div class="panel-head">
+              <span>上传安装包 / 热更新包</span>
+              <span class="field-hint">支持 .dmg / .zip / .exe（单文件上限 2 GB）</span>
+            </div>
+            <div class="panel-body" style="display:flex;flex-direction:column;gap:12px;">
+              <div id="relDropzone" class="rel-dropzone">
+                <div style="font-size:14px;font-weight:600;margin-bottom:4px;">点击选择或将安装包拖放到此处上传</div>
+                <div style="font-size:12px;color:var(--text-3);line-height:1.6;">
+                  推荐命名：<code>ToolBox-0.1.18-mac-arm64.dmg</code> · <code>ToolBox-0.1.18-mac-arm64.zip</code>（Mac 自动更新用）· <code>ToolBox-0.1.18-mac-x64.dmg</code> · <code>ToolBox-0.1.18-Setup.exe</code> · <code>ToolBox-0.1.18-Patch.zip</code>
+                </div>
+                <input id="relFileInput" type="file" multiple accept=".dmg,.zip,.exe,.json" style="display:none;" />
+              </div>
+
+              <div id="relUploadStatus" style="display:none;padding:12px 14px;border-radius:11px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.28);">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                  <span id="relUploadName" style="font-family:var(--mono);font-weight:600;">上传中...</span>
+                  <span id="relUploadPct" style="font-family:var(--mono);color:#fbbf24;">0%</span>
+                </div>
+                <div class="prog-track"><div id="relProgFill" class="prog-fill"></div></div>
+              </div>
+
+              <div>
+                <div style="font-size:11.5px;color:var(--text-3);margin-bottom:6px;">命令行一键推包（Mac / Windows 终端打包完直接运行）：</div>
+                <div class="cli-box">
+                  <code id="cliPublishCmd">pnpm publish:release --server ${escapeHtml(baseUrl)} --user &lt;管理员用户名&gt; --pass &lt;密码&gt;</code>
+                  <button type="button" id="copyCliBtn" class="btn btn-xs">复制命令</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <span>平台更新日志</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-xs btn-primary" data-notes-plat="darwin">macOS</button>
+                <button type="button" class="btn btn-xs" data-notes-plat="win32">Windows</button>
+              </div>
+            </div>
+            <div class="panel-body" style="display:flex;flex-direction:column;gap:10px;">
+              <textarea id="relNotesArea" class="textarea" style="min-height:132px;" placeholder="输入该平台的版本更新日志，将展示在官网下载区与客户端更新弹窗中..."></textarea>
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="field-hint" id="relNotesHint">当前编辑：macOS 更新日志</span>
+                <button type="button" id="saveRelNotesBtn" class="btn btn-sm btn-primary">保存更新日志</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span>已发布的安装包文件</span>
+            <span class="field-hint" id="relSummaryText">-</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>平台 / 架构</th>
+                  <th>文件名</th>
+                  <th>版本 / 类型</th>
+                  <th>体积</th>
+                  <th>上传时间</th>
+                  <th style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="releasesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- View 2: Marketplace Plugins -->
       <section id="view-plugins" class="view">
         <div class="page-head">
@@ -807,6 +939,7 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
       let data = { me: null, overview: null, contributors: [], plugins: [], users: [], adminUsernames: [] };
       let editingId = null; // null = create mode
       let currentAccent = 'amber';
+      let activeNotesPlatform = 'darwin';
 
       const $ = (id) => document.getElementById(id);
       let toastTimer = null;
@@ -1177,6 +1310,131 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
         });
       }
 
+      function fmtSizeMB(bytes) {
+        const n = Number(bytes) || 0;
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1024 / 1024).toFixed(1) + ' MB';
+      }
+
+      function renderReleasesView() {
+        const rel = data.releases || { files: [], win32: null, darwin: null, winNotes: '', macNotes: '' };
+        const files = rel.files || [];
+        $('navCntRel').textContent = String(files.length);
+
+        const winTag = rel.win32 ? 'Windows v' + rel.win32.version : 'Windows 暂无';
+        const macTag = rel.darwin ? 'macOS v' + rel.darwin.version : 'macOS 待上传';
+        $('relSummaryText').textContent = winTag + ' · ' + macTag + '（共 ' + files.length + ' 个文件）';
+
+        $('relNotesArea').value = activeNotesPlatform === 'darwin' ? (rel.macNotes || '') : (rel.winNotes || '');
+        $('relNotesHint').textContent =
+          activeNotesPlatform === 'darwin'
+            ? '当前编辑：macOS 更新日志（留空则复用 Windows 日志）'
+            : '当前编辑：Windows 更新日志';
+        document.querySelectorAll('[data-notes-plat]').forEach((b) => {
+          b.classList.toggle('btn-primary', b.dataset.notesPlat === activeNotesPlatform);
+        });
+
+        const tbody = $('releasesTbody');
+        if (files.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-3);padding:24px;">dist/ 目录下暂无安装包，拖拽上传即可立即发布</td></tr>';
+          return;
+        }
+        const platBadge = (f) => {
+          if (f.platform === 'darwin') {
+            const archLabel = f.arch === 'arm64' ? 'Apple Silicon' : f.arch === 'x64' ? 'Intel x64' : 'Universal';
+            return '<span class="pill mac">macOS · ' + archLabel + '</span>';
+          }
+          if (f.platform === 'shared') return '<span class="pill featured">跨平台热补丁</span>';
+          return '<span class="pill">Windows · x64</span>';
+        };
+        const kindMap = { setup: '标准安装版', portable: '便携单文件', patch: '差量热补丁', dmg: 'DMG 镜像', zip: 'ZIP 自动更新包' };
+        tbody.innerHTML = files
+          .map((f) => {
+            const dt = f.updatedAt ? String(f.updatedAt).slice(0, 16).replace('T', ' ') : '-';
+            return (
+              '<tr>' +
+                '<td>' + platBadge(f) + '</td>' +
+                '<td style="font-family:var(--mono);font-size:12px;">' + esc(f.fileName) + '</td>' +
+                '<td><span class="pill">v' + esc(f.version) + '</span> <span class="pill">' + esc(kindMap[f.kind] || f.kind) + '</span></td>' +
+                '<td style="font-family:var(--mono);font-size:12px;">' + fmtSizeMB(f.sizeBytes) + '</td>' +
+                '<td style="font-family:var(--mono);font-size:11.5px;color:var(--text-3);">' + esc(dt) + '</td>' +
+                '<td style="text-align:right;white-space:nowrap;">' +
+                  '<a class="btn btn-xs" href="' + esc(f.url) + '">下载</a> ' +
+                  '<button type="button" class="btn btn-xs btn-danger" data-del-rel="' + esc(f.fileName) + '">删除</button>' +
+                '</td>' +
+              '</tr>'
+            );
+          })
+          .join('');
+
+        tbody.querySelectorAll('[data-del-rel]').forEach((btn) => {
+          btn.onclick = async () => {
+            const fn = btn.dataset.delRel;
+            if (!confirm('确认删除版本文件「' + fn + '」吗？删除后将无法再下载该文件。')) return;
+            try {
+              const res = await api('/api/admin/releases/' + encodeURIComponent(fn), { method: 'DELETE' });
+              data.releases = res.releases;
+              renderReleasesView();
+              renderOverview();
+              showToast('已删除 ' + fn);
+            } catch (err) {
+              showToast(err.message);
+            }
+          };
+        });
+      }
+
+      async function uploadReleaseFiles(fileList) {
+        const files = Array.from(fileList || []);
+        if (files.length === 0) return;
+        const box = $('relUploadStatus');
+        box.style.display = 'block';
+        let okCount = 0;
+
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          $('relUploadName').textContent = '正在上传 (' + (i + 1) + '/' + files.length + ')：' + file.name;
+          $('relUploadPct').textContent = '0%';
+          $('relProgFill').style.width = '0%';
+          const startedAt = Date.now();
+
+          try {
+            const res = await new Promise((resolve, reject) => {
+              const xhr = new XMLHttpRequest();
+              xhr.open('POST', '/api/admin/releases/upload?fileName=' + encodeURIComponent(file.name));
+              xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+              xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+              xhr.upload.onprogress = (ev) => {
+                if (!ev.lengthComputable) return;
+                const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+                const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+                const mbps = (ev.loaded / 1024 / 1024 / elapsedSec).toFixed(1);
+                $('relProgFill').style.width = pct + '%';
+                $('relUploadPct').textContent = pct + '% · ' + fmtSizeMB(ev.loaded) + ' / ' + fmtSizeMB(ev.total) + ' (' + mbps + ' MB/s)';
+              };
+              xhr.onload = () => {
+                let parsed = {};
+                try { parsed = JSON.parse(xhr.responseText || '{}'); } catch {}
+                if (xhr.status >= 200 && xhr.status < 300 && parsed.ok) resolve(parsed);
+                else reject(new Error(parsed.error || ('上传失败 HTTP ' + xhr.status)));
+              };
+              xhr.onerror = () => reject(new Error('网络中断，上传失败'));
+              xhr.send(file);
+            });
+            data.releases = res.releases;
+            okCount += 1;
+            renderReleasesView();
+          } catch (err) {
+            showToast(file.name + ' 上传失败：' + err.message);
+          }
+        }
+        setTimeout(() => { box.style.display = 'none'; }, 1200);
+        if (okCount > 0) {
+          showToast('成功发布 ' + okCount + ' 个版本文件，主页与自动更新已同步生效');
+          await loadBootstrap();
+        }
+      }
+
       function renderOverview() {
         const ov = data.overview || {};
         $('navVerBadge').textContent = ov.latestVersion ? 'v' + ov.latestVersion : '-';
@@ -1185,8 +1443,9 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
 
         const upMin = Math.floor((ov.uptimeSeconds || 0) / 60);
         const upText = upMin >= 60 ? Math.floor(upMin / 60) + 'h ' + (upMin % 60) + 'm' : upMin + ' 分钟';
+        const verSub = ov.latestMacVersion ? 'macOS v' + ov.latestMacVersion + ' · 运行 ' + upText : '已稳定运行 ' + upText;
         $('kpiGrid').innerHTML =
-          '<div class="kpi-card"><div class="kpi-label">客户端最新版本</div><div class="kpi-val">v' + esc(ov.latestVersion || '-') + '</div><div class="kpi-sub">已稳定运行 ' + esc(upText) + '</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">客户端最新版本</div><div class="kpi-val">v' + esc(ov.latestVersion || '-') + '</div><div class="kpi-sub">' + esc(verSub) + '</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">插件广场总数</div><div class="kpi-val">' + (ov.pluginsCount || 0) + '</div><div class="kpi-sub">累计下载 ' + (ov.totalDownloads || 0) + ' 次</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">核心贡献者</div><div class="kpi-val">' + ((data.contributors || []).length) + '</div><div class="kpi-sub">实时展示于官网主页</div></div>' +
           '<div class="kpi-card"><div class="kpi-label">团队成员 / Git 仓库</div><div class="kpi-val">' + (ov.usersCount || 0) + ' / ' + (ov.gitReposCount || 0) + '</div><div class="kpi-sub">管理员 ' + ((data.adminUsernames || []).length) + ' 人</div></div>';
@@ -1200,6 +1459,7 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
         }
         renderImportDropdown();
         renderContributorsList();
+        renderReleasesView();
         if (editingId && !(data.contributors || []).some((x) => x.id === editingId)) {
           fillEditor(data.contributors[0] || null);
         } else if (!editingId && (data.contributors || []).length > 0 && !$('fName').value.trim()) {
@@ -1447,9 +1707,54 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
       };
 
       $('pluginFilterInput').oninput = renderPluginsTable;
+      $('refreshBtnRel').onclick = loadBootstrap;
       $('refreshBtn1').onclick = loadBootstrap;
       $('refreshBtn2').onclick = loadBootstrap;
       $('refreshBtn3').onclick = loadBootstrap;
+
+      // Releases upload & notes wiring
+      const relDz = $('relDropzone');
+      relDz.onclick = () => $('relFileInput').click();
+      relDz.addEventListener('dragover', (e) => { e.preventDefault(); relDz.classList.add('dragover'); });
+      relDz.addEventListener('dragleave', () => relDz.classList.remove('dragover'));
+      relDz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        relDz.classList.remove('dragover');
+        if (e.dataTransfer?.files?.length) void uploadReleaseFiles(e.dataTransfer.files);
+      });
+      $('relFileInput').onchange = (e) => {
+        const files = e.target.files;
+        if (files && files.length) void uploadReleaseFiles(files);
+        e.target.value = '';
+      };
+      document.querySelectorAll('[data-notes-plat]').forEach((btn) => {
+        btn.onclick = () => {
+          activeNotesPlatform = btn.dataset.notesPlat;
+          renderReleasesView();
+        };
+      });
+      $('saveRelNotesBtn').onclick = async () => {
+        try {
+          const res = await api('/api/admin/releases/notes', {
+            method: 'POST',
+            body: { platform: activeNotesPlatform, notes: $('relNotesArea').value }
+          });
+          data.releases = res.releases;
+          renderReleasesView();
+          showToast('更新日志已保存');
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+      $('copyCliBtn').onclick = async () => {
+        const text = $('cliPublishCmd').textContent || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('已复制推包命令');
+        } catch {
+          showToast('复制失败，请手动选中复制');
+        }
+      };
 
       void loadBootstrap();
     })();

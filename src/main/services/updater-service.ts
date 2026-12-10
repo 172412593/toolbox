@@ -43,6 +43,8 @@ interface RemoteReleaseManifest {
     setup?: RemoteArtifact
     portable?: RemoteArtifact
     patch?: RemoteArtifact
+    dmg?: RemoteArtifact
+    zip?: RemoteArtifact
   }
   latestFull?: {
     version: string
@@ -50,6 +52,8 @@ interface RemoteReleaseManifest {
     artifacts?: {
       setup?: RemoteArtifact
       portable?: RemoteArtifact
+      dmg?: RemoteArtifact
+      zip?: RemoteArtifact
     }
   } | null
 }
@@ -238,15 +242,33 @@ function canApplyAsarPatch(patch: RemoteArtifact, manifest: RemoteReleaseManifes
 
 function pickPreferredArtifact(
   manifest: RemoteReleaseManifest
-): { kind: 'setup' | 'portable' | 'patch'; artifact: RemoteArtifact; targetVersion: string } | null {
-  const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE)
+): {
+  kind: 'setup' | 'portable' | 'patch' | 'dmg' | 'zip'
+  artifact: RemoteArtifact
+  targetVersion: string
+} | null {
   const patch = manifest.artifacts?.patch
-  const setup = manifest.artifacts?.setup
-  const portable = manifest.artifacts?.portable
-
   if (patch && canApplyAsarPatch(patch, manifest)) {
     return { kind: 'patch', artifact: patch, targetVersion: manifest.version }
   }
+
+  if (process.platform === 'darwin') {
+    const macZip = manifest.artifacts?.zip
+    const macDmg = manifest.artifacts?.dmg
+    if (macZip) return { kind: 'zip', artifact: macZip, targetVersion: manifest.version }
+    if (macDmg) return { kind: 'dmg', artifact: macDmg, targetVersion: manifest.version }
+
+    const full = manifest.latestFull
+    if (full?.artifacts && compareSemver(full.version, app.getVersion()) >= 0) {
+      if (full.artifacts.zip) return { kind: 'zip', artifact: full.artifacts.zip, targetVersion: full.version }
+      if (full.artifacts.dmg) return { kind: 'dmg', artifact: full.artifacts.dmg, targetVersion: full.version }
+    }
+    return null
+  }
+
+  const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE)
+  const setup = manifest.artifacts?.setup
+  const portable = manifest.artifacts?.portable
 
   if (isPortable) {
     if (portable) return { kind: 'portable', artifact: portable, targetVersion: manifest.version }
@@ -480,7 +502,7 @@ export async function checkForUpdates(opts?: {
   try {
     const currentVersion = app.getVersion()
     const remote = await fetchJson<RemoteReleaseManifest>(
-      `${baseUrl}/api/latest.json?currentVersion=${encodeURIComponent(currentVersion)}`
+      `${baseUrl}/api/latest.json?platform=${encodeURIComponent(process.platform)}&arch=${encodeURIComponent(process.arch)}&currentVersion=${encodeURIComponent(currentVersion)}`
     )
     if (!remote?.version) {
       throw new Error('更新清单缺少 version 字段')
@@ -719,6 +741,106 @@ const WINDOWS_UPDATER_PS1 = [
   '}'
 ].join('\r\n')
 
+const MACOS_UPDATER_SH = [
+  '#!/bin/sh',
+  'LOG_PATH="/tmp/toolbox-last-update.log"',
+  'log() { echo "[$(date "+%Y-%m-%d %H:%M:%S")] $1" >> "$LOG_PATH"; }',
+  'OLD_PID="$TOOLBOX_OLD_PID"',
+  'MODE="$TOOLBOX_UPDATE_MODE"',
+  'PKG_PATH="$TOOLBOX_PKG_PATH"',
+  'RES_DIR="$TOOLBOX_RESOURCES_DIR"',
+  'APP_BUNDLE="$TOOLBOX_APP_BUNDLE"',
+  'SELF_SH="$0"',
+  'log "macOS update start mode=$MODE oldPid=$OLD_PID bundle=$APP_BUNDLE"',
+  'i=0',
+  'while [ "$i" -lt 50 ]; do',
+  '  if [ -n "$OLD_PID" ] && ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
+  '  sleep 0.3',
+  '  i=$((i + 1))',
+  'done',
+  'if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then',
+  '  kill -9 "$OLD_PID" 2>/dev/null || true',
+  '  sleep 0.5',
+  'fi',
+  'if [ "$MODE" = "patch" ] && [ -n "$RES_DIR" ] && [ -d "$APP_BUNDLE" ]; then',
+  '  EXT_DIR="$(mktemp -d /tmp/toolbox_patch_XXXXXX)"',
+  '  ASAR_DST="$RES_DIR/app.asar"',
+  '  ASAR_BAK="$RES_DIR/app.asar.bak"',
+  '  if unzip -oq "$PKG_PATH" -d "$EXT_DIR" && [ -f "$EXT_DIR/app.asar" ]; then',
+  '    [ -f "$ASAR_DST" ] && cp -f "$ASAR_DST" "$ASAR_BAK" 2>/dev/null || true',
+  '    if cp -f "$EXT_DIR/app.asar" "$ASAR_DST"; then',
+  '      if [ -d "$EXT_DIR/default-plugins" ]; then',
+  '        mkdir -p "$RES_DIR/default-plugins"',
+  '        cp -Rf "$EXT_DIR/default-plugins/." "$RES_DIR/default-plugins/" 2>/dev/null || true',
+  '      fi',
+  '      rm -f "$ASAR_BAK" "$PKG_PATH" 2>/dev/null || true',
+  '      xattr -cr "$APP_BUNDLE" 2>/dev/null || true',
+  '      log "macOS patch applied successfully"',
+  '    else',
+  '      log "macOS patch swap failed, rolling back"',
+  '      [ -f "$ASAR_BAK" ] && mv -f "$ASAR_BAK" "$ASAR_DST" 2>/dev/null || true',
+  '    fi',
+  '  else',
+  '    log "macOS patch unzip failed"',
+  '  fi',
+  '  rm -rf "$EXT_DIR" 2>/dev/null || true',
+  '  open -n "$APP_BUNDLE" 2>/dev/null || true',
+  'elif [ "$MODE" = "zip" ] && [ -d "$APP_BUNDLE" ] && [ -w "$(dirname "$APP_BUNDLE")" ]; then',
+  '  EXT_DIR="$(mktemp -d /tmp/toolbox_maczip_XXXXXX)"',
+  '  if ditto -xk "$PKG_PATH" "$EXT_DIR"; then',
+  '    NEW_APP="$(find "$EXT_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)"',
+  '    if [ -n "$NEW_APP" ] && [ -d "$NEW_APP" ]; then',
+  '      BAK_APP="${APP_BUNDLE}.bak.$$"',
+  '      if mv "$APP_BUNDLE" "$BAK_APP" && ditto "$NEW_APP" "$APP_BUNDLE"; then',
+  '        xattr -cr "$APP_BUNDLE" 2>/dev/null || true',
+  '        rm -rf "$BAK_APP" "$PKG_PATH" 2>/dev/null || true',
+  '        log "macOS zip full update succeeded"',
+  '      else',
+  '        log "macOS zip swap failed, rolling back"',
+  '        rm -rf "$APP_BUNDLE" 2>/dev/null || true',
+  '        [ -d "$BAK_APP" ] && mv "$BAK_APP" "$APP_BUNDLE" 2>/dev/null || true',
+  '      fi',
+  '    fi',
+  '  fi',
+  '  rm -rf "$EXT_DIR" 2>/dev/null || true',
+  '  open -n "$APP_BUNDLE" 2>/dev/null || true',
+  'elif [ "$MODE" = "dmg" ] && [ -d "$APP_BUNDLE" ] && [ -w "$(dirname "$APP_BUNDLE")" ]; then',
+  '  MNT_DIR="$(mktemp -d /tmp/toolbox_dmg_XXXXXX)"',
+  '  if hdiutil attach -nobrowse -readonly -quiet -mountpoint "$MNT_DIR" "$PKG_PATH"; then',
+  '    NEW_APP="$(find "$MNT_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)"',
+  '    if [ -n "$NEW_APP" ] && [ -d "$NEW_APP" ]; then',
+  '      BAK_APP="${APP_BUNDLE}.bak.$$"',
+  '      if mv "$APP_BUNDLE" "$BAK_APP" && ditto "$NEW_APP" "$APP_BUNDLE"; then',
+  '        xattr -cr "$APP_BUNDLE" 2>/dev/null || true',
+  '        rm -rf "$BAK_APP" 2>/dev/null || true',
+  '        log "macOS dmg silent install succeeded"',
+  '      else',
+  '        log "macOS dmg copy failed, rolling back"',
+  '        rm -rf "$APP_BUNDLE" 2>/dev/null || true',
+  '        [ -d "$BAK_APP" ] && mv "$BAK_APP" "$APP_BUNDLE" 2>/dev/null || true',
+  '      fi',
+  '    fi',
+  '    hdiutil detach "$MNT_DIR" -force -quiet 2>/dev/null || true',
+  '    rmdir "$MNT_DIR" 2>/dev/null || true',
+  '    rm -f "$PKG_PATH" 2>/dev/null || true',
+  '    open -n "$APP_BUNDLE" 2>/dev/null || true',
+  '  else',
+  '    rmdir "$MNT_DIR" 2>/dev/null || true',
+  '    open "$PKG_PATH" 2>/dev/null || true',
+  '  fi',
+  'else',
+  '  open "$PKG_PATH" 2>/dev/null || true',
+  'fi',
+  'rm -f "$SELF_SH" 2>/dev/null || true'
+].join('\n')
+
+function resolveMacAppBundlePath(): string {
+  if (process.platform !== 'darwin' || !app.isPackaged) return ''
+  const candidate = path.resolve(process.execPath, '../../..')
+  if (!candidate.endsWith('.app') || candidate.includes('/AppTranslocation/')) return ''
+  return existsSync(candidate) ? candidate : ''
+}
+
 export async function restartAndInstallUpdate(): Promise<{ ok: boolean; error?: string }> {
   const pkgPath = snapshot.downloadedPath
   if (snapshot.state !== 'ready' || !pkgPath || !existsSync(pkgPath)) {
@@ -727,8 +849,44 @@ export async function restartAndInstallUpdate(): Promise<{ ok: boolean; error?: 
 
   try {
     const pid = process.pid
-    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE || ''
     const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+
+    if (process.platform === 'darwin') {
+      const appBundle = resolveMacAppBundlePath()
+      const tempSh = path.join(os.tmpdir(), `toolbox_upd_${stamp}.sh`)
+      const mode: 'patch' | 'zip' | 'dmg' | 'launch' =
+        app.isPackaged && snapshot.artifactKind === 'patch' && appBundle
+          ? 'patch'
+          : snapshot.artifactKind === 'zip' && appBundle
+            ? 'zip'
+            : snapshot.artifactKind === 'dmg' && appBundle
+              ? 'dmg'
+              : 'launch'
+
+      await writeFile(tempSh, MACOS_UPDATER_SH, { encoding: 'utf-8', mode: 0o755 })
+      const child = spawn('/bin/sh', [tempSh], {
+        detached: true,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          TOOLBOX_OLD_PID: String(pid),
+          TOOLBOX_UPDATE_MODE: mode,
+          TOOLBOX_PKG_PATH: pkgPath,
+          TOOLBOX_RESOURCES_DIR: process.resourcesPath,
+          TOOLBOX_APP_BUNDLE: appBundle
+        }
+      })
+      child.unref()
+
+      setTimeout(() => {
+        app.quit()
+        setTimeout(() => app.exit(0), 2000)
+      }, 150)
+
+      return { ok: true }
+    }
+
+    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE || ''
     const tempCfg = path.join(os.tmpdir(), `toolbox_upd_${stamp}.json`)
     const tempPs1 = path.join(os.tmpdir(), `toolbox_upd_${stamp}.ps1`)
     const tempVbs = path.join(os.tmpdir(), `toolbox_upd_${stamp}.vbs`)

@@ -2,10 +2,12 @@ import { strFromU8, unzipSync, zipSync } from 'fflate'
 import crypto from 'node:crypto'
 import {
   createReadStream,
+  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -584,118 +586,334 @@ function readPatchMeta(distDir, version, zipPath) {
   return {}
 }
 
-function readFullReleaseMeta(distDir) {
-  const metaPath = path.join(distDir, 'full-release-meta.json')
-  if (!existsSync(metaPath)) return {}
-  try {
-    const parsed = JSON.parse(readFileSync(metaPath, 'utf-8'))
-    return {
-      minFullVersion:
-        typeof parsed.minFullVersion === 'string' && parsed.minFullVersion.trim()
-          ? parsed.minFullVersion.trim()
-          : undefined,
-      requiredBins: Array.isArray(parsed.requiredBins)
-        ? parsed.requiredBins.map(String).filter(Boolean)
-        : undefined
+function readFullReleaseMeta(distDir, platform = 'win32') {
+  const candidates =
+    platform === 'darwin'
+      ? [path.join(distDir, 'full-release-meta-mac.json'), path.join(distDir, 'full-release-meta.json')]
+      : [path.join(distDir, 'full-release-meta.json')]
+  for (const metaPath of candidates) {
+    if (!existsSync(metaPath)) continue
+    try {
+      const parsed = JSON.parse(readFileSync(metaPath, 'utf-8'))
+      return {
+        minFullVersion:
+          typeof parsed.minFullVersion === 'string' && parsed.minFullVersion.trim()
+            ? parsed.minFullVersion.trim()
+            : undefined,
+        requiredBins: Array.isArray(parsed.requiredBins)
+          ? parsed.requiredBins.map(String).filter(Boolean)
+          : undefined
+      }
+    } catch {
+      // ignore malformed
     }
-  } catch {
-    return {}
   }
+  return {}
 }
 
-async function scanLatestRelease() {
-  if (!existsSync(DIST_DIR)) return null
-  const files = readdirSync(DIST_DIR)
-  const releases = new Map()
-  const exePattern = /^ToolBox-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(Setup|Portable)\.exe$/i
-  const patchPattern = /^ToolBox-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-Patch\.zip$/i
+function readReleaseNotesText(platform = 'win32') {
+  const primary = path.join(DIST_DIR, platform === 'darwin' ? 'release-notes-mac.txt' : 'release-notes.txt')
+  const fallback = path.join(DIST_DIR, 'release-notes.txt')
+  for (const p of platform === 'darwin' ? [primary, fallback] : [primary]) {
+    if (existsSync(p)) {
+      try {
+        const raw = readFileSync(p, 'utf-8').trim()
+        if (raw) return raw
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return ''
+}
 
-  for (const fileName of files) {
-    const exeMatch = fileName.match(exePattern)
-    const patchMatch = exeMatch ? null : fileName.match(patchPattern)
-    if (!exeMatch && !patchMatch) continue
+function parseReleaseFileName(fileName) {
+  const ver = '(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+?)?)'
+  let m
 
-    const version = exeMatch ? exeMatch[1] : patchMatch[1]
-    const kind = exeMatch ? exeMatch[2].toLowerCase() : 'patch'
+  // Windows installers
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-(Setup|Portable)\\.exe$`, 'i')))) {
+    return { platform: 'win32', arch: 'x64', kind: m[2].toLowerCase(), version: m[1] }
+  }
+
+  // Platform-specific or shared ASAR hot patch
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-win-Patch\\.zip$`, 'i')))) {
+    return { platform: 'win32', arch: 'all', kind: 'patch', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-mac-Patch\\.zip$`, 'i')))) {
+    return { platform: 'darwin', arch: 'all', kind: 'patch', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-Patch\\.zip$`, 'i')))) {
+    return { platform: 'shared', arch: 'all', kind: 'patch', version: m[1] }
+  }
+
+  // macOS DMG: explicit -mac-arch first so prerelease ver never swallows "-mac"
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-mac-(arm64|x64|universal)\\.dmg$`, 'i')))) {
+    return { platform: 'darwin', arch: m[2].toLowerCase(), kind: 'dmg', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-(arm64|x64|universal)\\.dmg$`, 'i')))) {
+    return { platform: 'darwin', arch: m[2].toLowerCase(), kind: 'dmg', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-mac\\.dmg$`, 'i')))) {
+    return { platform: 'darwin', arch: 'universal', kind: 'dmg', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}\\.dmg$`, 'i')))) {
+    return { platform: 'darwin', arch: 'universal', kind: 'dmg', version: m[1] }
+  }
+
+  // macOS ZIP
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-mac-(arm64|x64|universal)\\.zip$`, 'i')))) {
+    return { platform: 'darwin', arch: m[2].toLowerCase(), kind: 'zip', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-(arm64|x64|universal)-mac\\.zip$`, 'i')))) {
+    return { platform: 'darwin', arch: m[2].toLowerCase(), kind: 'zip', version: m[1] }
+  }
+  if ((m = fileName.match(new RegExp(`^ToolBox-${ver}-mac\\.zip$`, 'i')))) {
+    return { platform: 'darwin', arch: 'universal', kind: 'zip', version: m[1] }
+  }
+
+  return null
+}
+
+function isAllowedUploadFileName(fileName) {
+  if (!fileName || fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) return false
+  if (parseReleaseFileName(fileName)) return true
+  if (/^ToolBox-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:(?:win|mac)-)?Patch\.json$/i.test(fileName)) return true
+  if (/^full-release-meta(?:-mac)?\.json$/i.test(fileName)) return true
+  return false
+}
+
+async function scanAllPlatformReleases() {
+  const empty = {
+    win32: null,
+    darwin: null,
+    files: [],
+    winNotes: readReleaseNotesText('win32'),
+    macNotes: readReleaseNotesText('darwin')
+  }
+  if (!existsSync(DIST_DIR)) return empty
+
+  const rawFiles = readdirSync(DIST_DIR)
+  const parsedEntries = []
+  for (const fileName of rawFiles) {
+    const info = parseReleaseFileName(fileName)
+    if (!info) continue
     const fullPath = path.join(DIST_DIR, fileName)
-    const st = statSync(fullPath)
-    if (!st.isFile()) continue
-
-    if (!releases.has(version)) {
-      releases.set(version, { version, publishedAtMs: st.mtimeMs, artifacts: {} })
-    }
-    const entry = releases.get(version)
-    if (st.mtimeMs > entry.publishedAtMs) entry.publishedAtMs = st.mtimeMs
-    entry.artifacts[kind] = { fileName, fullPath, sizeBytes: st.size, mtimeMs: st.mtimeMs }
-  }
-
-  if (releases.size === 0) return null
-  const sortedVersions = Array.from(releases.keys()).sort((a, b) => compareSemver(b, a))
-  const latest = releases.get(sortedVersions[0])
-
-  const notesPath = path.join(DIST_DIR, 'release-notes.txt')
-  let notes = `ToolBox v${latest.version} 已发布，支持一键自动更新。`
-  if (existsSync(notesPath)) {
+    let st
     try {
-      const raw = readFileSync(notesPath, 'utf-8').trim()
-      if (raw) notes = raw
+      st = statSync(fullPath)
     } catch {
-      // Ignore
+      continue
     }
+    if (!st.isFile()) continue
+    const sha256 = await computeFileSha256(fullPath, st.size, st.mtimeMs)
+    const extra = info.kind === 'patch' ? readPatchMeta(DIST_DIR, info.version, fullPath) : {}
+    parsedEntries.push({
+      ...info,
+      fileName,
+      fullPath,
+      sizeBytes: st.size,
+      mtimeMs: st.mtimeMs,
+      sha256,
+      url: `/downloads/${encodeURIComponent(fileName)}`,
+      updatedAt: new Date(st.mtimeMs).toISOString(),
+      extra
+    })
   }
 
-  const buildArtifactsMap = async (relEntry) => {
-    const out = {}
-    for (const [kind, info] of Object.entries(relEntry.artifacts)) {
-      const sha256 = await computeFileSha256(info.fullPath, info.sizeBytes, info.mtimeMs)
-      const extra = kind === 'patch' ? readPatchMeta(DIST_DIR, relEntry.version, info.fullPath) : {}
-      out[kind] = {
-        fileName: info.fileName,
-        url: `/downloads/${encodeURIComponent(info.fileName)}`,
-        sizeBytes: info.sizeBytes,
-        sha256,
-        ...extra
-      }
-    }
-    return out
+  const toArtifactObj = (item) => ({
+    fileName: item.fileName,
+    url: item.url,
+    sizeBytes: item.sizeBytes,
+    sha256: item.sha256,
+    arch: item.arch,
+    ...item.extra
+  })
+
+  // ---- Build Windows (win32) Release ----
+  const winMap = new Map()
+  for (const e of parsedEntries) {
+    if (e.platform !== 'win32' && e.platform !== 'shared') continue
+    if (!winMap.has(e.version)) winMap.set(e.version, { version: e.version, publishedAtMs: e.mtimeMs, artifacts: {} })
+    const rel = winMap.get(e.version)
+    if (e.mtimeMs > rel.publishedAtMs) rel.publishedAtMs = e.mtimeMs
+    // Prefer win32-specific patch over shared if both exist
+    if (e.kind === 'patch' && rel.artifacts.patch && e.platform === 'shared') continue
+    rel.artifacts[e.kind] = toArtifactObj(e)
   }
 
-  const artifacts = await buildArtifactsMap(latest)
-  const fullMeta = readFullReleaseMeta(DIST_DIR)
-
-  // If latest release is patch-only, also expose the newest full installer for brand-new users on /
-  // and for older clients whose installed version is below minFullVersion
-  let latestFull = null
-  if (!artifacts.setup && !artifacts.portable) {
-    for (const ver of sortedVersions) {
-      const candidate = releases.get(ver)
-      if (candidate?.artifacts?.setup || candidate?.artifacts?.portable) {
-        const fullArtifacts = await buildArtifactsMap(candidate)
-        delete fullArtifacts.patch
-        latestFull = {
-          version: candidate.version,
-          publishedAt: new Date(candidate.publishedAtMs).toISOString(),
-          artifacts: fullArtifacts
+  let win32 = null
+  if (winMap.size > 0) {
+    const sortedWin = Array.from(winMap.keys()).sort((a, b) => compareSemver(b, a))
+    const latest = winMap.get(sortedWin[0])
+    const fullMeta = readFullReleaseMeta(DIST_DIR, 'win32')
+    let latestFull = null
+    if (!latest.artifacts.setup && !latest.artifacts.portable) {
+      for (const v of sortedWin) {
+        const cand = winMap.get(v)
+        if (cand?.artifacts?.setup || cand?.artifacts?.portable) {
+          const fullArts = { ...cand.artifacts }
+          delete fullArts.patch
+          latestFull = {
+            version: cand.version,
+            publishedAt: new Date(cand.publishedAtMs).toISOString(),
+            artifacts: fullArts
+          }
+          break
         }
-        break
       }
+    }
+    const minFullVersion = fullMeta.minFullVersion || latest.artifacts.patch?.minFullVersion || undefined
+    const requiredBins = fullMeta.requiredBins || latest.artifacts.patch?.requiredBins || undefined
+    win32 = {
+      version: latest.version,
+      platform: 'win32',
+      publishedAt: new Date(latest.publishedAtMs).toISOString(),
+      notes: empty.winNotes || `ToolBox v${latest.version} 已发布，支持一键自动更新。`,
+      updateMode: latest.artifacts.patch ? 'patch' : 'full',
+      ...(minFullVersion ? { minFullVersion } : {}),
+      ...(requiredBins ? { requiredBins } : {}),
+      artifacts: latest.artifacts,
+      latestFull
     }
   }
 
-  const minFullVersion = fullMeta.minFullVersion || artifacts.patch?.minFullVersion || undefined
-  const requiredBins = fullMeta.requiredBins || artifacts.patch?.requiredBins || undefined
-  const updateMode = artifacts.patch ? 'patch' : 'full'
+  // ---- Build macOS (darwin) Release (only active when at least one macOS native artifact exists!) ----
+  const hasAnyMacNative = parsedEntries.some((e) => e.platform === 'darwin')
+  let darwin = null
+  if (hasAnyMacNative) {
+    const macFullMeta = readFullReleaseMeta(DIST_DIR, 'darwin')
+    const macNotes = empty.macNotes || empty.winNotes
 
-  return {
-    version: latest.version,
-    publishedAt: new Date(latest.publishedAtMs).toISOString(),
-    notes,
-    updateMode,
-    ...(minFullVersion ? { minFullVersion } : {}),
-    ...(requiredBins ? { requiredBins } : {}),
-    artifacts,
-    latestFull
+    const buildMacArchManifest = (targetArch) => {
+      const archMap = new Map()
+      for (const e of parsedEntries) {
+        const matchesNative =
+          e.platform === 'darwin' &&
+          (e.kind === 'patch' || e.arch === targetArch || e.arch === 'universal')
+        const matchesSharedPatch = e.platform === 'shared' && e.kind === 'patch'
+        if (!matchesNative && !matchesSharedPatch) continue
+
+        if (!archMap.has(e.version)) {
+          archMap.set(e.version, { version: e.version, publishedAtMs: e.mtimeMs, artifacts: {}, _archRank: {} })
+        }
+        const rel = archMap.get(e.version)
+        if (e.mtimeMs > rel.publishedAtMs) rel.publishedAtMs = e.mtimeMs
+
+        // Prefer exact arch (rank 2) over universal/shared (rank 1)
+        const rank = e.platform === 'darwin' && e.arch === targetArch ? 2 : 1
+        if ((rel._archRank[e.kind] || 0) >= rank) continue
+        rel._archRank[e.kind] = rank
+        rel.artifacts[e.kind] = toArtifactObj(e)
+      }
+
+      // Must have at least one native dmg or zip for this arch to be downloadable/upgradable
+      const hasNativeFullForArch = Array.from(archMap.values()).some((r) => r.artifacts.dmg || r.artifacts.zip)
+      if (!hasNativeFullForArch) return null
+
+      const sorted = Array.from(archMap.keys()).sort((a, b) => compareSemver(b, a))
+      const latest = archMap.get(sorted[0])
+      let latestFull = null
+      if (!latest.artifacts.dmg && !latest.artifacts.zip) {
+        for (const v of sorted) {
+          const cand = archMap.get(v)
+          if (cand?.artifacts?.dmg || cand?.artifacts?.zip) {
+            const fullArts = { ...cand.artifacts }
+            delete fullArts.patch
+            latestFull = {
+              version: cand.version,
+              publishedAt: new Date(cand.publishedAtMs).toISOString(),
+              artifacts: fullArts
+            }
+            break
+          }
+        }
+      }
+      const minFullVersion = macFullMeta.minFullVersion || latest.artifacts.patch?.minFullVersion || undefined
+      const requiredBins = macFullMeta.requiredBins || latest.artifacts.patch?.requiredBins || undefined
+      return {
+        version: latest.version,
+        platform: 'darwin',
+        arch: targetArch,
+        publishedAt: new Date(latest.publishedAtMs).toISOString(),
+        notes: macNotes || `ToolBox macOS v${latest.version} 已发布，支持一键自动更新。`,
+        updateMode: latest.artifacts.patch ? 'patch' : 'full',
+        ...(minFullVersion ? { minFullVersion } : {}),
+        ...(requiredBins ? { requiredBins } : {}),
+        artifacts: latest.artifacts,
+        latestFull
+      }
+    }
+
+    const byArch = {
+      arm64: buildMacArchManifest('arm64'),
+      x64: buildMacArchManifest('x64')
+    }
+
+    // Aggregate latest macOS version & all mac artifacts for homepage download showcase
+    const macAllMap = new Map()
+    for (const e of parsedEntries) {
+      if (e.platform !== 'darwin' && !(e.platform === 'shared' && e.kind === 'patch')) continue
+      if (!macAllMap.has(e.version)) macAllMap.set(e.version, { version: e.version, publishedAtMs: e.mtimeMs, artifacts: {} })
+      const rel = macAllMap.get(e.version)
+      if (e.mtimeMs > rel.publishedAtMs) rel.publishedAtMs = e.mtimeMs
+      const key =
+        e.kind === 'patch'
+          ? 'patch'
+          : `${e.kind}${e.arch === 'arm64' ? 'Arm64' : e.arch === 'x64' ? 'X64' : 'Universal'}`
+      if (key === 'patch' && rel.artifacts.patch && e.platform === 'shared') continue
+      rel.artifacts[key] = toArtifactObj(e)
+    }
+    const sortedMac = Array.from(macAllMap.keys()).sort((a, b) => compareSemver(b, a))
+    const latestMac = macAllMap.get(sortedMac[0])
+    let latestFullMac = null
+    const hasLatestFull = Object.keys(latestMac.artifacts).some((k) => k !== 'patch')
+    if (!hasLatestFull) {
+      for (const v of sortedMac) {
+        const cand = macAllMap.get(v)
+        const fullArts = Object.fromEntries(Object.entries(cand.artifacts).filter(([k]) => k !== 'patch'))
+        if (Object.keys(fullArts).length > 0) {
+          latestFullMac = {
+            version: cand.version,
+            publishedAt: new Date(cand.publishedAtMs).toISOString(),
+            artifacts: fullArts
+          }
+          break
+        }
+      }
+    }
+
+    darwin = {
+      version: latestMac.version,
+      platform: 'darwin',
+      publishedAt: new Date(latestMac.publishedAtMs).toISOString(),
+      notes: macNotes || `ToolBox macOS v${latestMac.version} 已发布，支持应用内自动更新。`,
+      updateMode: latestMac.artifacts.patch ? 'patch' : 'full',
+      artifacts: latestMac.artifacts,
+      latestFull: latestFullMac,
+      byArch
+    }
   }
+
+  const files = parsedEntries
+    .map(({ fullPath: _fp, extra: _ex, mtimeMs: _mt, ...rest }) => rest)
+    .sort((a, b) => compareSemver(b.version, a.version) || a.fileName.localeCompare(b.fileName))
+
+  return { win32, darwin, files, winNotes: empty.winNotes, macNotes: empty.macNotes }
+}
+
+async function scanLatestRelease(platform = 'win32', arch = '') {
+  const all = await scanAllPlatformReleases()
+  const normPlatform = String(platform || 'win32').toLowerCase()
+  if (normPlatform === 'darwin' || normPlatform === 'mac' || normPlatform === 'macos') {
+    if (!all.darwin) return null
+    const normArch = String(arch || '').toLowerCase()
+    if (normArch === 'arm64' || normArch === 'x64') {
+      return all.darwin.byArch[normArch] || null
+    }
+    return all.darwin.byArch.arm64 || all.darwin.byArch.x64 || all.darwin
+  }
+  return all.win32
 }
 
 // ============================================================================
@@ -735,9 +953,10 @@ function readJsonBody(req) {
   })
 }
 
-function renderHtmlPage(release, hostHeader, gitRepos = []) {
+function renderHtmlPage(allReleases, hostHeader, gitRepos = []) {
   return renderHubLandingPage({
-    release,
+    release: allReleases?.win32 || null,
+    macRelease: allReleases?.darwin || null,
     hostHeader,
     gitRepos,
     marketStore,
@@ -753,7 +972,7 @@ function renderHtmlPage(release, hostHeader, gitRepos = []) {
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, HEAD, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-File-Name')
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204)
@@ -792,11 +1011,13 @@ const server = http.createServer(async (req, res) => {
 
     // Health
     if (pathname === '/health' && req.method === 'GET') {
-      const [release, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
+      const [allReleases, gitRepos] = await Promise.all([scanAllPlatformReleases(), gitService.listRepos()])
       return sendJson(res, 200, {
         ok: true,
         uptimeSeconds: Math.round(process.uptime()),
-        latestVersion: release?.version ?? null,
+        latestVersion: allReleases.win32?.version ?? allReleases.darwin?.version ?? null,
+        latestWinVersion: allReleases.win32?.version ?? null,
+        latestMacVersion: allReleases.darwin?.version ?? null,
         usersCount: usersStore.length,
         pluginsCount: marketStore.length,
         gitAvailable: gitService.available,
@@ -1115,22 +1336,38 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ======================================================================
-    // App Auto-Update Endpoints
+    // App Auto-Update Endpoints (Windows + macOS Multi-Platform)
     // ======================================================================
+    if (pathname === '/api/releases' && req.method === 'GET') {
+      const all = await scanAllPlatformReleases()
+      return sendJson(res, 200, all)
+    }
+
     if ((pathname === '/api/latest.json' || pathname === '/latest.json') && req.method === 'GET') {
-      const release = await scanLatestRelease()
+      const platform = (url.searchParams.get('platform') || 'win32').trim().toLowerCase()
+      const arch = (url.searchParams.get('arch') || '').trim().toLowerCase()
+      const release = await scanLatestRelease(platform, arch)
       if (!release) {
-        return sendJson(res, 404, { error: '暂无可用安装包，请先在服务端执行 pnpm dist:win' })
+        const hint =
+          platform === 'darwin' || platform === 'mac' || platform === 'macos'
+            ? '服务端暂未发布适配该架构的 macOS 安装包'
+            : '暂无可用安装包，请先在服务端执行 pnpm dist:win'
+        return sendJson(res, 404, { error: hint })
       }
       // If client reports its currentVersion and is older than minFullVersion while latest is
       // a patch-only release, serve latestFull first so it automatically runs full silent install.
       const clientVer = (url.searchParams.get('currentVersion') || '').trim()
+      const hasFullInLatest = Boolean(
+        release.artifacts?.setup ||
+          release.artifacts?.portable ||
+          release.artifacts?.dmg ||
+          release.artifacts?.zip
+      )
       if (
         clientVer &&
         release.minFullVersion &&
         compareSemver(clientVer, release.minFullVersion) < 0 &&
-        !release.artifacts.setup &&
-        !release.artifacts.portable &&
+        !hasFullInLatest &&
         release.latestFull
       ) {
         return sendJson(res, 200, {
@@ -1252,20 +1489,22 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/admin/bootstrap' && req.method === 'GET') {
       const auth = authenticateAdmin(req, res)
       if (!auth) return
-      const [release, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
+      const [allReleases, gitRepos] = await Promise.all([scanAllPlatformReleases(), gitService.listRepos()])
       const totalDownloads = marketStore.reduce((s, p) => s + (Number(p.downloads) || 0), 0)
       return sendJson(res, 200, {
         me: publicUser(auth.user),
         overview: {
           uptimeSeconds: Math.round(process.uptime()),
-          latestVersion: release?.version ?? null,
-          updateMode: release?.updateMode ?? 'full',
-          releaseNotes: release?.notes ?? '',
+          latestVersion: allReleases.win32?.version ?? allReleases.darwin?.version ?? null,
+          latestMacVersion: allReleases.darwin?.version ?? null,
+          updateMode: allReleases.win32?.updateMode ?? 'full',
+          releaseNotes: allReleases.win32?.notes ?? '',
           pluginsCount: marketStore.length,
           totalDownloads,
           usersCount: usersStore.length,
           gitReposCount: gitRepos.length
         },
+        releases: allReleases,
         contributors: enrichContributors(contributorsStore),
         plugins: marketStore.map((p) => {
           const copy = { ...p }
@@ -1275,6 +1514,139 @@ const server = http.createServer(async (req, res) => {
         users: usersStore.map(publicUser),
         adminUsernames: adminConfig.adminUsernames
       })
+    }
+
+    // Streaming Release Binary Upload (supports GB-sized .dmg / .zip / .exe with minimal RAM)
+    if (pathname === '/api/admin/releases/upload' && req.method === 'POST') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const rawName = (url.searchParams.get('fileName') || String(req.headers['x-file-name'] || '')).trim()
+      let fileName = rawName
+      try {
+        fileName = decodeURIComponent(rawName)
+      } catch {
+        // keep rawName
+      }
+      if (!isAllowedUploadFileName(fileName)) {
+        req.resume()
+        return sendJson(res, 400, {
+          error:
+            '文件名不符合规范。支持：ToolBox-x.y.z-mac-arm64.dmg / .zip、ToolBox-x.y.z-mac-x64.dmg / .zip、ToolBox-x.y.z-Setup.exe、ToolBox-x.y.z-Portable.exe、ToolBox-x.y.z-Patch.zip 等'
+        })
+      }
+
+      mkdirSync(DIST_DIR, { recursive: true })
+      const finalPath = path.join(DIST_DIR, fileName)
+      const tempPath = path.join(DIST_DIR, `.upload_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.part`)
+      const MAX_RELEASE_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB cap
+
+      try {
+        const uploaded = await new Promise((resolve, reject) => {
+          const hash = crypto.createHash('sha256')
+          const out = createWriteStream(tempPath)
+          let bytes = 0
+          let failed = false
+
+          const abort = (err) => {
+            if (failed) return
+            failed = true
+            out.destroy()
+            try {
+              if (existsSync(tempPath)) unlinkSync(tempPath)
+            } catch {
+              // ignore
+            }
+            reject(err)
+          }
+
+          req.on('data', (chunk) => {
+            bytes += chunk.length
+            if (bytes > MAX_RELEASE_BYTES) {
+              req.destroy()
+              abort(new Error('文件体积超过 2 GB 上限'))
+              return
+            }
+            hash.update(chunk)
+          })
+          req.on('aborted', () => abort(new Error('上传被客户端中断')))
+          req.on('error', abort)
+          out.on('error', abort)
+          out.on('finish', () => {
+            if (!failed) resolve({ sizeBytes: bytes, sha256: hash.digest('hex') })
+          })
+          req.pipe(out)
+        })
+
+        if (uploaded.sizeBytes <= 0) {
+          if (existsSync(tempPath)) unlinkSync(tempPath)
+          return sendJson(res, 400, { error: '上传文件为空' })
+        }
+
+        if (existsSync(finalPath)) {
+          try {
+            unlinkSync(finalPath)
+          } catch {
+            // ignore
+          }
+        }
+        renameSync(tempPath, finalPath)
+
+        // Optional notes passed via query string
+        const notesParam = (url.searchParams.get('notes') || '').trim()
+        const parsed = parseReleaseFileName(fileName)
+        if (notesParam) {
+          const notesFile = parsed?.platform === 'darwin' ? 'release-notes-mac.txt' : 'release-notes.txt'
+          writeFileSync(path.join(DIST_DIR, notesFile), notesParam + '\n', 'utf-8')
+        }
+
+        const releases = await scanAllPlatformReleases()
+        return sendJson(res, 200, {
+          ok: true,
+          fileName,
+          sizeBytes: uploaded.sizeBytes,
+          sha256: uploaded.sha256,
+          parsed,
+          releases
+        })
+      } catch (err) {
+        try {
+          if (existsSync(tempPath)) unlinkSync(tempPath)
+        } catch {
+          // ignore
+        }
+        return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) })
+      }
+    }
+
+    if (pathname === '/api/admin/releases/notes' && req.method === 'POST') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const body = await readJsonBody(req)
+      const platform = String(body.platform || 'win32').toLowerCase()
+      const notes = String(body.notes ?? '').trim()
+      mkdirSync(DIST_DIR, { recursive: true })
+      const targetFile = platform === 'darwin' ? 'release-notes-mac.txt' : 'release-notes.txt'
+      writeFileSync(path.join(DIST_DIR, targetFile), notes ? `${notes}\n` : '', 'utf-8')
+      const releases = await scanAllPlatformReleases()
+      return sendJson(res, 200, { ok: true, releases })
+    }
+
+    const adminDelReleaseMatch = pathname.match(/^\/api\/admin\/releases\/([^/]+)$/)
+    if (adminDelReleaseMatch && req.method === 'DELETE') {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const fileName = decodeURIComponent(adminDelReleaseMatch[1])
+      if (!isAllowedUploadFileName(fileName)) {
+        return sendJson(res, 400, { error: '不允许删除非安装包文件' })
+      }
+      const targetPath = path.resolve(DIST_DIR, fileName)
+      const baseWithSep = path.resolve(DIST_DIR) + path.sep
+      if (!targetPath.startsWith(baseWithSep) || !existsSync(targetPath)) {
+        return sendJson(res, 404, { error: '未找到该版本文件' })
+      }
+      unlinkSync(targetPath)
+      const releases = await scanAllPlatformReleases()
+      return sendJson(res, 200, { ok: true, releases })
     }
 
     if (pathname === '/api/admin/upload-avatar' && req.method === 'POST') {
@@ -1484,12 +1856,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/' && req.method === 'GET') {
-      const [release, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
+      const [allReleases, gitRepos] = await Promise.all([scanAllPlatformReleases(), gitService.listRepos()])
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store'
       })
-      res.end(renderHtmlPage(release, req.headers.host || `172.168.1.52:${PORT}`, gitRepos))
+      res.end(renderHtmlPage(allReleases, req.headers.host || `172.168.1.52:${PORT}`, gitRepos))
       return
     }
 
@@ -1509,9 +1881,15 @@ server.listen(PORT, HOST, async () => {
       if (a.family === 'IPv4' && !a.internal) lanIps.push(a.address)
     }
   }
-  const [latest, gitRepos] = await Promise.all([scanLatestRelease(), gitService.listRepos()])
+  const [allRel, gitRepos] = await Promise.all([scanAllPlatformReleases(), gitService.listRepos()])
+  const verSummary = [
+    allRel.win32 ? `win v${allRel.win32.version}` : null,
+    allRel.darwin ? `mac v${allRel.darwin.version}` : null
+  ]
+    .filter(Boolean)
+    .join(', ') || 'none'
   console.log(`[ToolBox Hub Server] Listening on http://${HOST}:${PORT}`)
-  console.log(`[ToolBox Hub Server] App Dist: ${DIST_DIR} (${latest ? `v${latest.version}` : 'none'})`)
+  console.log(`[ToolBox Hub Server] App Dist: ${DIST_DIR} (${verSummary})`)
   console.log(`[ToolBox Hub Server] Data Dir: ${DATA_DIR} (${usersStore.length} users, ${marketStore.length} market plugins)`)
   console.log(
     `[ToolBox Hub Server] Git Service: ${gitService.available ? 'enabled' : 'unavailable'} | Repos: ${gitService.reposDir} (${gitRepos.map((r) => `${r.name}.git`).join(', ') || 'none'})`

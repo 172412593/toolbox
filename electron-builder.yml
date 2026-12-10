@@ -51,3 +51,20 @@ nsis:
 
 portable:
   artifactName: "${productName}-${version}-Portable.${ext}"
+
+mac:
+  icon: resources/icon.png
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+
+dmg:
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
