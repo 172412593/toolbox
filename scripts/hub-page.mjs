@@ -245,7 +245,7 @@ export function renderHubLandingPage({
           </article>`
           })
           .join('')}</div>`
-      : `<div class="empty-panel">暂未配置核心贡献者，前往 <a href="/admin">管理后台</a> 上传头像与昵称即可展示在这里。</div>`
+      : `<div class="empty-panel">暂未收录核心贡献者。</div>`
 
   const gitHtml =
     gitRepos.length > 0
@@ -1539,8 +1539,7 @@ export function renderHubLandingPage({
       </nav>
 
       <div class="nav-actions">
-        <a class="btn btn-sm btn-glass" href="/git">Git 协作 ↗</a>
-        <a class="btn btn-sm btn-glass" href="/admin">管理后台</a>
+        <a class="btn btn-sm btn-glass" href="/git">Git 协作中心 ↗</a>
         <a class="btn btn-sm btn-primary" href="${primaryDownload ? escapeHtml(primaryDownload.url) : '#downloads'}">下载客户端</a>
       </div>
     </div>
@@ -1725,7 +1724,6 @@ export function renderHubLandingPage({
             <h2 class="sec-title">核心贡献者 (${contributors.length})</h2>
             <p class="sec-sub">致谢持续共建 ToolBox 桌面底座与团队插件生态的核心成员，插件贡献数据随广场发布实时同步。</p>
           </div>
-          <a class="btn btn-sm btn-glass" href="/admin">后台配置成员与头像 →</a>
         </div>
 
         ${contributorsHtml}
@@ -1818,7 +1816,6 @@ export function renderHubLandingPage({
         <span>ToolBox LAN Hub · ${escapeHtml(baseUrl)}</span>
       </div>
       <div class="footer-links">
-        <a href="/admin">/admin</a>
         <a href="/health">/health</a>
         <a href="/api/contributors">/api/contributors</a>
         <a href="/api/latest.json">/api/latest.json</a>
