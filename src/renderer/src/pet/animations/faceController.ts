@@ -330,64 +330,68 @@ export class ManboFaceController {
       const cw = w / 4 // 256
       const ch = h / 8 // 128
 
-      // --- 1. CRY cell (col=3, row=2): vibrant anime waterfall tears flowing from T T eyes ---
+      // --- 1. CRY cell (col=3, row=2): repaint cleanly at natural eye height (y=0.50) with anime waterfall tears ---
       const cryX = 3 * cw
       const cryY = 2 * ch
-      const drawWaterfallEye = (cx: number) => {
+      // Sample exact skin tone from top-left corner of cell (3,2) so we can cleanly replace the high-mounted T T
+      const skinSample = ctx.getImageData(Math.round(cryX + 4), Math.round(cryY + 4), 1, 1).data
+      ctx.fillStyle = `rgb(${skinSample[0]}, ${skinSample[1]}, ${skinSample[2]})`
+      ctx.fillRect(cryX, cryY, cw, ch)
+
+      const drawWaterfallEye = (cx: number, side: -1 | 1) => {
         ctx.save()
-        // Soft tear-flushed pink tint under eyelids
-        const blushGrad = ctx.createRadialGradient(cx, cryY + ch * 0.56, 2, cx, cryY + ch * 0.56, cw * 0.19)
-        blushGrad.addColorStop(0, 'rgba(255, 132, 152, 0.34)')
+        // Soft tear-flushed pink tint under natural eye level
+        const blushGrad = ctx.createRadialGradient(cx, cryY + ch * 0.66, 2, cx, cryY + ch * 0.66, cw * 0.19)
+        blushGrad.addColorStop(0, 'rgba(255, 132, 152, 0.36)')
         blushGrad.addColorStop(1, 'rgba(255, 132, 152, 0)')
         ctx.fillStyle = blushGrad
-        ctx.fillRect(cx - cw * 0.2, cryY + ch * 0.34, cw * 0.4, ch * 0.48)
+        ctx.fillRect(cx - cw * 0.2, cryY + ch * 0.48, cw * 0.4, ch * 0.44)
 
-        // Bright translucent cyan-blue waterfall tear stream pouring down from the T bar!
-        const tearGrad = ctx.createLinearGradient(cx, cryY + ch * 0.36, cx, cryY + ch * 0.96)
-        tearGrad.addColorStop(0, 'rgba(96, 210, 255, 0.95)')
-        tearGrad.addColorStop(0.55, 'rgba(130, 224, 255, 0.88)')
-        tearGrad.addColorStop(1, 'rgba(175, 238, 255, 0.62)')
+        // Bright translucent cyan-blue waterfall tear stream pouring down from natural lower lid (y=0.53 -> 0.96)
+        const tearGrad = ctx.createLinearGradient(cx, cryY + ch * 0.52, cx, cryY + ch * 0.97)
+        tearGrad.addColorStop(0, 'rgba(92, 208, 255, 0.96)')
+        tearGrad.addColorStop(0.55, 'rgba(130, 224, 255, 0.90)')
+        tearGrad.addColorStop(1, 'rgba(175, 238, 255, 0.64)')
         ctx.fillStyle = tearGrad
         ctx.beginPath()
-        ctx.moveTo(cx - cw * 0.135, cryY + ch * 0.37)
-        ctx.lineTo(cx + cw * 0.135, cryY + ch * 0.37)
+        ctx.moveTo(cx - cw * 0.125, cryY + ch * 0.53)
+        ctx.lineTo(cx + cw * 0.125, cryY + ch * 0.53)
         ctx.bezierCurveTo(
-          cx + cw * 0.155,
-          cryY + ch * 0.62,
           cx + cw * 0.145,
-          cryY + ch * 0.86,
-          cx + cw * 0.115,
-          cryY + ch * 0.95
+          cryY + ch * 0.72,
+          cx + cw * 0.135,
+          cryY + ch * 0.89,
+          cx + cw * 0.105,
+          cryY + ch * 0.955
         )
-        ctx.quadraticCurveTo(cx, cryY + ch * 0.99, cx - cw * 0.115, cryY + ch * 0.95)
+        ctx.quadraticCurveTo(cx, cryY + ch * 0.99, cx - cw * 0.105, cryY + ch * 0.955)
         ctx.bezierCurveTo(
-          cx - cw * 0.145,
-          cryY + ch * 0.86,
-          cx - cw * 0.155,
-          cryY + ch * 0.62,
           cx - cw * 0.135,
-          cryY + ch * 0.37
+          cryY + ch * 0.89,
+          cx - cw * 0.145,
+          cryY + ch * 0.72,
+          cx - cw * 0.125,
+          cryY + ch * 0.53
         )
         ctx.closePath()
         ctx.fill()
 
-        // Crisp deeper-blue outline edge on tear stream so it pops in toon shading
         ctx.strokeStyle = 'rgba(56, 152, 232, 0.85)'
         ctx.lineWidth = Math.max(1.5, w * 0.0022)
         ctx.stroke()
 
-        // Glossy white anime highlight streaks inside waterfall
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)'
+        // Glossy white anime highlight streaks inside tear waterfall
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)'
         ctx.lineCap = 'round'
-        ctx.lineWidth = Math.max(2, w * 0.0032)
+        ctx.lineWidth = Math.max(2, w * 0.003)
         ctx.beginPath()
-        ctx.moveTo(cx - cw * 0.06, cryY + ch * 0.44)
-        ctx.lineTo(cx - cw * 0.06, cryY + ch * 0.78)
-        ctx.moveTo(cx + cw * 0.055, cryY + ch * 0.50)
-        ctx.lineTo(cx + cw * 0.055, cryY + ch * 0.86)
+        ctx.moveTo(cx - cw * 0.055, cryY + ch * 0.60)
+        ctx.lineTo(cx - cw * 0.055, cryY + ch * 0.84)
+        ctx.moveTo(cx + cw * 0.05, cryY + ch * 0.64)
+        ctx.lineTo(cx + cw * 0.05, cryY + ch * 0.90)
         ctx.stroke()
 
-        // Cute flying teardrop splashes beside the eyes
+        // Cute flying teardrop beads beside cheeks
         const drawDrop = (dx: number, dy: number, r: number) => {
           ctx.fillStyle = 'rgba(116, 218, 255, 0.95)'
           ctx.strokeStyle = 'rgba(56, 152, 232, 0.85)'
@@ -401,18 +405,33 @@ export class ManboFaceController {
           ctx.arc(dx - r * 0.28, dy - r * 0.28, r * 0.34, 0, Math.PI * 2)
           ctx.fill()
         }
-        drawDrop(cx - cw * 0.17, cryY + ch * 0.54, cw * 0.026)
-        drawDrop(cx + cw * 0.17, cryY + ch * 0.58, cw * 0.023)
+        drawDrop(cx - cw * 0.165, cryY + ch * 0.68, cw * 0.025)
+        drawDrop(cx + cw * 0.165, cryY + ch * 0.72, cw * 0.022)
 
-        // Re-draw crisp dark brown crying closed eyelid bar on top of the tear waterfall
-        ctx.fillStyle = '#331510'
+        // Sad squeezed-shut anime crying eyelid curve right at natural eye height (y=0.50..0.56)
+        // Tilted gently upward toward inner nose bridge (classic adorable anime crying expression!)
+        ctx.strokeStyle = '#331510'
+        ctx.lineWidth = Math.max(5, ch * 0.082)
+        ctx.lineCap = 'round'
         ctx.beginPath()
-        ctx.roundRect(cx - cw * 0.16, cryY + ch * 0.30, cw * 0.32, ch * 0.105, 4)
-        ctx.fill()
+        const outerX = cx + side * cw * 0.155
+        const innerX = cx - side * cw * 0.145
+        ctx.moveTo(outerX, cryY + ch * 0.56)
+        ctx.quadraticCurveTo(cx, cryY + ch * 0.49, innerX, cryY + ch * 0.48)
+        ctx.stroke()
+
+        // Delicate upper eyelid crease matching Uma Musume style right above
+        ctx.strokeStyle = 'rgba(165, 95, 82, 0.7)'
+        ctx.lineWidth = Math.max(1.5, ch * 0.022)
+        ctx.beginPath()
+        ctx.moveTo(outerX - side * cw * 0.02, cryY + ch * 0.41)
+        ctx.quadraticCurveTo(cx, cryY + ch * 0.36, innerX + side * cw * 0.02, cryY + ch * 0.35)
+        ctx.stroke()
+
         ctx.restore()
       }
-      drawWaterfallEye(cryX + cw * 0.265)
-      drawWaterfallEye(cryX + cw * 0.735)
+      drawWaterfallEye(cryX + cw * 0.265, -1)
+      drawWaterfallEye(cryX + cw * 0.735, 1)
 
       // --- 2. SAD cell (empty slot col=3, row=3): big pleading eyes (1,1) + glossy anime tear pools ---
       const sadX = 3 * cw
