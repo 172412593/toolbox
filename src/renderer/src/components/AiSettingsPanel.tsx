@@ -19,7 +19,8 @@ import type {
   AiConfigSnapshot,
   AiProfile,
   AiProfileUpsertInput,
-  AiProviderKind
+  AiProviderKind,
+  AiReasoningEffort
 } from '@shared/types'
 import { cn } from '../lib/cn'
 import { Button, Card, DropdownSelect, Input, ToggleSwitch } from './ui'
@@ -147,6 +148,25 @@ const PROVIDER_LABELS: Record<AiProviderKind, string> = {
   gemini: 'Gemini'
 }
 
+const REASONING_EFFORT_OPTIONS: { value: string; label: string; description: string }[] = [
+  { value: '', label: '默认（不传参数）', description: '不附加思考参数，兼容所有普通非推理模型' },
+  { value: 'none', label: '关闭思考 (none)', description: '显式关闭深度思考，追求最低延迟' },
+  { value: 'minimal', label: '极低 (minimal)', description: '最轻量级推理（适合简单判断）' },
+  { value: 'low', label: '低 (low)', description: '快速轻量推理' },
+  { value: 'medium', label: '中 (medium)', description: '速度与推理深度均衡' },
+  { value: 'high', label: '高 (high)', description: '深度复杂推理与代码/分析任务' },
+  { value: 'xhigh', label: '极高 (xhigh)', description: '最高思考强度 / 最大推理预算' }
+]
+
+const REASONING_LABELS: Record<AiReasoningEffort, string> = {
+  none: '关闭',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高'
+}
+
 interface DraftFormState {
   id?: string
   name: string
@@ -157,6 +177,7 @@ interface DraftFormState {
   modelsText: string
   temperatureText: string
   maxTokensText: string
+  reasoningEffort: AiReasoningEffort | ''
   tags: string[]
   enabled: boolean
   setAsDefault: boolean
@@ -199,6 +220,7 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
       modelsText: preset.models.join(', '),
       temperatureText: '',
       maxTokensText: '',
+      reasoningEffort: '',
       tags: [...preset.tags],
       enabled: true,
       setAsDefault: profiles.length === 0
@@ -220,6 +242,7 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
       modelsText: (p.models ?? []).join(', '),
       temperatureText: p.temperature !== undefined ? String(p.temperature) : '',
       maxTokensText: p.maxTokens !== undefined ? String(p.maxTokens) : '',
+      reasoningEffort: p.reasoningEffort ?? '',
       tags: [...(p.tags ?? [])],
       enabled: p.enabled,
       setAsDefault: p.id === defaultProfileId
@@ -243,6 +266,7 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
       models,
       temperature: parsedTemp !== undefined && Number.isFinite(parsedTemp) ? parsedTemp : undefined,
       maxTokens: parsedMax !== undefined && Number.isFinite(parsedMax) ? parsedMax : undefined,
+      reasoningEffort: d.reasoningEffort || undefined,
       tags: d.tags,
       enabled: d.enabled,
       setAsDefault: d.setAsDefault
@@ -314,6 +338,7 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
       models: p.models,
       temperature: p.temperature,
       maxTokens: p.maxTokens,
+      reasoningEffort: p.reasoningEffort,
       headers: p.headers,
       tags: p.tags,
       enabled
@@ -505,7 +530,7 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
               </div>
             )}
 
-            <div className="md:col-span-8">
+            <div className="md:col-span-5">
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-2)]">
                 常用备选模型列表（逗号分隔，供插件下拉快速切换）
               </label>
@@ -514,6 +539,22 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
                 onChange={(e) => setDraft({ ...draft, modelsText: e.target.value })}
                 placeholder="deepseek-chat, deepseek-reasoner"
                 className="font-mono text-xs"
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <label
+                className="mb-1 block text-[11px] font-medium text-[var(--text-2)]"
+                title="OpenAI 兼容传 reasoning_effort；Anthropic 映射为 thinking.budget_tokens；Gemini 映射为 thinkingConfig"
+              >
+                思考强度（可选）
+              </label>
+              <DropdownSelect
+                value={draft.reasoningEffort}
+                onChange={(v) =>
+                  setDraft({ ...draft, reasoningEffort: (v as AiReasoningEffort | '') || '' })
+                }
+                options={REASONING_EFFORT_OPTIONS}
               />
             </div>
 
@@ -685,6 +726,14 @@ export function AiSettingsPanel({ snapshot, onOpenStudio }: AiSettingsPanelProps
                         <span className="rounded border border-[var(--border-hairline)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-2)]">
                           {PROVIDER_LABELS[profile.provider]}
                         </span>
+                        {profile.reasoningEffort && (
+                          <span
+                            className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 font-mono text-[10px] text-violet-600 dark:text-violet-300"
+                            title={`思考强度: ${profile.reasoningEffort}`}
+                          >
+                            思考: {REASONING_LABELS[profile.reasoningEffort]} ({profile.reasoningEffort})
+                          </span>
+                        )}
                         {(profile.tags ?? []).map((t) => (
                           <span
                             key={t}

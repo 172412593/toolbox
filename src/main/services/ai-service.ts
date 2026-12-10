@@ -14,6 +14,7 @@ import type {
   AiProfileUpsertInput,
   AiProviderKind,
   AiPublicSnapshot,
+  AiReasoningEffort,
   AiToolCall
 } from '@shared/types'
 
@@ -82,6 +83,21 @@ function normalizeProvider(raw: unknown): AiProviderKind {
   return 'openai-compatible'
 }
 
+const VALID_REASONING_EFFORTS = new Set<AiReasoningEffort>([
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh'
+])
+
+function normalizeReasoningEffort(raw: unknown): AiReasoningEffort | undefined {
+  if (typeof raw !== 'string') return undefined
+  const v = raw.trim().toLowerCase() as AiReasoningEffort
+  return VALID_REASONING_EFFORTS.has(v) ? v : undefined
+}
+
 function normalizeStringList(list: unknown): string[] {
   if (!Array.isArray(list)) return []
   const seen = new Set<string>()
@@ -138,6 +154,7 @@ function loadConfig(): AiConfigSnapshot {
           typeof item.maxTokens === 'number' && Number.isFinite(item.maxTokens)
             ? Math.round(item.maxTokens)
             : undefined,
+        reasoningEffort: normalizeReasoningEffort(item.reasoningEffort),
         headers: normalizeHeaders(item.headers),
         tags: normalizeStringList(item.tags),
         enabled: item.enabled !== false,
@@ -233,6 +250,7 @@ export function toPublicProfile(profile: AiProfile, defaultProfileId: string | n
     apiKeyMasked: maskApiKey(profile.apiKey),
     temperature: profile.temperature,
     maxTokens: profile.maxTokens,
+    reasoningEffort: profile.reasoningEffort,
     tags: [...(profile.tags ?? [])],
     enabled: profile.enabled,
     isDefault: profile.id === defaultProfileId
@@ -286,6 +304,7 @@ export function upsertAiProfile(input: AiProfileUpsertInput): AiConfigSnapshot {
         typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens)
           ? Math.round(input.maxTokens)
           : undefined,
+      reasoningEffort: normalizeReasoningEffort(input.reasoningEffort),
       headers,
       tags,
       enabled,
@@ -309,6 +328,7 @@ export function upsertAiProfile(input: AiProfileUpsertInput): AiConfigSnapshot {
         typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens)
           ? Math.round(input.maxTokens)
           : undefined,
+      reasoningEffort: normalizeReasoningEffort(input.reasoningEffort),
       headers,
       tags,
       enabled,
@@ -378,6 +398,9 @@ export function buildPluginAiEnv(requestedProfileId?: string): Record<string, st
   }
   if (active.maxTokens !== undefined) {
     env.TOOLBOX_AI_MAX_TOKENS = String(active.maxTokens)
+  }
+  if (active.reasoningEffort) {
+    env.TOOLBOX_AI_REASONING_EFFORT = active.reasoningEffort
   }
   if (active.headers && Object.keys(active.headers).length > 0) {
     env.TOOLBOX_AI_HEADERS_JSON = JSON.stringify(active.headers)
@@ -508,6 +531,10 @@ async function callOpenAiCompatible(
   if (temp !== undefined) body.temperature = temp
   const maxTokens = request.maxTokens ?? profile.maxTokens
   if (maxTokens !== undefined) body.max_tokens = maxTokens
+  const reasoningEffort = request.reasoningEffort ?? profile.reasoningEffort
+  if (reasoningEffort) {
+    body.reasoning_effort = reasoningEffort
+  }
   if (request.responseFormat === 'json') {
     body.response_format = { type: 'json_object' }
   }
@@ -668,8 +695,29 @@ async function callAnthropic(
     messages
   }
   if (systemParts.length > 0) body.system = systemParts.join('\n\n')
+  const reasoningEffort = request.reasoningEffort ?? profile.reasoningEffort
   const temp = request.temperature ?? profile.temperature
-  if (temp !== undefined) body.temperature = temp
+  if (reasoningEffort === 'none') {
+    body.thinking = { type: 'disabled' }
+    if (temp !== undefined) body.temperature = temp
+  } else if (reasoningEffort) {
+    const budgetMap: Record<Exclude<AiReasoningEffort, 'none'>, number> = {
+      minimal: 1024,
+      low: 2048,
+      medium: 8192,
+      high: 16384,
+      xhigh: 32768
+    }
+    const budgetTokens = budgetMap[reasoningEffort]
+    body.thinking = { type: 'enabled', budget_tokens: budgetTokens }
+    // Anthropic requires max_tokens > thinking.budget_tokens and forbids non-default temperature
+    const curMax = Number(body.max_tokens) || 4096
+    if (curMax <= budgetTokens) {
+      body.max_tokens = budgetTokens + 2048
+    }
+  } else if (temp !== undefined) {
+    body.temperature = temp
+  }
   if (request.tools && request.tools.length > 0) {
     body.tools = request.tools.map((t) => ({
       name: t.name,
@@ -794,6 +842,30 @@ async function callGemini(
   if (temp !== undefined) generationConfig.temperature = temp
   const maxTokens = request.maxTokens ?? profile.maxTokens
   if (maxTokens !== undefined) generationConfig.maxOutputTokens = maxTokens
+  const reasoningEffort = request.reasoningEffort ?? profile.reasoningEffort
+  if (reasoningEffort) {
+    if (reasoningEffort === 'none') {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 }
+    } else if (/gemini-3/i.test(model)) {
+      const levelMap: Record<Exclude<AiReasoningEffort, 'none'>, string> = {
+        minimal: 'MINIMAL',
+        low: 'LOW',
+        medium: 'MEDIUM',
+        high: 'HIGH',
+        xhigh: 'HIGH'
+      }
+      generationConfig.thinkingConfig = { thinkingLevel: levelMap[reasoningEffort] }
+    } else {
+      const budgetMap: Record<Exclude<AiReasoningEffort, 'none'>, number> = {
+        minimal: 512,
+        low: 2048,
+        medium: 8192,
+        high: 16384,
+        xhigh: 24576
+      }
+      generationConfig.thinkingConfig = { thinkingBudget: budgetMap[reasoningEffort] }
+    }
+  }
   if (request.responseFormat === 'json') {
     generationConfig.responseMimeType = 'application/json'
   }
@@ -962,6 +1034,7 @@ function coerceProfileTarget(profileIdOrDraft: string | AiProfileUpsertInput): A
     models: normalizeStringList(profileIdOrDraft.models),
     temperature: profileIdOrDraft.temperature,
     maxTokens: profileIdOrDraft.maxTokens,
+    reasoningEffort: normalizeReasoningEffort(profileIdOrDraft.reasoningEffort),
     headers: normalizeHeaders(profileIdOrDraft.headers),
     tags: normalizeStringList(profileIdOrDraft.tags),
     enabled: true,
@@ -986,11 +1059,12 @@ export async function testAiProfile(
   const probeMessages: AiChatMessage[] = [
     { role: 'user', content: 'Reply with OK only.' }
   ]
+  const usesReasoning = Boolean(profile.reasoningEffort && profile.reasoningEffort !== 'none')
   return await runChatAgainstProfile(profile, {
     messages: probeMessages,
-    temperature: 0,
-    maxTokens: 16,
-    timeoutMs: 25_000
+    temperature: usesReasoning ? undefined : 0,
+    maxTokens: usesReasoning ? undefined : 16,
+    timeoutMs: usesReasoning ? 45_000 : 25_000
   })
 }
 

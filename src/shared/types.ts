@@ -104,6 +104,8 @@ export interface PluginManifest {
 
 export type AiProviderKind = 'openai-compatible' | 'anthropic' | 'gemini'
 
+export type AiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+
 export interface AiProfile {
   id: string
   name: string
@@ -114,6 +116,8 @@ export interface AiProfile {
   models?: string[]
   temperature?: number
   maxTokens?: number
+  /** Optional reasoning/thinking effort; omitted from API requests when undefined */
+  reasoningEffort?: AiReasoningEffort
   headers?: Record<string, string>
   tags?: string[]
   enabled: boolean
@@ -133,6 +137,7 @@ export interface AiProfilePublic {
   apiKeyMasked: string
   temperature?: number
   maxTokens?: number
+  reasoningEffort?: AiReasoningEffort
   tags: string[]
   enabled: boolean
   isDefault: boolean
@@ -158,6 +163,7 @@ export interface AiProfileUpsertInput {
   models?: string[]
   temperature?: number
   maxTokens?: number
+  reasoningEffort?: AiReasoningEffort
   headers?: Record<string, string>
   tags?: string[]
   enabled?: boolean
@@ -200,6 +206,8 @@ export interface AiChatRequest {
   messages: AiChatMessage[]
   temperature?: number
   maxTokens?: number
+  /** Optional per-call override of profile reasoningEffort */
+  reasoningEffort?: AiReasoningEffort
   responseFormat?: 'text' | 'json'
   /** Optional function-calling tool definitions supported across OpenAI / Anthropic / Gemini */
   tools?: AiToolDefinition[]

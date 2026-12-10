@@ -80,7 +80,7 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.onAction(cb)\` -> \`unsubscribe\` 订阅宿主全局热键 / \`Ctrl+K\` 触发的无参动作：\`cb(actionId, payload)\`（与 \`manifest.json\` 中的 \`actions\` 对应；即使插件刚打开也会自动补发）。
   - \`window.toolboxPlugin.onMcpDataChanged(cb)\` -> \`unsubscribe\` 当外部 AI 通过 MCP 调用了本插件的非只读工具并修改数据后触发，插件界面可借此自动刷新展示。
   - \`window.toolboxPlugin.ai.listProfiles()\` -> \`Promise<{ defaultProfileId: string | null, profiles: Array<{ id, name, provider, baseUrl, model, models, hasApiKey, apiKeyMasked, tags, enabled, isDefault }> }>\` 获取用户在「设置 → AI 配置」中启用的全局多 AI 配置清单（已脱敏，不含明文 API Key）。
-  - \`window.toolboxPlugin.ai.chat({ profileId?, model?, messages, temperature?, maxTokens?, responseFormat?: "text" | "json", timeoutMs? })\` -> \`Promise<{ ok, content?, model?, profileId?, profileName?, provider?, usage?, durationMs, error? }>\` 通过宿主主进程统一调用大模型（API Key 永不离开主进程，自动适配 \`openai-compatible\` / \`anthropic\` / \`gemini\` 三类协议，\`messages\` 支持标准 OpenAI 格式及多模态 \`{ type: "image_url", image_url: { url: "data:image/png;base64,..." } }\`）。
+  - \`window.toolboxPlugin.ai.chat({ profileId?, model?, messages, temperature?, maxTokens?, reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh", responseFormat?: "text" | "json", tools?, toolChoice?, timeoutMs? })\` -> \`Promise<{ ok, content?, toolCalls?, model?, profileId?, profileName?, provider?, usage?, durationMs, error? }>\` 通过宿主主进程统一调用大模型（API Key 永不离开主进程，自动适配 \`openai-compatible\` / \`anthropic\` / \`gemini\` 三类协议及各厂商思考强度参数与 function calling，\`messages\` 支持标准 OpenAI 格式及多模态 \`{ type: "image_url", image_url: { url: "data:image/png;base64,..." } }\`）。
   - \`window.toolboxPlugin.ai.openSettings()\` -> \`Promise<boolean>\` 直接跳转到 ToolBox「设置 → AI 配置」页面，方便用户在未配置模型时一键添加。
   - \`window.toolboxPlugin.ai.onConfigChange(cb)\` -> \`unsubscribe\` 监听用户在设置中增删改全局 AI 配置，实时刷新插件内的模型下拉框。
 
@@ -88,7 +88,7 @@ ${backendBridgeDoc}
 如果本插件需要调用 LLM / 视觉多模态模型（如翻译、总结、润色、结构化提取、识图等），请**严格遵守以下约定**：
 1. **禁止要求用户重复手填 API Key**：优先读取 \`window.toolboxPlugin.ai.listProfiles()\` 提供「跟随全局默认」及各已配模型的下拉选择器，并附带「管理全局 AI」按钮调用 \`window.toolboxPlugin.ai.openSettings()\`（仅在需要兼容老版本或独立配置时才提供可选的折叠式手动配置兜底）。
 2. **前端优先走托管网关**：常规对话/翻译/识图直接调用 \`window.toolboxPlugin.ai.chat(...)\`，零 CORS、免写多厂商协议适配、密钥零外泄。
-3. **后端直连必须声明 \`"usesAi": true\`**：仅当 Python/Node 后端脚本需要自己直接请求 LLM API 时，才在 \`manifest.json\` 中设置 \`"usesAi": true\`，宿主会在运行后端脚本时按 \`runScript(input, { aiProfileId })\`（或全局默认）自动注入环境变量 \`TOOLBOX_AI_BASE_URL\`、\`TOOLBOX_AI_API_KEY\`、\`TOOLBOX_AI_MODEL\`、\`TOOLBOX_AI_PROVIDER\`、\`TOOLBOX_AI_HEADERS_JSON\`、\`TOOLBOX_AI_PROFILES_JSON\`。
+3. **后端直连必须声明 \`"usesAi": true\`**：仅当 Python/Node 后端脚本需要自己直接请求 LLM API 时，才在 \`manifest.json\` 中设置 \`"usesAi": true\`，宿主会在运行后端脚本时按 \`runScript(input, { aiProfileId })\`（或全局默认）自动注入环境变量 \`TOOLBOX_AI_BASE_URL\`、\`TOOLBOX_AI_API_KEY\`、\`TOOLBOX_AI_MODEL\`、\`TOOLBOX_AI_PROVIDER\`、\`TOOLBOX_AI_REASONING_EFFORT\`、\`TOOLBOX_AI_HEADERS_JSON\`、\`TOOLBOX_AI_PROFILES_JSON\`。
 4. **安全红线**：后端脚本严禁将 \`TOOLBOX_AI_API_KEY\` 打印到 \`stdout\` / \`stderr\` 或写入 \`__TOOLBOX_RESULT__\`。
 
 ### 4. 可选：声明无参外部调用动作（支持系统全局热键绑定）
