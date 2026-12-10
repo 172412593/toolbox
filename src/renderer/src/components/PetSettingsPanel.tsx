@@ -15,6 +15,7 @@ import type {
   PetAnimState,
   PetConfig,
   PetDanceId,
+  PetExpressionId,
   PetShaderMode,
   PetSnapshot
 } from '@shared/types'
@@ -39,6 +40,22 @@ const ANIM_ACTIONS: { id: PetAnimState; label: string }[] = [
   { id: 'victory', label: '胜利' },
   { id: 'thinking', label: '思考' },
   { id: 'sleep', label: '睡觉' }
+]
+
+const EXPRESSION_PREVIEW: { id: PetExpressionId; emoji: string; label: string }[] = [
+  { id: 'normal', emoji: '😊', label: '元气自然' },
+  { id: 'smile', emoji: '☺️', label: '温柔微笑' },
+  { id: 'happy', emoji: '😄', label: '开心大笑' },
+  { id: 'starry', emoji: '🤩', label: '星星眼' },
+  { id: 'shy', emoji: '😆', label: '害羞紧闭' },
+  { id: 'surprised', emoji: '😮', label: '惊讶' },
+  { id: 'thinking', emoji: '🤔', label: '思考' },
+  { id: 'smug', emoji: '😏', label: '得意' },
+  { id: 'sleepy', emoji: '😴', label: '安睡' },
+  { id: 'sad', emoji: '🥺', label: '委屈' },
+  { id: 'cry', emoji: '😭', label: '哭哭' },
+  { id: 'dizzy', emoji: '😵', label: '晕乎乎' },
+  { id: 'deadpan', emoji: '😑', label: '无语' }
 ]
 
 const DANCE_CHOICES: { value: PetDanceId; label: string; description: string }[] = [
@@ -265,7 +282,7 @@ export function PetSettingsPanel({
                 AI 对话引擎（复用 ToolBox 全局 AI 配置）
               </h3>
               <p className="text-[11px] text-[var(--text-3)]">
-                直接选用「设置 → AI 配置」里的任意模型 API 参数，密钥全程托管于主进程
+                直接选用「设置 → AI 配置」里的任意模型 API，聊天支持大模型通过 tool_call 自动切换曼波的表情与动作
               </p>
             </div>
           </div>
@@ -460,6 +477,42 @@ export function PetSettingsPanel({
                   }
                 >
                   {a.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-xs font-medium text-[var(--text-1)]">
+                面部表情预览（13 套原画表情，支持待机联动与 AI tool_call 控制）
+              </span>
+              {cfg.enabled && (
+                <button
+                  type="button"
+                  onClick={() => void window.toolbox.pet.sendCommand({ type: 'set-expression' })}
+                  className="text-[11px] text-amber-500 hover:underline cursor-pointer"
+                >
+                  恢复自动表情
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {EXPRESSION_PREVIEW.map((ex) => (
+                <Button
+                  key={ex.id}
+                  size="xs"
+                  variant="secondary"
+                  disabled={!cfg.enabled}
+                  onClick={() =>
+                    void window.toolbox.pet.sendCommand({
+                      type: 'set-expression',
+                      expression: ex.id,
+                      durationMs: 12000
+                    })
+                  }
+                >
+                  {ex.emoji} {ex.label}
                 </Button>
               ))}
             </div>

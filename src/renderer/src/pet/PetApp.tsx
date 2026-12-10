@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
+  AiChatMessage,
   AiProfilePublic,
+  AiToolCall,
+  AiToolDefinition,
   PetAnimState,
   PetConfig,
   PetDanceId,
+  PetExpressionId,
   PetSnapshot
 } from '@shared/types'
+import { PET_EXPRESSIONS, PET_EXPRESSION_LIST } from './animations/faceController'
 import { PET_DANCE_META } from './animations/manboDanceLoader'
 import { ManboEngine } from './manboEngine'
 
@@ -13,6 +18,7 @@ interface ChatItem {
   id: string
   role: 'user' | 'assistant' | 'error'
   content: string
+  reactionBadge?: string
 }
 
 const PAT_QUOTES = [
@@ -42,6 +48,89 @@ const DANCE_OPTIONS: { id: PetDanceId; label: string }[] = [
   { id: 'walk', label: '轻快漫步' }
 ]
 
+const QUICK_EXPR_OPTIONS: PetExpressionId[] = [
+  'normal',
+  'happy',
+  'starry',
+  'shy',
+  'surprised',
+  'smug',
+  'cry',
+  'dizzy',
+  'deadpan'
+]
+
+const VALID_EXPRS = new Set<string>(Object.keys(PET_EXPRESSIONS))
+const VALID_ANIMS = new Set<string>([
+  'idle',
+  'walk',
+  'run',
+  'jump',
+  'wave',
+  'sit',
+  'dance',
+  'victory',
+  'hurt',
+  'sleep',
+  'thinking',
+  'talking'
+])
+const VALID_DANCES = new Set<string>(['procedural', 'shakeit', 'mmd1', 'robot', 'walk'])
+
+const ANIM_LABELS: Record<PetAnimState, string> = {
+  idle: '待机',
+  walk: '散步',
+  run: '小跑',
+  jump: '跳跃',
+  wave: '挥手',
+  sit: '坐下',
+  dance: '跳舞',
+  victory: '欢呼',
+  hurt: '惊吓',
+  sleep: '睡觉',
+  thinking: '思考',
+  talking: '说话'
+}
+
+const PET_REACTION_TOOL: AiToolDefinition = {
+  name: 'perform_pet_reaction',
+  description:
+    '切换桌面宠物曼波（Manbo）的 3D 面部表情、肢体动作或舞蹈，让回复充满生动的情绪与肢体表演。每次回复可根据语境自然调用一次。',
+  parameters: {
+    type: 'object',
+    properties: {
+      expression: {
+        type: 'string',
+        enum: PET_EXPRESSION_LIST.map((e) => e.id),
+        description:
+          '面部表情：normal(元气自然)、smile(温柔微笑)、happy(开心眯眼笑^^)、starry(金色星星眼)、shy(害羞紧闭笑><)、surprised(惊讶白圆眼OO)、sleepy(困倦闭眼)、thinking(专注思考)、smug(得意调皮)、sad(委屈难过)、cry(泪汪汪TT)、dizzy(蚊香晕眼@@)、deadpan(无语盯--)'
+      },
+      animation: {
+        type: 'string',
+        enum: ['idle', 'wave', 'jump', 'sit', 'dance', 'victory', 'sleep', 'thinking', 'talking', 'hurt'],
+        description: '可选：要配合表演的肢体动作（不指定时说话会自动播放 talking 口型动作）'
+      },
+      dance: {
+        type: 'string',
+        enum: ['procedural', 'shakeit', 'mmd1', 'robot', 'walk'],
+        description: '仅当 animation=dance 时可选指定舞曲（procedural 为 Q 版专编曼波偶像舞）'
+      },
+      durationSeconds: {
+        type: 'number',
+        description: '表情保持秒数，默认 9 秒（范围 4~20）'
+      },
+      reply: {
+        type: 'string',
+        description: '可选：如需单轮同时给出回复台词，可填入简短可爱的回复文本'
+      }
+    },
+    required: ['expression']
+  }
+}
+
+const TOOL_SYSTEM_HINT =
+  '\n\n[演出指令] 你拥有工具 `perform_pet_reaction` 可以实时控制你自己的 3D 表情（如 starry 星星眼、happy 眯眼笑、shy 害羞><、smug 得意、surprised 惊讶、cry 哭哭、dizzy 晕乎乎、deadpan 无语、sleepy 困倦等）与肢体动作（wave/dance/victory/jump/sit/sleep/thinking/hurt）。对话时请积极调用该工具匹配情绪或主人的互动指令，让表演更生动。'
+
 function detectCommandAnimFromText(text: string): PetAnimState | null {
   const s = text.trim()
   if (/跳舞|跳个舞|跳支舞|来段舞|dance/i.test(s)) return 'dance'
@@ -49,8 +138,23 @@ function detectCommandAnimFromText(text: string): PetAnimState | null {
   if (/睡觉|晚安|睡一会|sleep/i.test(s)) return 'sleep'
   if (/挥手|打招呼|你好|hello|hi|wave/i.test(s)) return 'wave'
   if (/跳一下|蹦一下|jump/i.test(s)) return 'jump'
-  if (/耶|胜利|太棒|victory|加油/i.test(s)) return 'victory'
+  if (/耶|胜利|太棒|victory|加油|打打气/i.test(s)) return 'victory'
   if (/站起来|别跳了|停下|待机|idle/i.test(s)) return 'idle'
+  return null
+}
+
+function inferExpressionFromText(text: string): PetExpressionId | null {
+  const s = text.trim()
+  if (/星星|好厉害|哇塞|崇拜|太强|牛|炫酷|✨|🤩/i.test(s)) return 'starry'
+  if (/害羞|不好意思|嘿嘿|脸红|讨厌|><|😆/i.test(s)) return 'shy'
+  if (/惊讶|震惊|天哪|竟然|居然|啥|什么|😮|😱/i.test(s)) return 'surprised'
+  if (/呜呜|哭|难过|委屈|对不起|抱歉|T_T|TT|😭/i.test(s)) return 'cry'
+  if (/难受|失落|伤心|辛苦|累|叹气|🥺/i.test(s)) return 'sad'
+  if (/晕|头大|bug|烧脑|混乱|绕晕|😵/i.test(s)) return 'dizzy'
+  if (/无语|冷笑话|冷场|\.\.\.|……|😑/i.test(s)) return 'deadpan'
+  if (/得意|哼哼|小意思|包在我身上|😏/i.test(s)) return 'smug'
+  if (/困|睡觉|晚安|打盹|zzz|😴/i.test(s)) return 'sleepy'
+  if (/开心|哈哈|太棒|加油|耶|你好|打招呼|😄|😊/i.test(s)) return 'happy'
   return null
 }
 
@@ -67,6 +171,7 @@ export function PetApp() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [animState, setAnimState] = useState<PetAnimState>('idle')
+  const [activeExpr, setActiveExpr] = useState<PetExpressionId>('normal')
   const [hoverOnPet, setHoverOnPet] = useState(false)
 
   // Speech bubble state
@@ -158,6 +263,10 @@ export function PetApp() {
       onAnimStateChange: (st) => {
         if (!alive) return
         setAnimState(st)
+      },
+      onExpressionChange: (expr) => {
+        if (!alive) return
+        setActiveExpr(expr)
       }
     })
     engineRef.current = engine
@@ -209,6 +318,13 @@ export function PetApp() {
           engine.setAnimation('dance', { loop: true })
           sayBubble(`切换舞蹈：${PET_DANCE_META[cmd.dance!]?.label || cmd.dance} 💃`, 3500)
         })
+      } else if (cmd.type === 'set-expression') {
+        if (cmd.expression) {
+          const durationSec = cmd.durationMs ? cmd.durationMs / 1000 : 12
+          engine.setExpression(cmd.expression, durationSec)
+        } else {
+          engine.setExpression(null)
+        }
       } else if (cmd.type === 'toggle-chat') {
         setMenuPos(null)
         setChatOpen((prev) => !prev)
@@ -322,6 +438,8 @@ export function PetApp() {
           const engine = engineRef.current
           if (!engine) return
           engine.forceBlink()
+          const patExprs: PetExpressionId[] = ['happy', 'shy', 'starry', 'smile']
+          engine.setExpression(patExprs[Math.floor(Math.random() * patExprs.length)], 3.4)
           const cur = engine.getAnimation()
           if (cur === 'sleep') {
             engine.setAnimation('wave', { loop: false, duration: 2.2 })
@@ -398,8 +516,8 @@ export function PetApp() {
       setMenuPos(null)
       return
     }
-    const menuW = 198
-    const menuH = 330
+    const menuW = 208
+    const menuH = 420
     const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX))
     const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY - 24))
     setMenuPos({ x, y })
@@ -410,6 +528,61 @@ export function PetApp() {
   const activeProfile =
     aiProfiles.find((p) => p.id === activeProfileId) ?? aiProfiles[0] ?? null
 
+  const applyToolCallsToPet = async (
+    calls: AiToolCall[]
+  ): Promise<{ badge?: string; appliedAnim: boolean; inlineReply?: string }> => {
+    const engine = engineRef.current
+    let badgeParts: string[] = []
+    let appliedAnim = false
+    let inlineReply: string | undefined
+
+    for (const tc of calls) {
+      if (tc.name !== 'perform_pet_reaction') continue
+      const args = tc.arguments || {}
+      const rawExpr = typeof args.expression === 'string' ? args.expression.trim().toLowerCase() : ''
+      const rawAnim = typeof args.animation === 'string' ? args.animation.trim().toLowerCase() : ''
+      const rawDance = typeof args.dance === 'string' ? args.dance.trim().toLowerCase() : ''
+      const rawDur =
+        typeof args.durationSeconds === 'number' && Number.isFinite(args.durationSeconds)
+          ? Math.max(4, Math.min(20, args.durationSeconds))
+          : 9.5
+      if (typeof args.reply === 'string' && args.reply.trim()) {
+        inlineReply = args.reply.trim()
+      }
+
+      if (rawExpr && VALID_EXPRS.has(rawExpr)) {
+        const exprId = rawExpr as PetExpressionId
+        engine?.setExpression(exprId, rawDur)
+        const meta = PET_EXPRESSIONS[exprId]
+        badgeParts.push(`${meta.emoji} ${meta.label}`)
+      }
+
+      if (rawDance && VALID_DANCES.has(rawDance)) {
+        const danceId = rawDance as PetDanceId
+        await engine?.loadDance(danceId)
+        engine?.setAnimation('dance', { loop: true })
+        appliedAnim = true
+        badgeParts.push(`💃 ${PET_DANCE_META[danceId]?.label || danceId}`)
+      } else if (rawAnim && VALID_ANIMS.has(rawAnim)) {
+        const animId = rawAnim as PetAnimState
+        if (animId === 'dance' || animId === 'sit' || animId === 'sleep' || animId === 'idle') {
+          engine?.setAnimation(animId, { loop: true })
+        } else {
+          engine?.setAnimation(animId)
+        }
+        appliedAnim = true
+        badgeParts.push(`🎭 ${ANIM_LABELS[animId]}`)
+      }
+    }
+
+    badgeParts = Array.from(new Set(badgeParts))
+    return {
+      badge: badgeParts.length > 0 ? badgeParts.join(' · ') : undefined,
+      appliedAnim,
+      inlineReply
+    }
+  }
+
   const sendAiMessage = async (textOverride?: string) => {
     const raw = (textOverride ?? chatInput).trim()
     if (!raw || chatSending) return
@@ -418,7 +591,6 @@ export function PetApp() {
     setMessages((prev) => [...prev, userMsg])
     if (!textOverride) setChatInput('')
 
-    // Trigger natural animation cue if user asked Manbo to perform an action
     const hintedAnim = detectCommandAnimFromText(raw)
 
     if (!activeProfile) {
@@ -436,11 +608,12 @@ export function PetApp() {
 
     setChatSending(true)
     if (talkingReturnTimerRef.current) clearTimeout(talkingReturnTimerRef.current)
+    engineRef.current?.setExpression('thinking', 30)
     engineRef.current?.setAnimation('thinking', { loop: true })
 
     try {
       const maxHist = config?.aiMaxHistory ?? 12
-      const historyForApi = messages
+      const historyForApi: AiChatMessage[] = messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .slice(-maxHist)
         .map((m) => ({
@@ -448,38 +621,100 @@ export function PetApp() {
           content: m.content
         }))
 
-      const res = await window.toolbox.ai.chat({
+      const baseSystemPrompt =
+        config?.aiSystemPrompt || '你是曼波（Manbo），一只可爱的 3D 桌面宠物小助手，回答简短活泼。'
+
+      const baseMessages: AiChatMessage[] = [
+        { role: 'system', content: `${baseSystemPrompt}${TOOL_SYSTEM_HINT}` },
+        ...historyForApi,
+        { role: 'user', content: raw }
+      ]
+
+      let res = await window.toolbox.ai.chat({
         profileId: config?.aiProfileId || undefined,
         temperature: config?.aiTemperature ?? 0.75,
-        messages: [
-          {
-            role: 'system',
-            content:
-              config?.aiSystemPrompt ||
-              '你是曼波（Manbo），一只可爱的 3D 桌面宠物小助手，回答简短活泼。'
-          },
-          ...historyForApi,
-          { role: 'user', content: raw }
-        ]
+        messages: baseMessages,
+        tools: [PET_REACTION_TOOL],
+        toolChoice: 'auto'
       })
 
-      if (res.ok && res.content) {
-        const reply = res.content.trim()
+      // Graceful fallback if the configured model/endpoint does not support function calling
+      if (!res.ok && res.error && /tool|function|unsupported|400|422/i.test(res.error)) {
+        res = await window.toolbox.ai.chat({
+          profileId: config?.aiProfileId || undefined,
+          temperature: config?.aiTemperature ?? 0.75,
+          messages: [
+            { role: 'system', content: baseSystemPrompt },
+            ...historyForApi,
+            { role: 'user', content: raw }
+          ]
+        })
+      }
+
+      let reactionBadge: string | undefined
+      let appliedAnim = false
+      let reply = (res.content || '').trim()
+
+      if (res.ok && res.toolCalls && res.toolCalls.length > 0) {
+        const applied = await applyToolCallsToPet(res.toolCalls)
+        reactionBadge = applied.badge
+        appliedAnim = applied.appliedAnim
+        if (!reply && applied.inlineReply) {
+          reply = applied.inlineReply
+        }
+
+        // Standard 2-round tool loop when model emitted tool_calls without text content
+        if (!reply) {
+          const followMessages: AiChatMessage[] = [
+            ...baseMessages,
+            {
+              role: 'assistant',
+              content: res.content || '',
+              toolCalls: res.toolCalls
+            },
+            ...res.toolCalls.map((tc) => ({
+              role: 'tool' as const,
+              toolCallId: tc.id,
+              name: tc.name,
+              content: JSON.stringify({ ok: true, applied: reactionBadge || 'ok' })
+            }))
+          ]
+          const res2 = await window.toolbox.ai.chat({
+            profileId: config?.aiProfileId || undefined,
+            temperature: config?.aiTemperature ?? 0.75,
+            messages: followMessages
+          })
+          if (res2.ok && res2.content) {
+            reply = res2.content.trim()
+          }
+        }
+      }
+
+      if (res.ok && (reply || reactionBadge)) {
+        const finalText = reply || '（曼波开心地对你做了个动作 ✨）'
         setMessages((prev) => [
           ...prev,
-          { id: `a_${Date.now()}`, role: 'assistant', content: reply }
+          { id: `a_${Date.now()}`, role: 'assistant', content: finalText, reactionBadge }
         ])
 
-        if (hintedAnim) {
-          engineRef.current?.setAnimation(hintedAnim)
-        } else {
-          engineRef.current?.setAnimation('talking', { loop: true })
-          const talkMs = Math.min(7000, Math.max(2400, reply.length * 85))
-          talkingReturnTimerRef.current = setTimeout(() => {
-            if (engineRef.current?.getAnimation() === 'talking') {
-              engineRef.current.setAnimation('idle', { loop: true })
-            }
-          }, talkMs)
+        // Fallback expression inference when model didn't emit a tool_call
+        if (!reactionBadge) {
+          const inferred = inferExpressionFromText(`${raw} ${finalText}`)
+          engineRef.current?.setExpression(inferred ?? 'normal', 8.5)
+        }
+
+        if (!appliedAnim) {
+          if (hintedAnim) {
+            engineRef.current?.setAnimation(hintedAnim)
+          } else {
+            engineRef.current?.setAnimation('talking', { loop: true })
+            const talkMs = Math.min(7200, Math.max(2400, finalText.length * 85))
+            talkingReturnTimerRef.current = setTimeout(() => {
+              if (engineRef.current?.getAnimation() === 'talking') {
+                engineRef.current.setAnimation('idle', { loop: true })
+              }
+            }, talkMs)
+          }
         }
       } else {
         setMessages((prev) => [
@@ -490,6 +725,7 @@ export function PetApp() {
             content: `AI 回复失败：${res.error || '未知错误'}`
           }
         ])
+        engineRef.current?.setExpression('sad', 4.5)
         engineRef.current?.setAnimation('idle', { loop: true })
       }
     } catch (err) {
@@ -501,6 +737,7 @@ export function PetApp() {
           content: `请求出错：${err instanceof Error ? err.message : String(err)}`
         }
       ])
+      engineRef.current?.setExpression('dizzy', 4.5)
       engineRef.current?.setAnimation('idle', { loop: true })
     } finally {
       setChatSending(false)
@@ -622,7 +859,8 @@ export function PetApp() {
           <div ref={chatScrollRef} className="pet-chat-messages">
             {messages.map((m) => (
               <div key={m.id} className={`pet-msg ${m.role}`}>
-                {m.content}
+                {m.reactionBadge && <div className="pet-msg-reaction">{m.reactionBadge}</div>}
+                <div>{m.content}</div>
               </div>
             ))}
             {chatSending && <div className="pet-msg assistant">曼波正在思考中...</div>}
@@ -727,6 +965,38 @@ export function PetApp() {
                 {d.label}
               </button>
             ))}
+          </div>
+
+          <div className="pet-menu-section">切换表情</div>
+          <div className="pet-menu-pills">
+            {QUICK_EXPR_OPTIONS.map((eid) => {
+              const em = PET_EXPRESSIONS[eid]
+              return (
+                <button
+                  key={eid}
+                  type="button"
+                  className={`pet-mini-pill ${activeExpr === eid ? 'active' : ''}`}
+                  title={em.label}
+                  onClick={() => {
+                    engineRef.current?.setExpression(eid, 12)
+                    setMenuPos(null)
+                  }}
+                >
+                  {em.emoji} {em.label.slice(0, 2)}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              className="pet-mini-pill"
+              title="恢复自动随动作切换表情"
+              onClick={() => {
+                engineRef.current?.setExpression(null)
+                setMenuPos(null)
+              }}
+            >
+              自动
+            </button>
           </div>
 
           <div className="pet-menu-sep" />

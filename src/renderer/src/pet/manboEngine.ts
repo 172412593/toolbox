@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
-import type { PetAnimState, PetDanceId, PetShaderMode } from '@shared/types'
+import type { PetAnimState, PetDanceId, PetExpressionId, PetShaderMode } from '@shared/types'
 import { ManboAnimator } from './animations/manboAnimator'
 import { loadManboDance } from './animations/manboDanceLoader'
 import {
@@ -21,6 +21,7 @@ export interface ManboEngineCallbacks {
   onLoaded?: () => void
   onError?: (err: string) => void
   onAnimStateChange?: (state: PetAnimState) => void
+  onExpressionChange?: (expr: PetExpressionId) => void
 }
 
 export class ManboEngine {
@@ -46,6 +47,7 @@ export class ManboEngine {
   private disposed = false
   private loaded = false
   private lastReportedState: PetAnimState = 'idle'
+  private lastReportedExpr: PetExpressionId = 'normal'
 
   // Subtle Y rotation (can gently tilt toward cursor or face forward)
   private baseYaw = 0
@@ -166,7 +168,10 @@ export class ManboEngine {
         isFace,
         isFacialOverlay
       })
+      toonMat.name = matName
       const stdMat = createStandardPetMaterial(diffuseMap, { isFacialOverlay })
+      stdMat.name = matName
+      mesh.userData.materialName = matName
 
       mesh.material = this.shaderMode === 'toon' ? toonMat : stdMat
       if (isFacialOverlay) {
@@ -260,6 +265,17 @@ export class ManboEngine {
 
   public getAnimation(): PetAnimState {
     return this.animator.currentState
+  }
+
+  public setExpression(expr: PetExpressionId | null, durationSec = 9.0): void {
+    this.animator.setExpression(expr, durationSec)
+    const effective = this.animator.getExpression()
+    this.lastReportedExpr = effective
+    this.callbacks.onExpressionChange?.(effective)
+  }
+
+  public getExpression(): PetExpressionId {
+    return this.animator.getExpression()
   }
 
   public async loadDance(danceId: PetDanceId): Promise<void> {
@@ -360,6 +376,11 @@ export class ManboEngine {
       if (this.animator.currentState !== this.lastReportedState) {
         this.lastReportedState = this.animator.currentState
         this.callbacks.onAnimStateChange?.(this.lastReportedState)
+      }
+      const curExpr = this.animator.getExpression()
+      if (curExpr !== this.lastReportedExpr) {
+        this.lastReportedExpr = curExpr
+        this.callbacks.onExpressionChange?.(curExpr)
       }
 
       // Smoothly update body yaw & vertical offset

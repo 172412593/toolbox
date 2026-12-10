@@ -13,7 +13,8 @@ import type {
   AiProfilePublic,
   AiProfileUpsertInput,
   AiProviderKind,
-  AiPublicSnapshot
+  AiPublicSnapshot,
+  AiToolCall
 } from '@shared/types'
 
 interface StoredAiProfile extends Omit<AiProfile, 'apiKey'> {
@@ -436,12 +437,35 @@ async function fetchWithTimeout(
   }
 }
 
+function safeParseToolArgs(raw: unknown): { args: Record<string, unknown>; rawText?: string } {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return { args: raw as Record<string, unknown>, rawText: JSON.stringify(raw) }
+  }
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return { args: {} }
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { args: parsed as Record<string, unknown>, rawText: text }
+    }
+  } catch {
+    // Ignore malformed JSON from model
+  }
+  return { args: {}, rawText: text }
+}
+
+type ProviderChatOut = {
+  content: string
+  toolCalls?: AiToolCall[]
+  usage?: AiChatResponse['usage']
+}
+
 async function callOpenAiCompatible(
   profile: AiProfile,
   model: string,
   request: AiChatRequest,
   timeoutMs: number
-): Promise<{ content: string; usage?: AiChatResponse['usage'] }> {
+): Promise<ProviderChatOut> {
   const endpoint = resolveOpenAiEndpoint(profile.baseUrl, 'chat/completions')
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -451,9 +475,34 @@ async function callOpenAiCompatible(
     headers.Authorization = `Bearer ${profile.apiKey}`
   }
 
+  const openAiMessages = request.messages.map((msg) => {
+    if (msg.role === 'tool') {
+      return {
+        role: 'tool',
+        tool_call_id: msg.toolCallId || 'call_0',
+        content: typeof msg.content === 'string' ? msg.content : extractTextFromParts(msg.content)
+      }
+    }
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      return {
+        role: 'assistant',
+        content: typeof msg.content === 'string' && msg.content.length > 0 ? msg.content : null,
+        tool_calls: msg.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: {
+            name: tc.name,
+            arguments: tc.rawArguments ?? JSON.stringify(tc.arguments ?? {})
+          }
+        }))
+      }
+    }
+    return { role: msg.role, content: msg.content }
+  })
+
   const body: Record<string, unknown> = {
     model,
-    messages: request.messages
+    messages: openAiMessages
   }
   const temp = request.temperature ?? profile.temperature
   if (temp !== undefined) body.temperature = temp
@@ -461,6 +510,22 @@ async function callOpenAiCompatible(
   if (maxTokens !== undefined) body.max_tokens = maxTokens
   if (request.responseFormat === 'json') {
     body.response_format = { type: 'json_object' }
+  }
+  if (request.tools && request.tools.length > 0) {
+    body.tools = request.tools.map((t) => ({
+      type: 'function',
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters
+      }
+    }))
+    if (request.toolChoice) {
+      body.tool_choice =
+        typeof request.toolChoice === 'string'
+          ? request.toolChoice
+          : { type: 'function', function: { name: request.toolChoice.name } }
+    }
   }
 
   const resp = await fetchWithTimeout(
@@ -475,7 +540,14 @@ async function callOpenAiCompatible(
 
   const data = JSON.parse(raw) as {
     choices?: Array<{
-      message?: { content?: string | Array<{ type?: string; text?: string }>; reasoning_content?: string }
+      message?: {
+        content?: string | Array<{ type?: string; text?: string }> | null
+        reasoning_content?: string
+        tool_calls?: Array<{
+          id?: string
+          function?: { name?: string; arguments?: string | Record<string, unknown> }
+        }>
+      }
     }>
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
   }
@@ -485,11 +557,29 @@ async function callOpenAiCompatible(
     content = msg.content
   } else if (Array.isArray(msg?.content)) {
     content = msg.content.map((c) => c.text || '').join('')
-  } else if (typeof msg?.reasoning_content === 'string') {
+  } else if (typeof msg?.reasoning_content === 'string' && !(msg.tool_calls?.length)) {
     content = msg.reasoning_content
   }
+
+  const toolCalls: AiToolCall[] = []
+  if (Array.isArray(msg?.tool_calls)) {
+    for (let i = 0; i < msg.tool_calls.length; i++) {
+      const tc = msg.tool_calls[i]
+      const name = String(tc?.function?.name || '').trim()
+      if (!name) continue
+      const parsed = safeParseToolArgs(tc?.function?.arguments)
+      toolCalls.push({
+        id: String(tc?.id || `call_${Date.now()}_${i}`),
+        name,
+        arguments: parsed.args,
+        rawArguments: parsed.rawText
+      })
+    }
+  }
+
   return {
     content,
+    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     usage: data.usage
       ? {
           promptTokens: data.usage.prompt_tokens,
@@ -505,7 +595,7 @@ async function callAnthropic(
   model: string,
   request: AiChatRequest,
   timeoutMs: number
-): Promise<{ content: string; usage?: AiChatResponse['usage'] }> {
+): Promise<ProviderChatOut> {
   const clean = profile.baseUrl.trim().replace(/\/+$/, '')
   const endpoint = clean.endsWith('/v1/messages')
     ? clean
@@ -519,6 +609,29 @@ async function callAnthropic(
   for (const msg of request.messages) {
     if (msg.role === 'system') {
       systemParts.push(extractTextFromParts(msg.content))
+      continue
+    }
+    if (msg.role === 'tool') {
+      messages.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: msg.toolCallId || 'call_0',
+            content: typeof msg.content === 'string' ? msg.content : extractTextFromParts(msg.content)
+          }
+        ]
+      })
+      continue
+    }
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      const blocks: Array<Record<string, unknown>> = []
+      const txt = extractTextFromParts(msg.content)
+      if (txt) blocks.push({ type: 'text', text: txt })
+      for (const tc of msg.toolCalls) {
+        blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.arguments ?? {} })
+      }
+      messages.push({ role: 'assistant', content: blocks })
       continue
     }
     if (typeof msg.content === 'string') {
@@ -557,6 +670,18 @@ async function callAnthropic(
   if (systemParts.length > 0) body.system = systemParts.join('\n\n')
   const temp = request.temperature ?? profile.temperature
   if (temp !== undefined) body.temperature = temp
+  if (request.tools && request.tools.length > 0) {
+    body.tools = request.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.parameters
+    }))
+    if (request.toolChoice === 'required') {
+      body.tool_choice = { type: 'any' }
+    } else if (request.toolChoice && typeof request.toolChoice === 'object') {
+      body.tool_choice = { type: 'tool', name: request.toolChoice.name }
+    }
+  }
 
   const resp = await fetchWithTimeout(
     endpoint,
@@ -569,7 +694,7 @@ async function callAnthropic(
   }
 
   const data = JSON.parse(raw) as {
-    content?: Array<{ type?: string; text?: string }>
+    content?: Array<{ type?: string; text?: string; id?: string; name?: string; input?: unknown }>
     usage?: { input_tokens?: number; output_tokens?: number }
   }
   const content = (data.content ?? [])
@@ -577,8 +702,23 @@ async function callAnthropic(
     .map((b) => b.text)
     .join('')
 
+  const toolCalls: AiToolCall[] = []
+  for (let i = 0; i < (data.content ?? []).length; i++) {
+    const b = data.content![i]
+    if (b.type === 'tool_use' && b.name) {
+      const parsed = safeParseToolArgs(b.input)
+      toolCalls.push({
+        id: String(b.id || `toolu_${Date.now()}_${i}`),
+        name: b.name,
+        arguments: parsed.args,
+        rawArguments: parsed.rawText
+      })
+    }
+  }
+
   return {
     content,
+    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     usage: data.usage
       ? {
           promptTokens: data.usage.input_tokens,
@@ -594,7 +734,7 @@ async function callGemini(
   model: string,
   request: AiChatRequest,
   timeoutMs: number
-): Promise<{ content: string; usage?: AiChatResponse['usage'] }> {
+): Promise<ProviderChatOut> {
   const clean = profile.baseUrl.trim().replace(/\/+$/, '')
   const baseWithVer = /\/v\d+(?:beta)?$/i.test(clean) ? clean : `${clean}/v1beta`
   const modelPath = model.startsWith('models/') ? model : `models/${model}`
@@ -608,9 +748,25 @@ async function callGemini(
       systemParts.push(extractTextFromParts(msg.content))
       continue
     }
+    if (msg.role === 'tool') {
+      contents.push({
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: msg.name || 'tool',
+              response: {
+                result: typeof msg.content === 'string' ? msg.content : extractTextFromParts(msg.content)
+              }
+            }
+          }
+        ]
+      })
+      continue
+    }
     const parts: Array<Record<string, unknown>> = []
     if (typeof msg.content === 'string') {
-      parts.push({ text: msg.content })
+      if (msg.content) parts.push({ text: msg.content })
     } else {
       for (const part of msg.content) {
         if (part.type === 'text') {
@@ -623,7 +779,14 @@ async function callGemini(
         }
       }
     }
-    contents.push({ role: msg.role === 'assistant' ? 'model' : 'user', parts })
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      for (const tc of msg.toolCalls) {
+        parts.push({ functionCall: { name: tc.name, args: tc.arguments ?? {} } })
+      }
+    }
+    if (parts.length > 0) {
+      contents.push({ role: msg.role === 'assistant' ? 'model' : 'user', parts })
+    }
   }
 
   const generationConfig: Record<string, unknown> = {}
@@ -641,6 +804,17 @@ async function callGemini(
   }
   if (Object.keys(generationConfig).length > 0) {
     body.generationConfig = generationConfig
+  }
+  if (request.tools && request.tools.length > 0) {
+    body.tools = [
+      {
+        functionDeclarations: request.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters
+        }))
+      }
+    ]
   }
 
   const headers: Record<string, string> = {
@@ -660,19 +834,39 @@ async function callGemini(
   }
 
   const data = JSON.parse(raw) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{
+          text?: string
+          functionCall?: { name?: string; args?: Record<string, unknown> }
+        }>
+      }
+    }>
     usageMetadata?: {
       promptTokenCount?: number
       candidatesTokenCount?: number
       totalTokenCount?: number
     }
   }
-  const content = (data.candidates?.[0]?.content?.parts ?? [])
-    .map((p) => p.text || '')
-    .join('')
+  const respParts = data.candidates?.[0]?.content?.parts ?? []
+  const content = respParts.map((p) => p.text || '').join('')
+  const toolCalls: AiToolCall[] = []
+  for (let i = 0; i < respParts.length; i++) {
+    const fc = respParts[i].functionCall
+    if (fc?.name) {
+      const parsed = safeParseToolArgs(fc.args)
+      toolCalls.push({
+        id: `gem_call_${Date.now()}_${i}`,
+        name: fc.name,
+        arguments: parsed.args,
+        rawArguments: parsed.rawText
+      })
+    }
+  }
 
   return {
     content,
+    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     usage: data.usageMetadata
       ? {
           promptTokens: data.usageMetadata.promptTokenCount,
@@ -703,7 +897,7 @@ async function runChatAgainstProfile(
   const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 90_000, 5000), 300_000)
 
   try {
-    let out: { content: string; usage?: AiChatResponse['usage'] }
+    let out: ProviderChatOut
     if (profile.provider === 'anthropic') {
       out = await callAnthropic(profile, model, request, timeoutMs)
     } else if (profile.provider === 'gemini') {
@@ -714,6 +908,7 @@ async function runChatAgainstProfile(
     return {
       ok: true,
       content: out.content,
+      toolCalls: out.toolCalls,
       model,
       profileId: profile.id,
       profileName: profile.name,

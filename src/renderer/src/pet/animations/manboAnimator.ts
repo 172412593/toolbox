@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import type { PetAnimState } from '@shared/types'
+import type { PetAnimState, PetExpressionId } from '@shared/types'
+import { ManboFaceController } from './faceController'
 import { type ParsedManboDance, sampleDanceChannel } from './manboDanceLoader'
 import {
   IDLE_ROUTINES,
@@ -68,13 +69,6 @@ const CHIBI_DANCE_LIMITS: Record<string, { maxDeg: number; gain: number }> = {
   Ankle_R: { maxDeg: 28, gain: 0.58 }
 }
 
-interface EyeVertexEntry {
-  mesh: THREE.SkinnedMesh
-  index: number
-  baseZ: number
-  influence: number
-}
-
 interface SolvedPose {
   /** Final local quaternion per bone name (already combined with bind pose) */
   quats: Map<string, THREE.Quaternion>
@@ -91,10 +85,7 @@ function easeInOutCubic(v: number): number {
 export class ManboAnimator {
   private rigByName = new Map<string, BoneRigInfo>()
   private secondaryPhysics = new ManboSecondaryPhysics()
-
-  private eyeVertices: EyeVertexEntry[] = []
-  private eyeMeshes = new Set<THREE.SkinnedMesh>()
-  private lastEyeOpenness = 1.0
+  private faceController = new ManboFaceController()
 
   // Main animation state machine
   public currentState: PetAnimState = 'idle'
@@ -155,12 +146,7 @@ export class ManboAnimator {
 
   public bindModel(root: THREE.Object3D): void {
     this.rigByName.clear()
-    this.eyeVertices = []
-    this.eyeMeshes.clear()
-
     root.updateMatrixWorld(true)
-
-    const skinnedMeshes: THREE.SkinnedMesh[] = []
 
     root.traverse((obj) => {
       if ((obj as THREE.Bone).isBone) {
@@ -193,45 +179,21 @@ export class ManboAnimator {
           bindWorldQInv: bindWorldQ.clone().invert()
         })
       }
-      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-        skinnedMeshes.push(obj as THREE.SkinnedMesh)
-      }
     })
 
     this.secondaryPhysics.bind(this.rigByName)
+    this.faceController.bindModel(root)
+  }
 
-    // Collect vertices influenced by M_Eye bone for eyelid blink displacement
-    for (const mesh of skinnedMeshes) {
-      const skeleton = mesh.skeleton
-      if (!skeleton) continue
-      const eyeBoneIdx = skeleton.bones.findIndex((b) => b.name === 'M_Eye')
-      if (eyeBoneIdx < 0) continue
-
-      const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined
-      const idxAttr = mesh.geometry.getAttribute('skinIndex') as THREE.BufferAttribute | undefined
-      const wAttr = mesh.geometry.getAttribute('skinWeight') as THREE.BufferAttribute | undefined
-      if (!posAttr || !idxAttr || !wAttr) continue
-
-      for (let i = 0; i < posAttr.count; i++) {
-        let eyeW = 0
-        for (let k = 0; k < 4; k++) {
-          const bIdx = Math.round(idxAttr.getComponent(i, k))
-          if (bIdx === eyeBoneIdx) {
-            eyeW = wAttr.getComponent(i, k)
-            break
-          }
-        }
-        if (eyeW > 0.05) {
-          this.eyeVertices.push({
-            mesh,
-            index: i,
-            baseZ: posAttr.getZ(i),
-            influence: eyeW
-          })
-          this.eyeMeshes.add(mesh)
-        }
-      }
+  public setExpression(expr: PetExpressionId | null, durationSec = 9.0): void {
+    this.faceController.setOverrideExpression(expr, durationSec)
+    if (expr === 'surprised' || expr === 'happy' || expr === 'starry') {
+      this.secondaryPhysics.triggerEarTwitch('both')
     }
+  }
+
+  public getExpression(): PetExpressionId {
+    return this.faceController.getEffectiveExpression()
   }
 
   public setExternalDance(dance: ParsedManboDance | null): void {
@@ -422,8 +384,59 @@ export class ManboAnimator {
       earExcitement: finalMood.earExcitement
     })
 
-    // 8. Apply eyelid vertex blink
-    this.applyEyeVertexBlink()
+    // 8. Sync official UV-atlas facial expressions, authentic anime blinking & talking lip-sync
+    this.faceController.setAutoExpression(this.resolveAutoExpression())
+    this.faceController.update(safeDt, this.eyeOpenness, this.currentState === 'talking')
+  }
+
+  private resolveAutoExpression(): PetExpressionId {
+    switch (this.currentState) {
+      case 'idle': {
+        switch (this.idleRoutine) {
+          case 'breathe':
+            return 'normal'
+          case 'sway_hum':
+            return 'smile'
+          case 'look_around':
+            return 'thinking'
+          case 'stretch': {
+            const u = this.idleRoutineTime / Math.max(0.5, this.idleRoutineDuration)
+            return u > 0.25 && u < 0.72 ? 'shy' : 'smile'
+          }
+          case 'ear_groom':
+            return 'smug'
+          case 'tiptoe_bounce':
+            return 'starry'
+        }
+        return 'normal'
+      }
+      case 'wave':
+        return 'happy'
+      case 'victory':
+        return Math.floor(this.localTime * 1.1) % 2 === 0 ? 'starry' : 'happy'
+      case 'jump':
+        return 'happy'
+      case 'sit':
+        return 'smile'
+      case 'sleep':
+        return 'sleepy'
+      case 'thinking':
+        return 'thinking'
+      case 'talking':
+        return 'normal'
+      case 'hurt':
+        return this.localTime < 0.45 ? 'surprised' : 'cry'
+      case 'run':
+        return 'happy'
+      case 'walk':
+        return 'normal'
+      case 'dance': {
+        const phase = Math.floor(this.localTime / 2.2) % 3
+        if (phase === 0) return 'happy'
+        if (phase === 1) return 'starry'
+        return 'smile'
+      }
+    }
   }
 
   private stepIdleScheduler(dt: number): void {
@@ -726,7 +739,7 @@ export class ManboAnimator {
     }
 
     // Subtle expressive brow drop on blink / sleep
-    const browDropDeg = (1.0 - this.eyeOpenness) * 9.0
+    const browDropDeg = (1.0 - this.eyeOpenness) * 5.0
     if (browDropDeg > 0.05) {
       for (const bName of ['M_Mayu_L', 'M_Mayu_R']) {
         const rig = this.rigByName.get(bName)
@@ -750,7 +763,7 @@ export class ManboAnimator {
         this.blinkProgress = 0
         this.eyeOpenness = 1.0
         this.blinkTimer = 0
-        this.nextBlinkTime = 2.2 + Math.random() * 4.2
+        this.nextBlinkTime = 2.4 + Math.random() * 4.0
       } else {
         this.eyeOpenness = (Math.cos(this.blinkProgress * Math.PI * 2) + 1.0) * 0.5
       }
@@ -760,24 +773,6 @@ export class ManboAnimator {
         this.blinkProgress = 0
       }
       this.eyeOpenness = 1.0
-    }
-  }
-
-  private applyEyeVertexBlink(): void {
-    if (this.eyeVertices.length === 0) return
-    if (Math.abs(this.eyeOpenness - this.lastEyeOpenness) < 0.002) return
-    this.lastEyeOpenness = this.eyeOpenness
-
-    const closeAmount = 1.0 - this.eyeOpenness
-    const zMove = -0.04 * closeAmount
-
-    for (const ev of this.eyeVertices) {
-      const posAttr = ev.mesh.geometry.getAttribute('position') as THREE.BufferAttribute
-      posAttr.setZ(ev.index, closeAmount <= 0.001 ? ev.baseZ : ev.baseZ + zMove * ev.influence)
-    }
-    for (const mesh of this.eyeMeshes) {
-      const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute
-      posAttr.needsUpdate = true
     }
   }
 }

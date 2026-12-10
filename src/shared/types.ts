@@ -168,9 +168,28 @@ export type AiChatContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } }
 
+export interface AiToolDefinition {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+export interface AiToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+  rawArguments?: string
+}
+
 export interface AiChatMessage {
-  role: 'system' | 'user' | 'assistant'
+  role: 'system' | 'user' | 'assistant' | 'tool'
   content: string | AiChatContentPart[]
+  /** Present on assistant messages that invoked tools */
+  toolCalls?: AiToolCall[]
+  /** Required on role='tool' messages */
+  toolCallId?: string
+  /** Optional tool name for role='tool' messages (required by Gemini) */
+  name?: string
 }
 
 export interface AiChatRequest {
@@ -182,12 +201,16 @@ export interface AiChatRequest {
   temperature?: number
   maxTokens?: number
   responseFormat?: 'text' | 'json'
+  /** Optional function-calling tool definitions supported across OpenAI / Anthropic / Gemini */
+  tools?: AiToolDefinition[]
+  toolChoice?: 'auto' | 'none' | 'required' | { name: string }
   timeoutMs?: number
 }
 
 export interface AiChatResponse {
   ok: boolean
   content?: string
+  toolCalls?: AiToolCall[]
   model?: string
   profileId?: string
   profileName?: string
@@ -223,6 +246,21 @@ export type PetAnimState =
 
 export type PetDanceId = 'shakeit' | 'mmd1' | 'robot' | 'walk' | 'procedural'
 
+export type PetExpressionId =
+  | 'normal'
+  | 'smile'
+  | 'happy'
+  | 'starry'
+  | 'shy'
+  | 'surprised'
+  | 'sleepy'
+  | 'thinking'
+  | 'smug'
+  | 'sad'
+  | 'cry'
+  | 'dizzy'
+  | 'deadpan'
+
 export type PetShaderMode = 'toon' | 'standard'
 
 export interface PetConfig {
@@ -257,12 +295,14 @@ export interface PetCommandEvent {
   type:
     | 'set-anim'
     | 'set-dance'
+    | 'set-expression'
     | 'toggle-chat'
     | 'say'
     | 'trigger-reminder'
     | 'reset-position'
   anim?: PetAnimState
   dance?: PetDanceId
+  expression?: PetExpressionId
   text?: string
   durationMs?: number
 }
