@@ -5,8 +5,7 @@ import type {
   PetCommandEvent,
   PetConfig,
   PetDroppedFileInfo,
-  PetExpressionId,
-  WechatNotifyConfig
+  PetExpressionId
 } from '@shared/types'
 import {
   callInternalMcpTool,
@@ -51,13 +50,6 @@ import {
   togglePetChatWindow,
   updatePetConfig
 } from '../services/pet-service'
-import {
-  activateWechatWindow,
-  getWechatNotifySnapshot,
-  refreshWechatNotifySources,
-  triggerTestWechatReminder,
-  updateWechatNotifyConfig
-} from '../services/wechat-notify-service'
 
 export function registerPetIpc(): void {
   ipcMain.handle('pet:getSnapshot', () => getPetSnapshot())
@@ -222,13 +214,4 @@ export function registerPetIpc(): void {
   ipcMain.handle('pet:deleteModel', (_e, modelId: string) => {
     return deletePetCustomModel(String(modelId || ''))
   })
-
-  // ---- WeChat System Notification Reminder (Windows implemented, macOS adapter reserved) ----
-  ipcMain.handle('pet:activateWechat', () => activateWechatWindow())
-  ipcMain.handle('pet:getWechatNotifySnapshot', () => getWechatNotifySnapshot())
-  ipcMain.handle('pet:updateWechatNotifyConfig', (_e, patch: Partial<WechatNotifyConfig>) => {
-    return updateWechatNotifyConfig(patch || {})
-  })
-  ipcMain.handle('pet:testWechatNotify', () => triggerTestWechatReminder())
-  ipcMain.handle('pet:refreshWechatNotifySources', () => refreshWechatNotifySources())
 }

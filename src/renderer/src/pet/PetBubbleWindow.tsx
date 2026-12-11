@@ -43,29 +43,17 @@ export function PetBubbleWindow() {
 
   if (!bubble) return null
 
-  const isWechat = bubble.kind === 'wechat'
-
-  const handleCardClick = () => {
-    if (bubble.actionType === 'open-wechat') {
-      void window.toolbox.pet.activateWechat()
-    }
-    window.toolbox.pet.dismissBubble()
-  }
-
   return (
     <div className="pet-bubble-window-shell">
       <div
         key={bubble.id}
         ref={cardRef}
-        className={`pet-bubble pet-bubble-standalone${isWechat ? ' pet-bubble-wechat' : ''}`}
-        onClick={handleCardClick}
-        title={isWechat ? '点击打开微信窗口' : '点击关闭气泡'}
+        className="pet-bubble pet-bubble-standalone"
+        onClick={() => window.toolbox.pet.dismissBubble()}
+        title="点击关闭气泡"
       >
-        <div className={`pet-bubble-name${isWechat ? ' pet-bubble-name-wechat' : ''}`}>
-          <span className="pet-bubble-title-wrap">
-            {isWechat && <span className="pet-bubble-wechat-dot" />}
-            <span>{bubble.title ? (isWechat ? `💬 ${bubble.title}` : bubble.title) : '✨ 曼波 Manbo'}</span>
-          </span>
+        <div className="pet-bubble-name">
+          <span>✨ 曼波 Manbo</span>
           <button
             type="button"
             className="pet-bubble-close"
@@ -79,11 +67,6 @@ export function PetBubbleWindow() {
           </button>
         </div>
         <div className="pet-bubble-text">{bubble.text}</div>
-        {isWechat && bubble.actionLabel && (
-          <div className="pet-bubble-action-row">
-            <span className="pet-bubble-action-pill">{bubble.actionLabel}</span>
-          </div>
-        )}
       </div>
     </div>
   )

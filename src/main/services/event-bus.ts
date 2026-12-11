@@ -19,13 +19,6 @@ export type PlatformEventMap = {
   'app:startup': {
     timestamp: number
   }
-  'wechat:notification': {
-    appId: string
-    sender: string
-    body: string
-    privacyMode: string
-    timestamp: number
-  }
 }
 
 type Listener<T> = (payload: T) => void

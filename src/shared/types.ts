@@ -379,40 +379,6 @@ export interface PetUiState {
 export interface PetBubbleState {
   id: number
   text: string
-  kind?: 'default' | 'wechat'
-  title?: string
-  actionType?: 'open-wechat'
-  actionLabel?: string
-}
-
-export type WechatNotifyPrivacyMode = 'full' | 'sender-only' | 'minimal'
-
-export interface WechatNotifyConfig {
-  enabled: boolean
-  privacyMode: WechatNotifyPrivacyMode
-  durationMs: number
-  triggerAnim: boolean
-  extraAppIds: string[]
-}
-
-export interface WechatObservedAppInfo {
-  appId: string
-  lastSeenAt: number
-  matchedWechat: boolean
-}
-
-export interface WechatNotifySnapshot {
-  platform: string
-  supported: boolean
-  dbAvailable: boolean
-  running: boolean
-  config: WechatNotifyConfig
-  detectedWechatAumids: string[]
-  detectedWechatExe: string | null
-  recentObservedApps: WechatObservedAppInfo[]
-  totalTriggeredCount: number
-  lastTriggeredAt?: number
-  lastError?: string
 }
 
 export interface PetHeldFilesEvent {
@@ -1778,12 +1744,6 @@ export interface ToolboxAPI {
     dismissBubble: () => void
     resizeBubbleWindow: (width: number, height: number) => void
     getBubbleState: () => Promise<PetBubbleState | null>
-    activateWechat: () => Promise<{ ok: boolean; error?: string }>
-    getWechatNotifySnapshot: () => Promise<WechatNotifySnapshot>
-    updateWechatNotifyConfig: (patch: Partial<WechatNotifyConfig>) => Promise<WechatNotifySnapshot>
-    testWechatNotify: () => Promise<{ ok: boolean; error?: string }>
-    refreshWechatNotifySources: () => Promise<WechatNotifySnapshot>
-    onWechatNotifyChange: (listener: (snapshot: WechatNotifySnapshot) => void) => () => void
     syncRuntimeState: (patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) => void
     setHeldFiles: (
       files: PetDroppedFileInfo[],

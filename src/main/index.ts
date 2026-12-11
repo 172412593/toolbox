@@ -27,17 +27,12 @@ import {
   disposePetService,
   getPetSnapshot,
   initPetService,
-  notifyPetOfWechatMessage,
   updatePetConfig
 } from './services/pet-service'
 import { disposeScreenshotService } from './services/screenshot-service'
 import { disposeSelectionService } from './services/selection-service'
 import { handleToolboxDeepLink, registerToolboxUriProtocol } from './services/transfer-service'
 import { stopAutoUpdater } from './services/updater-service'
-import {
-  disposeWechatNotifyService,
-  initWechatNotifyService
-} from './services/wechat-notify-service'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -830,11 +825,6 @@ if (gotSingleInstanceLock) {
       triggerSystemUiAction('open-settings', `pet_open_settings_${tab}`)
     }
   })
-  initWechatNotifyService({
-    onIncomingWechatMessage: (payload) => {
-      notifyPetOfWechatMessage(payload)
-    }
-  })
 
   app.on('activate', () => {
     showMainWindow()
@@ -855,7 +845,6 @@ app.on('will-quit', () => {
   disposeAllMediaJobs()
   disposeAutomationService()
   disposeClipboardService()
-  disposeWechatNotifyService()
   disposePetService()
   disposeLauncherService()
   disposeManagedBrowserService()
