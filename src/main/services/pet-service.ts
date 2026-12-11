@@ -13,6 +13,8 @@ import {
 import path from 'node:path'
 import type {
   AiConfigSnapshot,
+  PetAnimState,
+  PetBubbleState,
   PetChatHistoryItem,
   PetCommandEvent,
   PetConfig,
@@ -21,20 +23,34 @@ import type {
   PetDirEntryInfo,
   PetDirListResult,
   PetDroppedFileInfo,
+  PetExpressionId,
   PetFileReadResult,
+  PetHeldFilesEvent,
   PetShaderMode,
-  PetSnapshot
+  PetSnapshot,
+  PetUiState
 } from '@shared/types'
-import { clampWindowToSingleDisplay } from './pet-bounds'
+import {
+  computeBubbleWindowBounds,
+  computeChatWindowBounds,
+  computeMenuWindowBounds,
+  computePetWindowSize,
+  type PointLike,
+  type RectLike,
+  type SizeLike
+} from './pet-bounds'
 import {
   clearPetChatHistoryFile,
   loadPetChatHistoryFromFile,
   savePetChatHistoryToFile
 } from './pet-chat-store'
 
-export const PET_WIN_WIDTH = 440
-export const PET_WIN_HEIGHT = 500
 export const PET_ONBOARDING_VERSION = '1'
+const PET_BOUNDS_VERSION = 2
+
+const DEFAULT_CHAT_SIZE: SizeLike = { width: 424, height: 274 }
+const DEFAULT_MENU_SIZE: SizeLike = { width: 268, height: 444 }
+const DEFAULT_BUBBLE_SIZE: SizeLike = { width: 292, height: 112 }
 
 const DEFAULT_SYSTEM_PROMPT =
   '你是曼波（Manbo），一只住在用户电脑桌面上的元气可爱 3D 赛马娘桌宠小助手。性格活泼温暖、略带小俏皮，回答简洁有趣（尽量控制在 2~4 句话以内），偶尔带一点可爱的语气词，帮主人解闷、解答问题或提醒休息。'
@@ -50,17 +66,42 @@ interface PetServiceCallbacks {
 
 let callbacks: PetServiceCallbacks | null = null
 let petWindow: BrowserWindow | null = null
+let petChatWindow: BrowserWindow | null = null
+let petMenuWindow: BrowserWindow | null = null
+let petBubbleWindow: BrowserWindow | null = null
+
 let petConfig: PetConfig | null = null
 let pendingCommands: PetCommandEvent[] = []
 let petReady = false
+let chatWindowReady = false
+let menuWindowReady = false
+let bubbleWindowReady = false
+
+let chatOpen = false
+let pendingShowChat = false
+let pendingFocusChat = true
+let chatWinSize: SizeLike = { ...DEFAULT_CHAT_SIZE }
+
+let menuOpen = false
+let pendingShowMenu = false
+let menuWinSize: SizeLike = { ...DEFAULT_MENU_SIZE }
+let lastMenuCursor: PointLike = { x: 0, y: 0 }
+let lastMenuOpenedAt = 0
+
+let bubbleSeq = 0
+let currentBubble: PetBubbleState | null = null
+let pendingShowBubble = false
+let bubbleWinSize: SizeLike = { ...DEFAULT_BUBBLE_SIZE }
+let bubbleDismissTimer: NodeJS.Timeout | null = null
+
+let currentAnimState: PetAnimState = 'idle'
+let currentActiveExpr: PetExpressionId = 'normal'
+let currentHeldFiles: PetDroppedFileInfo[] = []
 
 let isDragging = false
 let dragOffsetX = 0
 let dragOffsetY = 0
 let overlayActive = false
-type PetPopupMode = 'none' | 'bubble' | 'chat' | 'full'
-let popupMode: PetPopupMode = 'none'
-let prePopupPos: { x: number; y: number } | null = null
 let lastIgnored = true
 let lastCursorX = -99999
 let lastCursorY = -99999
@@ -69,6 +110,8 @@ let externalDragWakeActive = false
 
 let cursorTimer: NodeJS.Timeout | null = null
 let reminderTimer: NodeJS.Timeout | null = null
+let prewarmTimer: NodeJS.Timeout | null = null
+let displayListenersAttached = false
 
 function getConfigPath(): string {
   return path.join(app.getPath('userData'), 'pet-config.json')
@@ -91,7 +134,8 @@ function defaultPetConfig(): PetConfig {
     alwaysOnTop: true,
     reminderEnabled: false,
     reminderIntervalMinutes: 45,
-    reminderMessage: '休息一下、喝口水啦~'
+    reminderMessage: '休息一下、喝口水啦~',
+    windowBoundsVersion: PET_BOUNDS_VERSION
   }
 }
 
@@ -109,6 +153,33 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
   const shaderMode = VALID_SHADERS.has(raw.shaderMode as PetShaderMode)
     ? (raw.shaderMode as PetShaderMode)
     : base.shaderMode
+
+  const scale =
+    typeof raw.scale === 'number' && Number.isFinite(raw.scale)
+      ? clamp(Math.round(raw.scale * 100) / 100, 0.6, 1.6)
+      : base.scale
+
+  let windowX =
+    typeof raw.windowX === 'number' && Number.isFinite(raw.windowX)
+      ? Math.round(raw.windowX)
+      : undefined
+  let windowY =
+    typeof raw.windowY === 'number' && Number.isFinite(raw.windowY)
+      ? Math.round(raw.windowY)
+      : undefined
+
+  // Migrate legacy 440x500 window origin so Manbo stands at the exact same feet coordinate
+  const rawBoundsVer =
+    typeof raw.windowBoundsVersion === 'number' && Number.isFinite(raw.windowBoundsVersion)
+      ? raw.windowBoundsVersion
+      : 1
+  if (typeof windowX === 'number' && typeof windowY === 'number' && rawBoundsVer < PET_BOUNDS_VERSION) {
+    const size = computePetWindowSize(scale)
+    const legacyCenterX = windowX + 220
+    const legacyFeetY = windowY + 468
+    windowX = Math.round(legacyCenterX - size.width * 0.5)
+    windowY = Math.round(legacyFeetY - (size.height - 18))
+  }
 
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
@@ -133,10 +204,7 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
         ? clamp(Math.round(raw.aiMaxHistory), 2, 40)
         : base.aiMaxHistory,
     mcpEnabled: typeof raw.mcpEnabled === 'boolean' ? raw.mcpEnabled : base.mcpEnabled,
-    scale:
-      typeof raw.scale === 'number' && Number.isFinite(raw.scale)
-        ? clamp(Math.round(raw.scale * 100) / 100, 0.6, 1.6)
-        : base.scale,
+    scale,
     shaderMode,
     defaultDance: dance,
     headFollowsCursor:
@@ -155,14 +223,9 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
       typeof raw.reminderMessage === 'string' && raw.reminderMessage.trim()
         ? raw.reminderMessage.trim().slice(0, 120)
         : base.reminderMessage,
-    windowX:
-      typeof raw.windowX === 'number' && Number.isFinite(raw.windowX)
-        ? Math.round(raw.windowX)
-        : undefined,
-    windowY:
-      typeof raw.windowY === 'number' && Number.isFinite(raw.windowY)
-        ? Math.round(raw.windowY)
-        : undefined
+    windowX,
+    windowY,
+    windowBoundsVersion: PET_BOUNDS_VERSION
   }
 }
 
@@ -173,6 +236,9 @@ function loadConfig(): PetConfig {
     try {
       const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8')) as Partial<PetConfig>
       petConfig = normalizeConfig(parsed)
+      if ((parsed.windowBoundsVersion ?? 1) < PET_BOUNDS_VERSION) {
+        saveConfig()
+      }
       return petConfig
     } catch {
       // Fallback to default on corrupt JSON
@@ -193,28 +259,80 @@ function saveConfig(): void {
   }
 }
 
-function computeDefaultWindowPosition(): { x: number; y: number } {
-  const workArea = screen.getPrimaryDisplay().workArea
-  return {
-    x: Math.round(workArea.x + workArea.width - PET_WIN_WIDTH - 12),
-    y: Math.round(workArea.y + workArea.height - PET_WIN_HEIGHT + 28)
+function getAllWorkAreas(): RectLike[] {
+  try {
+    return screen.getAllDisplays().map((d) => d.workArea)
+  } catch {
+    return []
   }
 }
 
-function resolveInitialWindowPosition(cfg: PetConfig): { x: number; y: number } {
+function applyWindowBounds(win: BrowserWindow, bounds: RectLike): void {
+  if (win.isDestroyed()) return
+  const cur = win.getBounds()
+  const sizeChanged = cur.width !== bounds.width || cur.height !== bounds.height
+  try {
+    if (sizeChanged) {
+      win.setResizable(true)
+    }
+    win.setBounds({
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height)
+    })
+    if (sizeChanged) {
+      win.setResizable(false)
+    }
+  } catch {
+    // Ignore transient DWM errors
+  }
+}
+
+function loadPetView(win: BrowserWindow, view: 'pet' | 'chat' | 'menu' | 'bubble'): void {
+  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
+    const base = process.env['ELECTRON_RENDERER_URL'].replace(/\/+$/, '')
+    const suffix = view === 'pet' ? '' : `#${view}`
+    void win.loadURL(`${base}/pet.html${suffix}`)
+  } else {
+    void win.loadFile(
+      path.join(__dirname, '../renderer/pet.html'),
+      view === 'pet' ? undefined : { hash: view }
+    )
+  }
+}
+
+function computeDefaultWindowPosition(scale: number): RectLike {
+  const workArea = screen.getPrimaryDisplay().workArea
+  const size = computePetWindowSize(scale)
+  return {
+    x: Math.round(workArea.x + workArea.width - size.width - 24),
+    y: Math.round(workArea.y + workArea.height - size.height + 16),
+    width: size.width,
+    height: size.height
+  }
+}
+
+function resolveInitialWindowBounds(cfg: PetConfig): RectLike {
+  const size = computePetWindowSize(cfg.scale)
   if (typeof cfg.windowX === 'number' && typeof cfg.windowY === 'number') {
-    const cx = cfg.windowX + PET_WIN_WIDTH / 2
-    const cy = cfg.windowY + PET_WIN_HEIGHT / 2
+    const cx = cfg.windowX + size.width * 0.5
+    const cy = cfg.windowY + size.height * 0.58
     const displays = screen.getAllDisplays()
     const visibleOnSomeDisplay = displays.some((d) => {
       const wa = d.workArea
-      return cx >= wa.x - 80 && cx <= wa.x + wa.width + 80 && cy >= wa.y - 80 && cy <= wa.y + wa.height + 80
+      return (
+        cx >= wa.x - 60 &&
+        cx <= wa.x + wa.width + 60 &&
+        cy >= wa.y - 60 &&
+        cy <= wa.y + wa.height + 60
+      )
     })
     if (visibleOnSomeDisplay) {
-      return { x: cfg.windowX, y: cfg.windowY }
+      return { x: cfg.windowX, y: cfg.windowY, width: size.width, height: size.height }
     }
   }
-  return computeDefaultWindowPosition()
+  return computeDefaultWindowPosition(cfg.scale)
 }
 
 export function getPetSnapshot(): PetSnapshot {
@@ -226,16 +344,96 @@ export function getPetSnapshot(): PetSnapshot {
   }
 }
 
+export function getPetUiState(): PetUiState {
+  return {
+    chatOpen,
+    menuOpen,
+    animState: currentAnimState,
+    activeExpr: currentActiveExpr,
+    heldFiles: currentHeldFiles.map((f) => ({ ...f }))
+  }
+}
+
+export function getPetBubbleState(): PetBubbleState | null {
+  return currentBubble ? { ...currentBubble } : null
+}
+
+function forEachPetChildWindow(fn: (win: BrowserWindow) => void): void {
+  for (const win of [petWindow, petChatWindow, petMenuWindow, petBubbleWindow]) {
+    if (win && !win.isDestroyed()) {
+      fn(win)
+    }
+  }
+}
+
 function broadcastState(): void {
   const snapshot = getPetSnapshot()
   const mainWin = callbacks?.getMainWindow()
   if (mainWin && !mainWin.isDestroyed()) {
     mainWin.webContents.send('pet:stateChanged', snapshot)
   }
-  if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.webContents.send('pet:stateChanged', snapshot)
-  }
+  forEachPetChildWindow((win) => {
+    win.webContents.send('pet:stateChanged', snapshot)
+  })
   callbacks?.onStateChanged?.(snapshot)
+}
+
+function broadcastUiState(): void {
+  const state = getPetUiState()
+  forEachPetChildWindow((win) => {
+    win.webContents.send('pet:uiStateChanged', state)
+  })
+}
+
+function applyAlwaysOnTopToAll(alwaysOnTop: boolean): void {
+  forEachPetChildWindow((win) => {
+    try {
+      win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal')
+    } catch {
+      // Ignore transient errors
+    }
+  })
+}
+
+function repositionOpenAuxWindows(): void {
+  if (!petWindow || petWindow.isDestroyed()) return
+  const petBounds = petWindow.getBounds()
+  const workAreas = getAllWorkAreas()
+
+  if (chatOpen && petChatWindow && !petChatWindow.isDestroyed()) {
+    const nextBounds = computeChatWindowBounds(petBounds, chatWinSize, workAreas)
+    applyWindowBounds(petChatWindow, nextBounds)
+  }
+
+  if (currentBubble && petBubbleWindow && !petBubbleWindow.isDestroyed() && petBubbleWindow.isVisible()) {
+    const nextBounds = computeBubbleWindowBounds(petBounds, bubbleWinSize, workAreas)
+    applyWindowBounds(petBubbleWindow, nextBounds)
+  }
+
+  if (menuOpen && petMenuWindow && !petMenuWindow.isDestroyed() && petMenuWindow.isVisible()) {
+    const nextBounds = computeMenuWindowBounds(lastMenuCursor, menuWinSize, workAreas, petBounds)
+    applyWindowBounds(petMenuWindow, nextBounds)
+  }
+}
+
+const onDisplayLayoutChanged = (): void => {
+  repositionOpenAuxWindows()
+}
+
+function attachDisplayListeners(): void {
+  if (displayListenersAttached) return
+  displayListenersAttached = true
+  screen.on('display-metrics-changed', onDisplayLayoutChanged)
+  screen.on('display-added', onDisplayLayoutChanged)
+  screen.on('display-removed', onDisplayLayoutChanged)
+}
+
+function detachDisplayListeners(): void {
+  if (!displayListenersAttached) return
+  displayListenersAttached = false
+  screen.removeListener('display-metrics-changed', onDisplayLayoutChanged)
+  screen.removeListener('display-added', onDisplayLayoutChanged)
+  screen.removeListener('display-removed', onDisplayLayoutChanged)
 }
 
 function applyIgnoreMouse(ignore: boolean): void {
@@ -268,16 +466,13 @@ function startCursorLoop(): void {
       const cfg = loadConfig()
 
       // Windows OLE file drag (from Explorer/Desktop) suspends Chromium forwarded mousemove events.
-      // When the cursor moves into Manbo's compact body silhouette while renderer mousemove went silent,
+      // When the cursor enters Manbo's compact body box while renderer mousemove went silent,
       // temporarily enable hit-testing so Chromium's IDropTarget accepts file drops seamlessly!
-      const s = cfg.scale || 1.0
-      const halfW = 78 * s
-      const topY = Math.max(80, 445 - 230 * s)
       const inBodyBox =
-        relX >= bounds.width * 0.5 - halfW &&
-        relX <= bounds.width * 0.5 + halfW &&
-        relY >= topY &&
-        relY <= 460
+        relX >= bounds.width * 0.12 &&
+        relX <= bounds.width * 0.88 &&
+        relY >= bounds.height * 0.14 &&
+        relY <= bounds.height * 0.94
       const rendererSilent = Date.now() - lastRendererPointerAt > 110
 
       if (inBodyBox && cursorMoved && rendererSilent && lastIgnored && !isDragging && !overlayActive) {
@@ -287,8 +482,6 @@ function startCursorLoop(): void {
         externalDragWakeActive = false
         applyIgnoreMouse(true)
       } else if (!inside && !isDragging && !overlayActive && !lastIgnored) {
-        // Safety watchdog: if cursor left the transparent window and nothing is dragged/open,
-        // guarantee click-through is immediately restored.
         externalDragWakeActive = false
         applyIgnoreMouse(true)
       }
@@ -335,6 +528,261 @@ function rescheduleReminderTimer(): void {
   }, ms)
 }
 
+function ensurePetChatWindow(): BrowserWindow {
+  if (petChatWindow && !petChatWindow.isDestroyed()) {
+    return petChatWindow
+  }
+  const cfg = loadConfig()
+  const initialBounds =
+    petWindow && !petWindow.isDestroyed()
+      ? computeChatWindowBounds(petWindow.getBounds(), chatWinSize, getAllWorkAreas())
+      : { x: 120, y: 120, width: chatWinSize.width, height: chatWinSize.height }
+
+  chatWindowReady = false
+  const win = new BrowserWindow({
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: cfg.alwaysOnTop,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  petChatWindow = win
+  if (cfg.alwaysOnTop) {
+    win.setAlwaysOnTop(true, 'screen-saver')
+  }
+  if (process.platform === 'darwin') {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+
+  win.webContents.once('did-finish-load', () => {
+    chatWindowReady = true
+    if (win.isDestroyed()) return
+    win.webContents.send('pet:stateChanged', getPetSnapshot())
+    win.webContents.send('pet:uiStateChanged', getPetUiState())
+    if (currentHeldFiles.length > 0) {
+      const payload: PetHeldFilesEvent = {
+        files: currentHeldFiles.map((f) => ({ ...f })),
+        announce: false
+      }
+      win.webContents.send('pet:heldFilesChanged', payload)
+    }
+    if (pendingShowChat) {
+      pendingShowChat = false
+      showReadyChatWindow(pendingFocusChat)
+    }
+  })
+
+  win.on('closed', () => {
+    if (petChatWindow === win) {
+      petChatWindow = null
+      chatWindowReady = false
+      if (chatOpen) {
+        chatOpen = false
+        broadcastUiState()
+      }
+    }
+  })
+
+  loadPetView(win, 'chat')
+  return win
+}
+
+function showReadyChatWindow(focus: boolean): void {
+  if (!petChatWindow || petChatWindow.isDestroyed()) return
+  if (petWindow && !petWindow.isDestroyed()) {
+    const bounds = computeChatWindowBounds(petWindow.getBounds(), chatWinSize, getAllWorkAreas())
+    applyWindowBounds(petChatWindow, bounds)
+  }
+  if (focus) {
+    petChatWindow.show()
+    petChatWindow.focus()
+  } else {
+    petChatWindow.showInactive()
+  }
+}
+
+function ensurePetMenuWindow(): BrowserWindow {
+  if (petMenuWindow && !petMenuWindow.isDestroyed()) {
+    return petMenuWindow
+  }
+  const cfg = loadConfig()
+  const initialBounds = computeMenuWindowBounds(
+    lastMenuCursor,
+    menuWinSize,
+    getAllWorkAreas(),
+    petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null
+  )
+
+  menuWindowReady = false
+  const win = new BrowserWindow({
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: cfg.alwaysOnTop,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  petMenuWindow = win
+  if (cfg.alwaysOnTop) {
+    win.setAlwaysOnTop(true, 'screen-saver')
+  }
+  if (process.platform === 'darwin') {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+
+  win.on('blur', () => {
+    if (menuOpen && Date.now() - lastMenuOpenedAt > 160) {
+      closePetMenuWindow()
+    }
+  })
+
+  win.webContents.once('did-finish-load', () => {
+    menuWindowReady = true
+    if (win.isDestroyed()) return
+    win.webContents.send('pet:stateChanged', getPetSnapshot())
+    win.webContents.send('pet:uiStateChanged', getPetUiState())
+    if (pendingShowMenu) {
+      pendingShowMenu = false
+      showReadyMenuWindow()
+    }
+  })
+
+  win.on('closed', () => {
+    if (petMenuWindow === win) {
+      petMenuWindow = null
+      menuWindowReady = false
+      if (menuOpen) {
+        menuOpen = false
+        broadcastUiState()
+      }
+    }
+  })
+
+  loadPetView(win, 'menu')
+  return win
+}
+
+function showReadyMenuWindow(): void {
+  if (!petMenuWindow || petMenuWindow.isDestroyed()) return
+  const bounds = computeMenuWindowBounds(
+    lastMenuCursor,
+    menuWinSize,
+    getAllWorkAreas(),
+    petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null
+  )
+  applyWindowBounds(petMenuWindow, bounds)
+  lastMenuOpenedAt = Date.now()
+  petMenuWindow.show()
+  petMenuWindow.focus()
+}
+
+function ensurePetBubbleWindow(): BrowserWindow {
+  if (petBubbleWindow && !petBubbleWindow.isDestroyed()) {
+    return petBubbleWindow
+  }
+  const cfg = loadConfig()
+  const initialBounds =
+    petWindow && !petWindow.isDestroyed()
+      ? computeBubbleWindowBounds(petWindow.getBounds(), bubbleWinSize, getAllWorkAreas())
+      : { x: 120, y: 120, width: bubbleWinSize.width, height: bubbleWinSize.height }
+
+  bubbleWindowReady = false
+  const win = new BrowserWindow({
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: cfg.alwaysOnTop,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  petBubbleWindow = win
+  if (cfg.alwaysOnTop) {
+    win.setAlwaysOnTop(true, 'screen-saver')
+  }
+  if (process.platform === 'darwin') {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+
+  win.webContents.once('did-finish-load', () => {
+    bubbleWindowReady = true
+    if (win.isDestroyed()) return
+    win.webContents.send('pet:bubbleChanged', currentBubble)
+    if (pendingShowBubble && currentBubble && !chatOpen) {
+      pendingShowBubble = false
+      showReadyBubbleWindow()
+    }
+  })
+
+  win.on('closed', () => {
+    if (petBubbleWindow === win) {
+      petBubbleWindow = null
+      bubbleWindowReady = false
+    }
+  })
+
+  loadPetView(win, 'bubble')
+  return win
+}
+
+function showReadyBubbleWindow(): void {
+  if (!petBubbleWindow || petBubbleWindow.isDestroyed() || !currentBubble || chatOpen) return
+  if (petWindow && !petWindow.isDestroyed()) {
+    const bounds = computeBubbleWindowBounds(petWindow.getBounds(), bubbleWinSize, getAllWorkAreas())
+    applyWindowBounds(petBubbleWindow, bounds)
+  }
+  petBubbleWindow.showInactive()
+}
+
 function createPetWindow(): void {
   if (petWindow && !petWindow.isDestroyed()) {
     if (!petWindow.isVisible()) petWindow.showInactive()
@@ -342,19 +790,17 @@ function createPetWindow(): void {
   }
 
   const cfg = loadConfig()
-  const { x, y } = resolveInitialWindowPosition(cfg)
+  const initialBounds = resolveInitialWindowBounds(cfg)
   petReady = false
   isDragging = false
   overlayActive = false
-  popupMode = 'none'
-  prePopupPos = null
   lastIgnored = true
 
   const win = new BrowserWindow({
-    width: PET_WIN_WIDTH,
-    height: PET_WIN_HEIGHT,
-    x,
-    y,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
     transparent: true,
     frame: false,
     resizable: false,
@@ -393,10 +839,20 @@ function createPetWindow(): void {
     petReady = true
     if (!win.isDestroyed()) {
       win.webContents.send('pet:stateChanged', getPetSnapshot())
+      win.webContents.send('pet:uiStateChanged', getPetUiState())
       const queued = pendingCommands.splice(0, pendingCommands.length)
       for (const cmd of queued) {
         win.webContents.send('pet:command', cmd)
       }
+      // Pre-warm independent Chat & Context Menu windows in the background so opening is instant
+      if (prewarmTimer) clearTimeout(prewarmTimer)
+      prewarmTimer = setTimeout(() => {
+        prewarmTimer = null
+        if (petWindow && !petWindow.isDestroyed()) {
+          ensurePetChatWindow()
+          ensurePetMenuWindow()
+        }
+      }, 450)
     }
   })
 
@@ -406,28 +862,58 @@ function createPetWindow(): void {
       petReady = false
       isDragging = false
       overlayActive = false
-      popupMode = 'none'
-      prePopupPos = null
       stopCursorLoop()
+      destroyAuxWindows()
+      detachDisplayListeners()
       rescheduleReminderTimer()
       broadcastState()
     }
   })
 
-  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
-    const base = process.env['ELECTRON_RENDERER_URL'].replace(/\/+$/, '')
-    void win.loadURL(`${base}/pet.html`)
-  } else {
-    void win.loadFile(path.join(__dirname, '../renderer/pet.html'))
-  }
-
+  loadPetView(win, 'pet')
+  attachDisplayListeners()
   startCursorLoop()
   rescheduleReminderTimer()
   broadcastState()
 }
 
+function destroyAuxWindows(): void {
+  if (prewarmTimer) {
+    clearTimeout(prewarmTimer)
+    prewarmTimer = null
+  }
+  if (bubbleDismissTimer) {
+    clearTimeout(bubbleDismissTimer)
+    bubbleDismissTimer = null
+  }
+  chatOpen = false
+  pendingShowChat = false
+  menuOpen = false
+  pendingShowMenu = false
+  currentBubble = null
+  pendingShowBubble = false
+  currentHeldFiles = []
+
+  for (const ref of [petChatWindow, petMenuWindow, petBubbleWindow]) {
+    if (ref && !ref.isDestroyed()) {
+      try {
+        ref.destroy()
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+  petChatWindow = null
+  petMenuWindow = null
+  petBubbleWindow = null
+  chatWindowReady = false
+  menuWindowReady = false
+  bubbleWindowReady = false
+}
+
 function destroyPetWindow(): void {
   stopCursorLoop()
+  detachDisplayListeners()
   if (reminderTimer) {
     clearInterval(reminderTimer)
     reminderTimer = null
@@ -436,8 +922,7 @@ function destroyPetWindow(): void {
   petReady = false
   isDragging = false
   overlayActive = false
-  popupMode = 'none'
-  prePopupPos = null
+  destroyAuxWindows()
   if (petWindow && !petWindow.isDestroyed()) {
     const win = petWindow
     petWindow = null
@@ -456,7 +941,7 @@ export function initPetService(cbs: PetServiceCallbacks): void {
 
 export function updatePetConfig(patch: Partial<PetConfig>): PetSnapshot {
   const prev = loadConfig()
-  const next = normalizeConfig({ ...prev, ...patch })
+  const next = normalizeConfig({ ...prev, ...patch, windowBoundsVersion: PET_BOUNDS_VERSION })
   petConfig = next
   saveConfig()
 
@@ -466,7 +951,25 @@ export function updatePetConfig(patch: Partial<PetConfig>): PetSnapshot {
     destroyPetWindow()
   } else if (petWindow && !petWindow.isDestroyed()) {
     if (prev.alwaysOnTop !== next.alwaysOnTop) {
-      petWindow.setAlwaysOnTop(next.alwaysOnTop, next.alwaysOnTop ? 'screen-saver' : 'normal')
+      applyAlwaysOnTopToAll(next.alwaysOnTop)
+    }
+    // Dynamically resize the tight pet window when user changes scale, keeping Manbo's feet grounded!
+    if (prev.scale !== next.scale) {
+      const curBounds = petWindow.getBounds()
+      const nextSize = computePetWindowSize(next.scale)
+      const anchorCenterX = curBounds.x + curBounds.width * 0.5
+      const anchorBottomY = curBounds.y + curBounds.height
+      const resizedBounds: RectLike = {
+        x: Math.round(anchorCenterX - nextSize.width * 0.5),
+        y: Math.round(anchorBottomY - nextSize.height),
+        width: nextSize.width,
+        height: nextSize.height
+      }
+      applyWindowBounds(petWindow, resizedBounds)
+      next.windowX = resizedBounds.x
+      next.windowY = resizedBounds.y
+      saveConfig()
+      repositionOpenAuxWindows()
     }
     rescheduleReminderTimer()
   }
@@ -492,29 +995,203 @@ export function completePetOnboarding(enablePet: boolean): PetSnapshot {
 }
 
 export function resetPetPosition(): PetSnapshot {
-  const pos = computeDefaultWindowPosition()
   const cfg = loadConfig()
-  cfg.windowX = pos.x
-  cfg.windowY = pos.y
+  const bounds = computeDefaultWindowPosition(cfg.scale)
+  cfg.windowX = bounds.x
+  cfg.windowY = bounds.y
+  cfg.windowBoundsVersion = PET_BOUNDS_VERSION
   saveConfig()
-  prePopupPos = null
 
   if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.setBounds({
-      x: pos.x,
-      y: pos.y,
-      width: PET_WIN_WIDTH,
-      height: PET_WIN_HEIGHT
-    })
-    if (popupMode !== 'none') {
-      const moved = clampPetWindowIntoSingleDisplay(popupMode)
-      if (moved.changed) {
-        prePopupPos = pos
-      }
-    }
+    applyWindowBounds(petWindow, bounds)
+    repositionOpenAuxWindows()
   }
   broadcastState()
   return getPetSnapshot()
+}
+
+export function setPetChatOpen(open: boolean, options?: { focus?: boolean }): void {
+  const next = Boolean(open)
+  if (!next) {
+    pendingShowChat = false
+    if (chatOpen) {
+      chatOpen = false
+      if (petChatWindow && !petChatWindow.isDestroyed()) {
+        petChatWindow.hide()
+      }
+      broadcastUiState()
+    }
+    return
+  }
+
+  if (!petWindow || petWindow.isDestroyed()) return
+  closePetMenuWindow()
+  dismissPetBubbleWindow()
+
+  const focus = options?.focus !== false
+  chatOpen = true
+  ensurePetChatWindow()
+  if (chatWindowReady) {
+    showReadyChatWindow(focus)
+  } else {
+    pendingShowChat = true
+    pendingFocusChat = focus
+  }
+  broadcastUiState()
+}
+
+export function togglePetChatWindow(): void {
+  setPetChatOpen(!chatOpen, { focus: true })
+}
+
+export function resizePetChatWindow(width: number, height: number): void {
+  const w = clamp(Math.round(Number(width) || DEFAULT_CHAT_SIZE.width), 280, 560)
+  const h = clamp(Math.round(Number(height) || DEFAULT_CHAT_SIZE.height), 180, 640)
+  if (chatWinSize.width === w && chatWinSize.height === h) return
+  chatWinSize = { width: w, height: h }
+  if (chatOpen && petChatWindow && !petChatWindow.isDestroyed() && petWindow && !petWindow.isDestroyed()) {
+    const bounds = computeChatWindowBounds(petWindow.getBounds(), chatWinSize, getAllWorkAreas())
+    applyWindowBounds(petChatWindow, bounds)
+  }
+}
+
+export function openPetMenuWindow(screenX?: number, screenY?: number): void {
+  if (!petWindow || petWindow.isDestroyed()) return
+  const cursor =
+    typeof screenX === 'number' &&
+    Number.isFinite(screenX) &&
+    typeof screenY === 'number' &&
+    Number.isFinite(screenY)
+      ? { x: Math.round(screenX), y: Math.round(screenY) }
+      : screen.getCursorScreenPoint()
+
+  lastMenuCursor = cursor
+  menuOpen = true
+  ensurePetMenuWindow()
+  if (menuWindowReady) {
+    showReadyMenuWindow()
+  } else {
+    pendingShowMenu = true
+  }
+  broadcastUiState()
+}
+
+export function closePetMenuWindow(): void {
+  pendingShowMenu = false
+  if (petMenuWindow && !petMenuWindow.isDestroyed() && petMenuWindow.isVisible()) {
+    petMenuWindow.hide()
+  }
+  if (menuOpen) {
+    menuOpen = false
+    broadcastUiState()
+  }
+}
+
+export function resizePetMenuWindow(width: number, height: number): void {
+  const w = clamp(Math.round(Number(width) || DEFAULT_MENU_SIZE.width), 200, 360)
+  const h = clamp(Math.round(Number(height) || DEFAULT_MENU_SIZE.height), 180, 640)
+  if (menuWinSize.width === w && menuWinSize.height === h) return
+  menuWinSize = { width: w, height: h }
+  if (menuOpen && petMenuWindow && !petMenuWindow.isDestroyed()) {
+    const bounds = computeMenuWindowBounds(
+      lastMenuCursor,
+      menuWinSize,
+      getAllWorkAreas(),
+      petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null
+    )
+    applyWindowBounds(petMenuWindow, bounds)
+  }
+}
+
+export function showPetBubbleWindow(text: string, durationMs = 5200): void {
+  const clean = String(text || '').trim()
+  if (!clean || !petWindow || petWindow.isDestroyed() || chatOpen) return
+  if (bubbleDismissTimer) {
+    clearTimeout(bubbleDismissTimer)
+    bubbleDismissTimer = null
+  }
+  currentBubble = { id: ++bubbleSeq, text: clean }
+  ensurePetBubbleWindow()
+  if (bubbleWindowReady && petBubbleWindow && !petBubbleWindow.isDestroyed()) {
+    petBubbleWindow.webContents.send('pet:bubbleChanged', currentBubble)
+    showReadyBubbleWindow()
+  } else {
+    pendingShowBubble = true
+  }
+  const safeDur = clamp(Math.round(Number(durationMs) || 5200), 1200, 20000)
+  bubbleDismissTimer = setTimeout(() => {
+    bubbleDismissTimer = null
+    dismissPetBubbleWindow()
+  }, safeDur)
+}
+
+export function dismissPetBubbleWindow(): void {
+  pendingShowBubble = false
+  if (bubbleDismissTimer) {
+    clearTimeout(bubbleDismissTimer)
+    bubbleDismissTimer = null
+  }
+  currentBubble = null
+  if (petBubbleWindow && !petBubbleWindow.isDestroyed()) {
+    petBubbleWindow.webContents.send('pet:bubbleChanged', null)
+    if (petBubbleWindow.isVisible()) {
+      petBubbleWindow.hide()
+    }
+  }
+}
+
+export function resizePetBubbleWindow(width: number, height: number): void {
+  const w = clamp(Math.round(Number(width) || DEFAULT_BUBBLE_SIZE.width), 120, 320)
+  const h = clamp(Math.round(Number(height) || DEFAULT_BUBBLE_SIZE.height), 56, 260)
+  if (bubbleWinSize.width === w && bubbleWinSize.height === h) return
+  bubbleWinSize = { width: w, height: h }
+  if (
+    currentBubble &&
+    !chatOpen &&
+    petBubbleWindow &&
+    !petBubbleWindow.isDestroyed() &&
+    petWindow &&
+    !petWindow.isDestroyed()
+  ) {
+    const bounds = computeBubbleWindowBounds(petWindow.getBounds(), bubbleWinSize, getAllWorkAreas())
+    applyWindowBounds(petBubbleWindow, bounds)
+  }
+}
+
+export function syncPetRuntimeState(patch: {
+  animState?: PetAnimState
+  activeExpr?: PetExpressionId
+}): void {
+  let changed = false
+  if (patch.animState && patch.animState !== currentAnimState) {
+    currentAnimState = patch.animState
+    changed = true
+  }
+  if (patch.activeExpr && patch.activeExpr !== currentActiveExpr) {
+    currentActiveExpr = patch.activeExpr
+    changed = true
+  }
+  if (changed) {
+    broadcastUiState()
+  }
+}
+
+export function setPetHeldFiles(
+  files: PetDroppedFileInfo[],
+  options?: { openChat?: boolean; announce?: boolean }
+): void {
+  currentHeldFiles = Array.isArray(files) ? files.map((f) => ({ ...f })) : []
+  const payload: PetHeldFilesEvent = {
+    files: currentHeldFiles.map((f) => ({ ...f })),
+    announce: Boolean(options?.announce)
+  }
+  if (options?.openChat && currentHeldFiles.length > 0) {
+    setPetChatOpen(true, { focus: true })
+  }
+  forEachPetChildWindow((win) => {
+    win.webContents.send('pet:heldFilesChanged', payload)
+  })
+  broadcastUiState()
 }
 
 export function sendPetCommand(command: PetCommandEvent): boolean {
@@ -522,6 +1199,18 @@ export function sendPetCommand(command: PetCommandEvent): boolean {
   if (!cfg.enabled) return false
   if (!petWindow || petWindow.isDestroyed()) {
     createPetWindow()
+  }
+  if (command.type === 'toggle-chat') {
+    togglePetChatWindow()
+    return true
+  }
+  if (command.type === 'say' && command.text) {
+    showPetBubbleWindow(command.text, command.durationMs ?? 5500)
+    return true
+  }
+  if (command.type === 'trigger-reminder') {
+    const msg = cfg.reminderMessage || '休息一下、喝口水啦~'
+    showPetBubbleWindow(`⏰ 主人，该${msg}`, 8000)
   }
   if (petWindow && !petWindow.isDestroyed() && petReady) {
     petWindow.webContents.send('pet:command', command)
@@ -629,7 +1318,11 @@ export function readPetFileSnippet(
   try {
     const st = statSync(cleanPath)
     if (st.isDirectory()) {
-      return { ok: false, filePath: cleanPath, error: '目标路径是文件夹，请改用 agent_list_dir 查看目录' }
+      return {
+        ok: false,
+        filePath: cleanPath,
+        error: '目标路径是文件夹，请改用 agent_list_dir 查看目录'
+      }
     }
     const safeOffset = Math.max(0, Math.min(st.size, Math.floor(Number(offset) || 0)))
     const safeLimit = Math.max(512, Math.min(32_768, Math.floor(Number(maxBytes) || 16_384)))
@@ -714,85 +1407,6 @@ export function listPetDirectory(dirPath: string, limit = 80): PetDirListResult 
   }
 }
 
-function resolvePopupVisibleHeight(mode: Exclude<PetPopupMode, 'none'>): number {
-  if (mode === 'bubble') return 360
-  if (mode === 'chat') return 408
-  return PET_WIN_HEIGHT
-}
-
-function clampPetWindowIntoSingleDisplay(
-  mode: Exclude<PetPopupMode, 'none'> = 'full'
-): {
-  prev: { x: number; y: number }
-  next: { x: number; y: number }
-  changed: boolean
-} {
-  if (!petWindow || petWindow.isDestroyed()) {
-    return { prev: { x: 0, y: 0 }, next: { x: 0, y: 0 }, changed: false }
-  }
-  const bounds = petWindow.getBounds()
-  const workAreas = screen.getAllDisplays().map((d) => d.workArea)
-  const clamped = clampWindowToSingleDisplay(
-    { x: bounds.x, y: bounds.y, width: PET_WIN_WIDTH, height: PET_WIN_HEIGHT },
-    workAreas,
-    4,
-    360,
-    resolvePopupVisibleHeight(mode)
-  )
-  if (clamped.changed) {
-    petWindow.setBounds({
-      x: clamped.x,
-      y: clamped.y,
-      width: PET_WIN_WIDTH,
-      height: PET_WIN_HEIGHT
-    })
-  }
-  return {
-    prev: { x: bounds.x, y: bounds.y },
-    next: { x: clamped.x, y: clamped.y },
-    changed: clamped.changed
-  }
-}
-
-export function setPetPopupOpen(
-  open: boolean,
-  mode: 'bubble' | 'chat' | 'full' = 'full'
-): void {
-  const nextMode: PetPopupMode = open
-    ? mode === 'bubble' || mode === 'chat'
-      ? mode
-      : 'full'
-    : 'none'
-  if (!petWindow || petWindow.isDestroyed()) {
-    popupMode = nextMode
-    prePopupPos = null
-    return
-  }
-  if (nextMode !== 'none') {
-    popupMode = nextMode
-    if (isDragging) return
-    const moved = clampPetWindowIntoSingleDisplay(nextMode)
-    if (moved.changed && !prePopupPos) {
-      prePopupPos = moved.prev
-    }
-    return
-  }
-
-  popupMode = 'none'
-  if (prePopupPos && !isDragging) {
-    const restore = prePopupPos
-    prePopupPos = null
-    petWindow.setBounds({
-      x: restore.x,
-      y: restore.y,
-      width: PET_WIN_WIDTH,
-      height: PET_WIN_HEIGHT
-    })
-  } else {
-    prePopupPos = null
-  }
-}
-
 export function setPetOverlayActive(active: boolean): void {
   overlayActive = Boolean(active)
   if (overlayActive) {
@@ -804,10 +1418,10 @@ export function startPetDrag(): void {
   if (!petWindow || petWindow.isDestroyed()) return
   const cfg = loadConfig()
   if (cfg.lockedPosition) return
+  closePetMenuWindow()
   const pt = screen.getCursorScreenPoint()
   const bounds = petWindow.getBounds()
   isDragging = true
-  prePopupPos = null
   dragOffsetX = pt.x - bounds.x
   dragOffsetY = pt.y - bounds.y
   applyIgnoreMouse(false)
@@ -816,28 +1430,30 @@ export function startPetDrag(): void {
 export function movePetDrag(): void {
   if (!isDragging || !petWindow || petWindow.isDestroyed()) return
   const pt = screen.getCursorScreenPoint()
+  const cur = petWindow.getBounds()
   const nextX = Math.round(pt.x - dragOffsetX)
   const nextY = Math.round(pt.y - dragOffsetY)
   petWindow.setBounds({
     x: nextX,
     y: nextY,
-    width: PET_WIN_WIDTH,
-    height: PET_WIN_HEIGHT
+    width: cur.width,
+    height: cur.height
   })
+  // Keep open independent chat/bubble smoothly tracking Manbo while staying inside one monitor!
+  repositionOpenAuxWindows()
 }
 
 export function endPetDrag(): void {
   if (!isDragging) return
   isDragging = false
   if (petWindow && !petWindow.isDestroyed()) {
-    if (popupMode !== 'none') {
-      clampPetWindowIntoSingleDisplay(popupMode)
-    }
     const bounds = petWindow.getBounds()
     const cfg = loadConfig()
     cfg.windowX = bounds.x
     cfg.windowY = bounds.y
+    cfg.windowBoundsVersion = PET_BOUNDS_VERSION
     saveConfig()
+    repositionOpenAuxWindows()
   }
 }
 
@@ -846,9 +1462,9 @@ export function openPetSettingsInMain(tab: 'pet' | 'ai' | 'mcp' = 'pet'): void {
 }
 
 export function notifyPetAiConfigChanged(snapshot: AiConfigSnapshot): void {
-  if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.webContents.send('ai:configChanged', snapshot)
-  }
+  forEachPetChildWindow((win) => {
+    win.webContents.send('ai:configChanged', snapshot)
+  })
 }
 
 export function getPetWindow(): BrowserWindow | null {

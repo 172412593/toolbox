@@ -111,12 +111,22 @@ export class ManboEngine {
     this.scene.add(rimLight)
 
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100)
-    this.camera.position.set(0, 0.08, 3.1)
-    this.camera.lookAt(0, -0.1, 0)
+    this.camera.position.set(0, 0.03, 1.71)
+    this.camera.lookAt(0, 0, 0)
 
     this.scene.add(this.modelRoot)
     this.initHeldFileProp()
     this.resize()
+  }
+
+  private updateCameraFraming(w: number, h: number): void {
+    // Keep pixels-per-world-unit identical to the legacy 500px / z=3.1 frustum (~221.6 px/unit)
+    // regardless of how tightly the pet window hugs Manbo at any userScale (0.6..1.6).
+    const cameraZ = Math.max(0.75, (h / 500) * 3.1)
+    this.camera.aspect = w / h
+    this.camera.position.set(0, 0.03 * this.userScale, cameraZ)
+    this.camera.lookAt(0, 0, 0)
+    this.camera.updateProjectionMatrix()
   }
 
   private initHeldFileProp(): void {
@@ -427,6 +437,7 @@ export class ManboEngine {
   public setScale(scale: number): void {
     this.userScale = Math.max(0.6, Math.min(1.6, scale))
     this.applyScale()
+    this.resize()
   }
 
   public setShaderMode(mode: PetShaderMode): void {
@@ -507,8 +518,7 @@ export class ManboEngine {
   public resize(): void {
     const w = Math.max(1, this.canvas.clientWidth || window.innerWidth)
     const h = Math.max(1, this.canvas.clientHeight || window.innerHeight)
-    this.camera.aspect = w / h
-    this.camera.updateProjectionMatrix()
+    this.updateCameraFraming(w, h)
     this.renderer.setSize(w, h, false)
   }
 
@@ -597,7 +607,7 @@ export class ManboEngine {
       this.modelRoot.rotation.y = this.currentYaw
 
       const yOff = this.animator.getWholeBodyYOffset()
-      this.modelRoot.position.y = -0.48 + yOff * 0.74 * this.userScale
+      this.modelRoot.position.y = -0.10 * this.userScale + yOff * 0.74 * this.userScale
 
       // Update 3D cradled file prop smoothly floating between Manbo's cupped hands
       this.updateHeldFileProp(dt)

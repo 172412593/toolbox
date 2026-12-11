@@ -10,9 +10,27 @@ export interface PointLike {
   y: number
 }
 
+export interface SizeLike {
+  width: number
+  height: number
+}
+
 function clamp(n: number, min: number, max: number): number {
   if (max < min) return min
   return Math.max(min, Math.min(max, n))
+}
+
+/**
+ * Compute a tight, proportional window size around Manbo's 3D body for a given user scale (0.6..1.6),
+ * leaving just enough breathing margin for idle sway, jumping, dancing arms, and dropped-file glow.
+ * At scale = 1.0: 240 x 276 (70% smaller than the legacy 440 x 500 container).
+ */
+export function computePetWindowSize(scale = 1.0): SizeLike {
+  const s = clamp(Number.isFinite(scale) ? scale : 1.0, 0.6, 1.6)
+  return {
+    width: Math.round(210 * s + 30),
+    height: Math.round(240 * s + 36)
+  }
 }
 
 /**
@@ -49,44 +67,134 @@ export function pickOwningWorkArea(anchor: PointLike, workAreas: RectLike[]): Re
   return best
 }
 
-/**
- * Clamp the pet window completely inside a single display's workArea
- * so popups (chat drawer, speech bubble, context menu) NEVER split across two monitors
- * and NEVER get clipped behind the OS taskbar.
- *
- * `visibleHeight` lets upper-half popups (chat drawer / speech bubble) keep Manbo's
- * feet grounded on the taskbar when she sits at the default bottom overhang, while
- * still lifting the window if the popup itself would overlap the taskbar or another monitor.
- */
-export function clampWindowToSingleDisplay(
-  bounds: RectLike,
-  workAreas: RectLike[],
-  margin = 4,
-  bodyCenterOffsetY = 360,
-  visibleHeight = bounds.height
-): { x: number; y: number; changed: boolean } {
-  const anchor: PointLike = {
-    x: bounds.x + bounds.width * 0.5,
-    y: bounds.y + Math.min(bounds.height - 20, bodyCenterOffsetY)
-  }
-  const wa = pickOwningWorkArea(anchor, workAreas)
-  if (!wa) {
-    return { x: Math.round(bounds.x), y: Math.round(bounds.y), changed: false }
-  }
-
-  const effectiveH = Math.max(1, Math.min(bounds.height, visibleHeight))
-  const maxX = wa.x + wa.width - bounds.width - margin
-  const maxY = wa.y + wa.height - effectiveH - margin
-  const clampedX = Math.round(
-    maxX >= wa.x + margin ? clamp(bounds.x, wa.x + margin, maxX) : wa.x
-  )
-  const clampedY = Math.round(
-    maxY >= wa.y + margin ? clamp(bounds.y, wa.y + margin, maxY) : wa.y
-  )
-
+function getPetBodyAnchor(petBounds: RectLike): PointLike {
   return {
-    x: clampedX,
-    y: clampedY,
-    changed: clampedX !== Math.round(bounds.x) || clampedY !== Math.round(bounds.y)
+    x: petBounds.x + petBounds.width * 0.5,
+    y: petBounds.y + petBounds.height * 0.58
   }
+}
+
+/**
+ * Compute screen bounds for a floating window anchored above Manbo's head (chat drawer or speech bubble)
+ * so it stays 100% inside the single display owning Manbo's 3D body — WITHOUT moving the pet window.
+ * Flips cleanly below her feet if she is parked near the very top edge of the monitor.
+ */
+function computeAnchoredPopupBounds(
+  petBounds: RectLike,
+  popupSize: SizeLike,
+  workAreas: RectLike[],
+  margin = 8,
+  gapAboveHead = 8
+): RectLike {
+  const anchor = getPetBodyAnchor(petBounds)
+  const wa = pickOwningWorkArea(anchor, workAreas)
+
+  const prefWidth = Math.max(120, Math.round(popupSize.width))
+  const prefHeight = Math.max(56, Math.round(popupSize.height))
+
+  // In the tight pet window, Manbo's hat/ears top sits at ~22% down from petBounds.y
+  const headTopY = petBounds.y + Math.round(petBounds.height * 0.22)
+  const aboveHeadY = headTopY - prefHeight - gapAboveHead
+  const belowFeetY = petBounds.y + petBounds.height - 6
+
+  if (!wa) {
+    return {
+      x: Math.round(anchor.x - prefWidth * 0.5),
+      y: Math.round(aboveHeadY),
+      width: prefWidth,
+      height: prefHeight
+    }
+  }
+
+  const width = Math.min(prefWidth, Math.max(120, Math.round(wa.width - margin * 2)))
+  const height = Math.min(prefHeight, Math.max(56, Math.round(wa.height - margin * 2)))
+
+  const minX = wa.x + margin
+  const maxX = wa.x + wa.width - width - margin
+  const x = Math.round(clamp(anchor.x - width * 0.5, minX, maxX))
+
+  const minY = wa.y + margin
+  const maxY = wa.y + wa.height - height - margin
+  const adjustedAboveY = headTopY - height - gapAboveHead
+
+  let desiredY = adjustedAboveY
+  if (adjustedAboveY < minY && belowFeetY + height <= wa.y + wa.height - margin) {
+    desiredY = belowFeetY
+  }
+  const y = Math.round(clamp(desiredY, minY, maxY))
+
+  return { x, y, width, height }
+}
+
+export function computeChatWindowBounds(
+  petBounds: RectLike,
+  chatSize: SizeLike,
+  workAreas: RectLike[],
+  margin = 8
+): RectLike {
+  return computeAnchoredPopupBounds(
+    petBounds,
+    {
+      width: Math.max(280, chatSize.width),
+      height: Math.max(180, chatSize.height)
+    },
+    workAreas,
+    margin,
+    8
+  )
+}
+
+export function computeBubbleWindowBounds(
+  petBounds: RectLike,
+  bubbleSize: SizeLike,
+  workAreas: RectLike[],
+  margin = 8
+): RectLike {
+  return computeAnchoredPopupBounds(petBounds, bubbleSize, workAreas, margin, 4)
+}
+
+/**
+ * Compute screen bounds for the independent Right-Click Context Menu window.
+ * Keeps the menu 100% inside the single display owning the pet/cursor and completely
+ * above the OS taskbar — WITHOUT moving the pet window at all.
+ */
+export function computeMenuWindowBounds(
+  cursorPoint: PointLike,
+  menuSize: SizeLike,
+  workAreas: RectLike[],
+  petBounds?: RectLike | null,
+  margin = 8
+): RectLike {
+  const anchor = petBounds ? getPetBodyAnchor(petBounds) : cursorPoint
+  const wa = pickOwningWorkArea(anchor, workAreas)
+
+  const prefWidth = Math.max(180, Math.round(menuSize.width))
+  const prefHeight = Math.max(180, Math.round(menuSize.height))
+
+  if (!wa) {
+    return {
+      x: Math.round(cursorPoint.x),
+      y: Math.round(cursorPoint.y - 24),
+      width: prefWidth,
+      height: prefHeight
+    }
+  }
+
+  const width = Math.min(prefWidth, Math.max(180, Math.round(wa.width - margin * 2)))
+  const height = Math.min(prefHeight, Math.max(180, Math.round(wa.height - margin * 2)))
+
+  const minX = wa.x + margin
+  const maxX = wa.x + wa.width - width - margin
+  // Open to the right of cursor by default; flip to the left if right side would cross bezel
+  const desiredX =
+    cursorPoint.x + width <= wa.x + wa.width - margin
+      ? cursorPoint.x + 4
+      : cursorPoint.x - width - 4
+  const x = Math.round(clamp(desiredX, minX, maxX))
+
+  const minY = wa.y + margin
+  const maxY = wa.y + wa.height - height - margin
+  const y = Math.round(clamp(cursorPoint.y - 24, minY, maxY))
+
+  return { x, y, width, height }
 }

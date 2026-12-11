@@ -134,28 +134,29 @@ body,
 /* File Drop Catch Overlay */
 .pet-drop-overlay {
   position: absolute;
-  inset: 14px;
-  border-radius: 20px;
+  inset: 8px;
+  border-radius: 18px;
   border: 2px dashed rgba(251, 191, 36, 0.85);
-  background: radial-gradient(circle at 50% 65%, rgba(245, 158, 11, 0.2), rgba(16, 16, 22, 0.34));
+  background: radial-gradient(circle at 50% 60%, rgba(245, 158, 11, 0.2), rgba(16, 16, 22, 0.3));
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 28px;
+  padding-top: 10px;
   pointer-events: none;
   z-index: 40;
   animation: pet-pop 0.14s ease-out;
 }
 
 .pet-drop-pill {
-  padding: 7px 14px;
+  padding: 5px 10px;
   border-radius: 99px;
   background: rgba(16, 16, 22, 0.92);
   border: 1px solid rgba(251, 191, 36, 0.65);
   color: #fde68a;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
 }
 
 .pet-mcp-pill {
@@ -1140,4 +1141,61 @@ body,
     opacity: 1;
     transform: translate(-50%, -100%) scale(1);
   }
+}
+
+/* Standalone Independent Popup Window Shells (placed last to override embedded absolute coords) */
+.pet-chat-window-shell {
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  display: flex;
+  background: transparent;
+}
+
+.pet-chat-panel.pet-chat-panel-standalone,
+.pet-chat-panel.pet-chat-panel-standalone.has-held-files,
+.pet-chat-panel.pet-chat-panel-standalone.is-expanded {
+  position: relative;
+  left: auto;
+  right: auto;
+  top: auto;
+  width: 100%;
+  height: 100%;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.pet-menu-window-shell {
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  background: transparent;
+}
+
+.pet-menu.pet-menu-standalone {
+  position: relative;
+  left: auto;
+  top: auto;
+  width: 248px;
+  max-height: calc(100vh - 16px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
+}
+
+.pet-bubble-window-shell {
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: transparent;
+}
+
+.pet-bubble.pet-bubble-standalone {
+  position: relative;
+  transform: none;
+  animation: pet-pop 0.16s ease-out;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }

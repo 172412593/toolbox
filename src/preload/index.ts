@@ -14,11 +14,17 @@ import type {
   HotkeyTriggerEvent,
   McpServerSnapshot,
   MediaProgressEvent,
+  PetAnimState,
+  PetBubbleState,
   PetChatHistoryItem,
   PetCommandEvent,
   PetConfig,
   PetCursorEvent,
+  PetDroppedFileInfo,
+  PetExpressionId,
+  PetHeldFilesEvent,
   PetSnapshot,
+  PetUiState,
   PluginActionRunRequest,
   PythonRunRequest,
   PythonStreamEvent,
@@ -258,8 +264,29 @@ const api: ToolboxAPI = {
     setIgnoreMouseEvents: (ignore: boolean) => ipcRenderer.send('pet:setIgnoreMouseEvents', ignore),
     notifyPointerHeartbeat: () => ipcRenderer.send('pet:pointerHeartbeat'),
     setOverlayActive: (active: boolean) => ipcRenderer.send('pet:setOverlayActive', active),
-    setPopupOpen: (open: boolean, mode?: 'bubble' | 'chat' | 'full') =>
-      ipcRenderer.send('pet:setPopupOpen', open, mode),
+    getUiState: () => ipcRenderer.invoke('pet:getUiState'),
+    setChatOpen: (open: boolean, options?: { focus?: boolean }) =>
+      ipcRenderer.send('pet:setChatOpen', open, options),
+    toggleChat: () => ipcRenderer.send('pet:toggleChat'),
+    resizeChatWindow: (width: number, height: number) =>
+      ipcRenderer.send('pet:resizeChatWindow', width, height),
+    openContextMenu: (screenX?: number, screenY?: number) =>
+      ipcRenderer.send('pet:openContextMenu', screenX, screenY),
+    closeContextMenu: () => ipcRenderer.send('pet:closeContextMenu'),
+    resizeMenuWindow: (width: number, height: number) =>
+      ipcRenderer.send('pet:resizeMenuWindow', width, height),
+    showBubble: (text: string, durationMs?: number) =>
+      ipcRenderer.send('pet:showBubble', text, durationMs),
+    dismissBubble: () => ipcRenderer.send('pet:dismissBubble'),
+    resizeBubbleWindow: (width: number, height: number) =>
+      ipcRenderer.send('pet:resizeBubbleWindow', width, height),
+    getBubbleState: () => ipcRenderer.invoke('pet:getBubbleState'),
+    syncRuntimeState: (patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) =>
+      ipcRenderer.send('pet:syncRuntimeState', patch),
+    setHeldFiles: (
+      files: PetDroppedFileInfo[],
+      options?: { openChat?: boolean; announce?: boolean }
+    ) => ipcRenderer.send('pet:setHeldFiles', files, options),
     startDrag: () => ipcRenderer.send('pet:startDrag'),
     moveDrag: () => ipcRenderer.send('pet:moveDrag'),
     endDrag: () => ipcRenderer.send('pet:endDrag'),
@@ -290,6 +317,33 @@ const api: ToolboxAPI = {
       ipcRenderer.on('pet:stateChanged', wrapped)
       return () => {
         ipcRenderer.removeListener('pet:stateChanged', wrapped)
+      }
+    },
+    onUiStateChange: (listener: (state: PetUiState) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetUiState): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:uiStateChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:uiStateChanged', wrapped)
+      }
+    },
+    onBubbleChange: (listener: (bubble: PetBubbleState | null) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetBubbleState | null): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:bubbleChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:bubbleChanged', wrapped)
+      }
+    },
+    onHeldFilesChange: (listener: (event: PetHeldFilesEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetHeldFilesEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:heldFilesChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:heldFilesChanged', wrapped)
       }
     },
     onCommand: (listener: (command: PetCommandEvent) => void) => {

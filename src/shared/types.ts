@@ -309,6 +309,8 @@ export interface PetConfig {
   reminderMessage: string
   windowX?: number
   windowY?: number
+  /** Internal schema version for migrating legacy 440x500 window bounds to tight dynamic sizing */
+  windowBoundsVersion?: number
 }
 
 export interface PetSnapshot {
@@ -328,11 +330,32 @@ export interface PetCommandEvent {
     | 'reset-position'
     | 'drop-files'
   anim?: PetAnimState
+  loop?: boolean
+  duration?: number
   dance?: PetDanceId
-  expression?: PetExpressionId
+  expression?: PetExpressionId | null
+  silent?: boolean
   text?: string
   durationMs?: number
   filePaths?: string[]
+}
+
+export interface PetUiState {
+  chatOpen: boolean
+  menuOpen: boolean
+  animState: PetAnimState
+  activeExpr: PetExpressionId
+  heldFiles: PetDroppedFileInfo[]
+}
+
+export interface PetBubbleState {
+  id: number
+  text: string
+}
+
+export interface PetHeldFilesEvent {
+  files: PetDroppedFileInfo[]
+  announce: boolean
 }
 
 export interface PetCursorEvent {
@@ -1150,7 +1173,22 @@ export interface ToolboxAPI {
     setIgnoreMouseEvents: (ignore: boolean) => void
     notifyPointerHeartbeat: () => void
     setOverlayActive: (active: boolean) => void
-    setPopupOpen: (open: boolean, mode?: 'bubble' | 'chat' | 'full') => void
+    getUiState: () => Promise<PetUiState>
+    setChatOpen: (open: boolean, options?: { focus?: boolean }) => void
+    toggleChat: () => void
+    resizeChatWindow: (width: number, height: number) => void
+    openContextMenu: (screenX?: number, screenY?: number) => void
+    closeContextMenu: () => void
+    resizeMenuWindow: (width: number, height: number) => void
+    showBubble: (text: string, durationMs?: number) => void
+    dismissBubble: () => void
+    resizeBubbleWindow: (width: number, height: number) => void
+    getBubbleState: () => Promise<PetBubbleState | null>
+    syncRuntimeState: (patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) => void
+    setHeldFiles: (
+      files: PetDroppedFileInfo[],
+      options?: { openChat?: boolean; announce?: boolean }
+    ) => void
     startDrag: () => void
     moveDrag: () => void
     endDrag: () => void
@@ -1176,6 +1214,9 @@ export interface ToolboxAPI {
     saveChatHistory: (items: PetChatHistoryItem[]) => Promise<boolean>
     clearChatHistory: () => Promise<boolean>
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void
+    onUiStateChange: (listener: (state: PetUiState) => void) => () => void
+    onBubbleChange: (listener: (bubble: PetBubbleState | null) => void) => () => void
+    onHeldFilesChange: (listener: (event: PetHeldFilesEvent) => void) => () => void
     onCommand: (listener: (command: PetCommandEvent) => void) => () => void
     onCursor: (listener: (cursor: PetCursorEvent) => void) => () => void
   }

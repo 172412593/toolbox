@@ -1,5 +1,12 @@
 import { ipcMain } from 'electron'
-import type { PetChatHistoryItem, PetCommandEvent, PetConfig } from '@shared/types'
+import type {
+  PetAnimState,
+  PetChatHistoryItem,
+  PetCommandEvent,
+  PetConfig,
+  PetDroppedFileInfo,
+  PetExpressionId
+} from '@shared/types'
 import {
   callInternalMcpTool,
   listEnabledInternalMcpTools,
@@ -7,23 +14,35 @@ import {
 } from '../services/mcp-server'
 import {
   clearPetChatHistory,
+  closePetMenuWindow,
   completePetOnboarding,
+  dismissPetBubbleWindow,
   endPetDrag,
+  getPetBubbleState,
   getPetSnapshot,
+  getPetUiState,
   inspectDroppedFiles,
   listPetDirectory,
   loadPetChatHistory,
   movePetDrag,
   notifyPetPointerHeartbeat,
+  openPetMenuWindow,
   openPetSettingsInMain,
   readPetFileSnippet,
   resetPetPosition,
+  resizePetBubbleWindow,
+  resizePetChatWindow,
+  resizePetMenuWindow,
   savePetChatHistory,
   sendPetCommand,
+  setPetChatOpen,
+  setPetHeldFiles,
   setPetIgnoreMouseEvents,
   setPetOverlayActive,
-  setPetPopupOpen,
+  showPetBubbleWindow,
   startPetDrag,
+  syncPetRuntimeState,
+  togglePetChatWindow,
   updatePetConfig
 } from '../services/pet-service'
 
@@ -52,13 +71,67 @@ export function registerPetIpc(): void {
     notifyPetPointerHeartbeat()
   })
 
+  ipcMain.handle('pet:getUiState', () => getPetUiState())
+
   ipcMain.on('pet:setOverlayActive', (_e, active: boolean) => {
     setPetOverlayActive(Boolean(active))
   })
 
-  ipcMain.on('pet:setPopupOpen', (_e, open: boolean, mode?: 'bubble' | 'chat' | 'full') => {
-    setPetPopupOpen(Boolean(open), mode)
+  ipcMain.on('pet:setChatOpen', (_e, open: boolean, options?: { focus?: boolean }) => {
+    setPetChatOpen(Boolean(open), options)
   })
+
+  ipcMain.on('pet:toggleChat', () => {
+    togglePetChatWindow()
+  })
+
+  ipcMain.on('pet:resizeChatWindow', (_e, width: number, height: number) => {
+    resizePetChatWindow(width, height)
+  })
+
+  ipcMain.on('pet:openContextMenu', (_e, screenX?: number, screenY?: number) => {
+    openPetMenuWindow(screenX, screenY)
+  })
+
+  ipcMain.on('pet:closeContextMenu', () => {
+    closePetMenuWindow()
+  })
+
+  ipcMain.on('pet:resizeMenuWindow', (_e, width: number, height: number) => {
+    resizePetMenuWindow(width, height)
+  })
+
+  ipcMain.handle('pet:getBubbleState', () => getPetBubbleState())
+
+  ipcMain.on('pet:showBubble', (_e, text: string, durationMs?: number) => {
+    showPetBubbleWindow(String(text || ''), durationMs)
+  })
+
+  ipcMain.on('pet:dismissBubble', () => {
+    dismissPetBubbleWindow()
+  })
+
+  ipcMain.on('pet:resizeBubbleWindow', (_e, width: number, height: number) => {
+    resizePetBubbleWindow(width, height)
+  })
+
+  ipcMain.on(
+    'pet:syncRuntimeState',
+    (_e, patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) => {
+      syncPetRuntimeState(patch || {})
+    }
+  )
+
+  ipcMain.on(
+    'pet:setHeldFiles',
+    (
+      _e,
+      files: PetDroppedFileInfo[],
+      options?: { openChat?: boolean; announce?: boolean }
+    ) => {
+      setPetHeldFiles(Array.isArray(files) ? files : [], options)
+    }
+  )
 
   ipcMain.on('pet:startDrag', () => startPetDrag())
 
