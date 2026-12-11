@@ -75,13 +75,13 @@
     {
       "name": "upload_zip",
       "title": "批量上传本地 ZIP 到阿里云 OSS",
-      "description": "解压并将本地 .zip 压缩包中的文件批量并发上传到已配置的阿里云 OSS 指定目录，按配置域名返回全部文件完整 URL（可传 dryRun: true 仅做本地模拟校验）",
+      "description": "解压并将本地 .zip 压缩包或文件批量上传到阿里云 OSS，返回文件完整 URL。执行前会自动在聊天中展示包含配置方案、目标 Bucket、目标目录前缀和每个文件预览 URL 的内嵌确认气泡，待用户确认后再真正上传。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "zipPath": {
             "type": "string",
-            "description": "本地 .zip 压缩包的绝对路径"
+            "description": "本地 .zip 压缩包、文件或文件夹的绝对路径"
           },
           "profileId": {
             "type": "string",
@@ -89,7 +89,7 @@
           },
           "folder": {
             "type": "string",
-            "description": "OSS 目标文件夹前缀（如 minimax-h3-example-video；省略则自动使用当前方案配置的 defaultPrefix，传空字符串 \"\" 则上传至 Bucket 根目录）"
+            "description": "OSS 目标文件夹前缀（如 minimax-h3-example-video）。若用户在对话中明确指定了目录请原样传入；若未指定请省略或留空，将自动沿用当前配置方案在插件界面设置的 defaultPrefix；仅当用户明确要求上传到 Bucket 根目录时传 \"/\""
           },
           "customDomain": {
             "type": "string",
@@ -119,6 +119,7 @@
         "mcpCompact": true
       },
       "readOnly": false,
+      "requireConfirmation": true,
       "timeoutMs": 300000
     }
   ]

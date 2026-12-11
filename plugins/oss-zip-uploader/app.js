@@ -1651,10 +1651,35 @@
     els.closeRamPasteBtn.addEventListener('click', () => els.ramPasteBox.classList.add('hidden'))
     els.parseRamBtn.addEventListener('click', parseRamCredentials)
 
-    // Folder & prefix helpers
+    // Folder & prefix helpers (auto-sync defaultPrefix to active profile so MCP/Manbo uses the exact typed folder)
+    let prefixSyncTimer = null
+    const scheduleSyncDefaultPrefix = () => {
+      if (prefixSyncTimer) clearTimeout(prefixSyncTimer)
+      const targetProfileId = state.activeProfileId
+      const nextPrefix = normalizeFolder(els.targetFolder.value)
+      prefixSyncTimer = setTimeout(async () => {
+        prefixSyncTimer = null
+        if (state.uploading) return
+        try {
+          const updated = await callBackend({
+            action: 'save_default_prefix',
+            profileId: targetProfileId,
+            defaultPrefix: nextPrefix
+          })
+          if (updated && updated.config && state.activeProfileId === updated.activeProfileId) {
+            state.config = updated.config
+            if (Array.isArray(updated.profiles)) state.profiles = updated.profiles
+          }
+        } catch {
+          // Ignore silent sync errors
+        }
+      }, 450)
+    }
+
     els.targetFolder.addEventListener('input', () => {
       refreshHeaderAndDomainUI()
       renderFileTable()
+      scheduleSyncDefaultPrefix()
     })
 
     els.btnPrefixToday.addEventListener('click', () => {
@@ -1667,6 +1692,7 @@
       els.targetFolder.value = current ? `${current}/${segment}` : segment
       refreshHeaderAndDomainUI()
       renderFileTable()
+      scheduleSyncDefaultPrefix()
     })
 
     els.btnPrefixTimestamp.addEventListener('click', () => {
@@ -1677,6 +1703,7 @@
       els.targetFolder.value = current ? `${current}/${stamp}` : stamp
       refreshHeaderAndDomainUI()
       renderFileTable()
+      scheduleSyncDefaultPrefix()
     })
 
     els.btnPrefixZipName.addEventListener('click', () => {
@@ -1686,12 +1713,14 @@
       els.targetFolder.value = current ? `${current}/${base}` : base
       refreshHeaderAndDomainUI()
       renderFileTable()
+      scheduleSyncDefaultPrefix()
     })
 
     els.btnPrefixClear.addEventListener('click', () => {
       els.targetFolder.value = ''
       refreshHeaderAndDomainUI()
       renderFileTable()
+      scheduleSyncDefaultPrefix()
     })
 
     ;[els.optIgnoreJunk, els.optStripRoot, els.optFlatten, els.optEncodeUrl].forEach((cb) => {

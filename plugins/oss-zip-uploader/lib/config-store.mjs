@@ -195,6 +195,23 @@ export function setActiveProfile(profileId) {
   return getPublicConfigState()
 }
 
+export function updateProfileDefaultPrefix(profileId, defaultPrefix) {
+  const store = loadRawStore()
+  const targetId = String(profileId || store.activeProfileId || 'default').trim()
+  const found = store.profiles.find((p) => p.id === targetId) || store.profiles[0]
+  if (!found) return getPublicConfigState()
+  const normalized = String(defaultPrefix || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+  if (found.defaultPrefix !== normalized) {
+    found.defaultPrefix = normalized
+    found.updatedAt = new Date().toISOString()
+    writeRawStore(store)
+  }
+  return getPublicConfigState()
+}
+
 export function deleteProfile(profileId) {
   const store = loadRawStore()
   if (store.profiles.length <= 1) {

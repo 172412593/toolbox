@@ -11,7 +11,8 @@ import {
   loadHistory,
   resolveCredentials,
   saveProfileConfig,
-  setActiveProfile
+  setActiveProfile,
+  updateProfileDefaultPrefix
 } from './lib/config-store.mjs'
 import {
   buildObjectUrl,
@@ -129,6 +130,7 @@ async function handleUpload(payload) {
     forbidOverwrite = false,
     dryRun = false,
     mcpCompact = false,
+    __mcpConfirmPreview = false,
     credentials = {}
   } = payload
 
@@ -177,9 +179,71 @@ async function handleUpload(payload) {
     throw new Error('没有选中任何可上传的文件')
   }
 
-  const rawFolder = folder !== undefined ? folder : creds.defaultPrefix || ''
+  const trimmedFolder = typeof folder === 'string' ? folder.trim() : ''
+  let rawFolder = ''
+  let usedDefaultPrefix = false
+  if (mcpCompact || __mcpConfirmPreview) {
+    if (trimmedFolder === '/' || trimmedFolder === '__ROOT__') {
+      rawFolder = ''
+    } else if (trimmedFolder) {
+      rawFolder = trimmedFolder
+    } else {
+      rawFolder = creds.defaultPrefix || ''
+      usedDefaultPrefix = Boolean(rawFolder)
+    }
+  } else {
+    rawFolder = folder !== undefined ? folder : creds.defaultPrefix || ''
+    usedDefaultPrefix = folder === undefined && Boolean(rawFolder)
+  }
   const folderPrefix = normalizeFolderPrefix(rawFolder)
   const stripRootFolder = stripRoot ? inspection.commonRootFolder || '' : ''
+
+  // Two-phase MCP confirmation preview: return exact profile, bucket, folder & preview URLs without uploading
+  if (__mcpConfirmPreview) {
+    const formatSize = (bytes) => {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+      if (bytes < 1024) return `${bytes} B`
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+    }
+    const totalBytes = queue.reduce((acc, it) => acc + (Number(it.size) || 0), 0)
+    const sampleDomain = buildObjectUrl(creds.customDomain, '', {
+      bucket: creds.bucket,
+      region: creds.region
+    }).domain
+    const previewLimit = 8
+    const previewLines = queue.slice(0, previewLimit).map((item, i) => {
+      let rel = computeRelativePath(item.path, { stripRootFolder, flatten })
+      if (!rel) rel = item.name
+      const objectKey = folderPrefix ? `${folderPrefix}/${rel}` : rel
+      const urlInfo = buildObjectUrl(creds.customDomain, objectKey, {
+        bucket: creds.bucket,
+        region: creds.region
+      })
+      return `  ${i + 1}. ${item.name} (${formatSize(item.size)})\n     → ${urlInfo.url}`
+    })
+    if (queue.length > previewLimit) {
+      previewLines.push(`  … 其余 ${queue.length - previewLimit} 个文件省略展示`)
+    }
+    return {
+      ok: true,
+      __mcpConfirmSummary: {
+        title: `确认上传到阿里云 OSS（${creds.profileName}）`,
+        message: `请核对目标 OSS 方案、上传目录与文件预览链接，确认后开始上传：`,
+        detail: [
+          `配置方案：${creds.profileName} (${creds.region})`,
+          `目标 Bucket：${creds.bucket}`,
+          `访问域名：${sampleDomain}`,
+          `目标目录：${folderPrefix ? `${folderPrefix}/` : '（Bucket 根目录 /）'}${usedDefaultPrefix ? '（沿用界面默认前缀）' : ''}`,
+          `源文件：${inspection.zipName}`,
+          `待上传文件（共 ${queue.length} 个，${formatSize(totalBytes)}）：`,
+          ...previewLines
+        ].join('\n'),
+        confirmLabel: '确认上传',
+        cancelLabel: '取消上传'
+      }
+    }
+  }
   const limit = Math.max(1, Math.min(10, Number(concurrency) || 5))
   const plannedCount = queue.length
   const startedAt = Date.now()
@@ -456,6 +520,17 @@ async function main() {
     }
     case 'switch_profile': {
       const next = setActiveProfile(String(payload.profileId || ''))
+      result = {
+        ok: true,
+        ...next
+      }
+      break
+    }
+    case 'save_default_prefix': {
+      const next = updateProfileDefaultPrefix(
+        String(payload.profileId || ''),
+        String(payload.defaultPrefix ?? '')
+      )
       result = {
         ok: true,
         ...next
