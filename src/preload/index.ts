@@ -48,7 +48,9 @@ import type {
   TransferPayload,
   TransferReceivedEvent,
   UpdateStatusSnapshot,
-  VideoToGifRequest
+  VideoToGifRequest,
+  WechatNotifyConfig,
+  WechatNotifySnapshot
 } from '@shared/types'
 
 const api: ToolboxAPI = {
@@ -297,6 +299,21 @@ const api: ToolboxAPI = {
     resizeBubbleWindow: (width: number, height: number) =>
       ipcRenderer.send('pet:resizeBubbleWindow', width, height),
     getBubbleState: () => ipcRenderer.invoke('pet:getBubbleState'),
+    activateWechat: () => ipcRenderer.invoke('pet:activateWechat'),
+    getWechatNotifySnapshot: () => ipcRenderer.invoke('pet:getWechatNotifySnapshot'),
+    updateWechatNotifyConfig: (patch: Partial<WechatNotifyConfig>) =>
+      ipcRenderer.invoke('pet:updateWechatNotifyConfig', patch),
+    testWechatNotify: () => ipcRenderer.invoke('pet:testWechatNotify'),
+    refreshWechatNotifySources: () => ipcRenderer.invoke('pet:refreshWechatNotifySources'),
+    onWechatNotifyChange: (listener: (snapshot: WechatNotifySnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: WechatNotifySnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:wechatNotifyChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:wechatNotifyChanged', wrapped)
+      }
+    },
     syncRuntimeState: (patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) =>
       ipcRenderer.send('pet:syncRuntimeState', patch),
     setHeldFiles: (

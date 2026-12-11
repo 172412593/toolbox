@@ -2,11 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Bell,
   Bot,
+  ExternalLink,
   LocateFixed,
   MessageCircle,
+  MessageSquareHeart,
   Music,
   Palette,
   PlugZap,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Sparkles
@@ -19,7 +22,10 @@ import type {
   PetDanceId,
   PetExpressionId,
   PetShaderMode,
-  PetSnapshot
+  PetSnapshot,
+  WechatNotifyConfig,
+  WechatNotifyPrivacyMode,
+  WechatNotifySnapshot
 } from '@shared/types'
 import { cn } from '../lib/cn'
 import { PetModelLibraryCard } from './PetModelLibraryCard'
@@ -89,6 +95,46 @@ export function PetSettingsPanel({
   )
   const [savingPrompt, setSavingPrompt] = useState(false)
   const [tip, setTip] = useState<string | null>(null)
+  const [wechatSnap, setWechatSnap] = useState<WechatNotifySnapshot | null>(null)
+  const [showWechatDiag, setShowWechatDiag] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    void window.toolbox.pet
+      .getWechatNotifySnapshot()
+      .then((snap) => {
+        if (alive) setWechatSnap(snap)
+      })
+      .catch(() => {
+        // ignore
+      })
+    const off = window.toolbox.pet.onWechatNotifyChange((snap) => {
+      if (alive) setWechatSnap(snap)
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  const patchWechatConfig = async (patch: Partial<WechatNotifyConfig>, toastMsg?: string) => {
+    const next = await window.toolbox.pet.updateWechatNotifyConfig(patch)
+    setWechatSnap(next)
+    if (toastMsg) flashTip(toastMsg)
+  }
+
+  const toggleExtraWechatAppId = async (appId: string) => {
+    if (!wechatSnap) return
+    const cur = wechatSnap.config.extraAppIds
+    const exists = cur.some((x) => x.toLowerCase() === appId.toLowerCase())
+    const nextList = exists
+      ? cur.filter((x) => x.toLowerCase() !== appId.toLowerCase())
+      : [...cur, appId]
+    await patchWechatConfig(
+      { extraAppIds: nextList },
+      exists ? `已取消绑定通知源 ${appId}` : `已将 ${appId} 绑定为微信通知源`
+    )
+  }
 
   useEffect(() => {
     if (!cfg) return
@@ -693,6 +739,206 @@ export function PetSettingsPanel({
           </div>
         </Card>
       </div>
+
+      {/* WeChat System Notification Reminder Card */}
+      {wechatSnap && (
+        <Card className="border-emerald-500/20 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div
+                className={cn(
+                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border',
+                  wechatSnap.running
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    : 'border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-3)]'
+                )}
+              >
+                <MessageSquareHeart className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-semibold text-[var(--text-1)]">
+                    微信新消息 · 曼波气泡提醒（Windows 系统通知）
+                  </h3>
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 font-mono text-[10px]',
+                      wechatSnap.running
+                        ? 'bg-emerald-500/15 text-emerald-500'
+                        : 'bg-[var(--surface-2)] text-[var(--text-3)]'
+                    )}
+                  >
+                    {wechatSnap.running
+                      ? `监听中 · 已识别 ${wechatSnap.detectedWechatAumids.length + wechatSnap.config.extraAppIds.length} 个通道`
+                      : wechatSnap.supported
+                        ? '未开启'
+                        : '仅支持 Windows'}
+                  </span>
+                  {wechatSnap.totalTriggeredCount > 0 && (
+                    <span className="font-mono text-[10px] text-[var(--text-3)]">
+                      本次已提醒 {wechatSnap.totalTriggeredCount} 次
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-3)]">
+                  只读监听 Windows 系统通知库（零侵入、不封号、微信最小化到托盘也能提醒），收到消息后曼波挥手弹气泡，点击气泡直接唤起微信窗口。
+                </p>
+              </div>
+            </div>
+
+            <ToggleSwitch
+              checked={wechatSnap.config.enabled}
+              onChange={(checked) => {
+                if (!wechatSnap.supported) {
+                  flashTip('当前平台不支持 Windows 通知监听')
+                  return
+                }
+                void patchWechatConfig(
+                  { enabled: checked },
+                  checked ? '已开启微信消息宠物提醒' : '已关闭微信消息宠物提醒'
+                )
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] pt-3.5 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[var(--text-2)]">气泡展示隐私模式</div>
+              <SegmentedControl<WechatNotifyPrivacyMode>
+                value={wechatSnap.config.privacyMode}
+                onChange={(mode) =>
+                  void patchWechatConfig({ privacyMode: mode }, '已切换微信提醒隐私模式')
+                }
+                options={[
+                  { value: 'full', label: '联系人 + 摘要' },
+                  { value: 'sender-only', label: '仅发送人' },
+                  { value: 'minimal', label: '仅提示新消息' }
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-2)]/40 px-3 py-2">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">曼波挥手 + 星星眼动作</div>
+                <div className="text-[10.5px] text-[var(--text-3)]">
+                  收到微信通知时配合 3D 表情动作吸引注意
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={wechatSnap.config.triggerAnim}
+                onChange={(v) => void patchWechatConfig({ triggerAnim: v })}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-[11px] text-[var(--text-2)]">
+            <span>
+              使用前提：电脑微信「设置 → 通知」开启<strong>新消息系统通知</strong>（需显示正文请勾选“显示消息详情”）。
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={!cfg.enabled}
+                onClick={async () => {
+                  const res = await window.toolbox.pet.testWechatNotify()
+                  flashTip(res.ok ? '已发送模拟微信提醒，点击曼波气泡可唤起微信' : res.error || '测试失败')
+                }}
+              >
+                <Bell className="h-3 w-3" />
+                测试微信提醒
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={async () => {
+                  const res = await window.toolbox.pet.activateWechat()
+                  if (!res.ok) flashTip(res.error || '未找到微信窗口')
+                }}
+              >
+                <ExternalLink className="h-3 w-3" />
+                唤起微信
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => void window.toolbox.app.openExternal('ms-settings:notifications')}
+              >
+                系统通知设置
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setShowWechatDiag((v) => !v)}
+              >
+                {showWechatDiag ? '收起诊断' : '通道诊断'}
+              </Button>
+            </div>
+          </div>
+
+          {showWechatDiag && (
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-2)]/50 p-3 space-y-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-1)]">
+                  自动探测结果（已安装微信：{wechatSnap.detectedWechatExe || '未找到'}）
+                </span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={async () => {
+                    const next = await window.toolbox.pet.refreshWechatNotifySources()
+                    setWechatSnap(next)
+                    flashTip('已重新扫描本机微信通知通道')
+                  }}
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  重新扫描
+                </Button>
+              </div>
+              {wechatSnap.lastError && (
+                <div className="text-red-400">最近异常：{wechatSnap.lastError}</div>
+              )}
+              <div className="text-[var(--text-3)]">
+                自动识别的微信 AUMID：
+                {wechatSnap.detectedWechatAumids.length > 0
+                  ? wechatSnap.detectedWechatAumids.join(' , ')
+                  : '（暂未匹配到托盘映射，收到微信通知后可在下方一键绑定）'}
+              </div>
+              {wechatSnap.recentObservedApps.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[var(--text-2)]">
+                    最近捕获到的系统通知应用（如微信未自动命中，可点击手动绑定）：
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {wechatSnap.recentObservedApps.map((app) => {
+                      const isExtra = wechatSnap.config.extraAppIds.some(
+                        (x) => x.toLowerCase() === app.appId.toLowerCase()
+                      )
+                      return (
+                        <button
+                          key={app.appId}
+                          type="button"
+                          onClick={() => void toggleExtraWechatAppId(app.appId)}
+                          className={cn(
+                            'rounded-md border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer',
+                            app.matchedWechat || isExtra
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                              : 'border-[var(--border-hairline)] bg-[var(--surface-1)] text-[var(--text-2)] hover:border-[var(--border-strong)]'
+                          )}
+                          title="点击绑定或解绑为微信通知源"
+                        >
+                          {app.matchedWechat || isExtra ? '✓ ' : '+ '}
+                          {app.appId}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   )
 }

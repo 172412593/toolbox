@@ -1199,3 +1199,47 @@ body,
   animation: pet-pop 0.16s ease-out;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+
+.pet-bubble.pet-bubble-wechat {
+  border-color: rgba(7, 193, 96, 0.45);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(7, 193, 96, 0.16), inset 0 1px 0 rgba(7, 193, 96, 0.18);
+}
+
+.pet-bubble.pet-bubble-wechat::after {
+  border-right-color: rgba(7, 193, 96, 0.45);
+  border-bottom-color: rgba(7, 193, 96, 0.45);
+}
+
+.pet-bubble-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pet-bubble-name-wechat {
+  color: #34d399;
+}
+
+.pet-bubble-wechat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #07c160;
+  box-shadow: 0 0 6px rgba(7, 193, 96, 0.85);
+}
+
+.pet-bubble-action-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.pet-bubble-action-pill {
+  font-size: 10px;
+  font-weight: 600;
+  color: #6ee7b7;
+  background: rgba(7, 193, 96, 0.14);
+  border: 1px solid rgba(7, 193, 96, 0.34);
+  border-radius: 999px;
+  padding: 2px 8px;
+}

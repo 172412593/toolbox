@@ -1163,14 +1163,30 @@ export function resizePetMenuWindow(width: number, height: number): void {
   }
 }
 
-export function showPetBubbleWindow(text: string, durationMs = 5200): void {
+export function showPetBubbleWindow(
+  text: string,
+  durationMs = 5200,
+  options?: {
+    kind?: 'default' | 'wechat'
+    title?: string
+    actionType?: 'open-wechat'
+    actionLabel?: string
+  }
+): void {
   const clean = String(text || '').trim()
   if (!clean || !petWindow || petWindow.isDestroyed() || chatOpen) return
   if (bubbleDismissTimer) {
     clearTimeout(bubbleDismissTimer)
     bubbleDismissTimer = null
   }
-  currentBubble = { id: ++bubbleSeq, text: clean }
+  currentBubble = {
+    id: ++bubbleSeq,
+    text: clean,
+    kind: options?.kind,
+    title: options?.title,
+    actionType: options?.actionType,
+    actionLabel: options?.actionLabel
+  }
   ensurePetBubbleWindow()
   if (bubbleWindowReady && petBubbleWindow && !petBubbleWindow.isDestroyed()) {
     petBubbleWindow.webContents.send('pet:bubbleChanged', currentBubble)
@@ -1178,11 +1194,49 @@ export function showPetBubbleWindow(text: string, durationMs = 5200): void {
   } else {
     pendingShowBubble = true
   }
-  const safeDur = clamp(Math.round(Number(durationMs) || 5200), 1200, 20000)
+  const safeDur = clamp(Math.round(Number(durationMs) || 5200), 1200, 30000)
   bubbleDismissTimer = setTimeout(() => {
     bubbleDismissTimer = null
     dismissPetBubbleWindow()
   }, safeDur)
+}
+
+export function notifyPetOfWechatMessage(payload: {
+  title: string
+  text: string
+  durationMs: number
+  triggerAnim: boolean
+}): void {
+  const cfg = loadConfig()
+  if (!cfg.enabled) return
+  if (!petWindow || petWindow.isDestroyed()) {
+    createPetWindow()
+  }
+
+  // Trigger Manbo's expressive reaction (avoid dropping files if holding any)
+  if (payload.triggerAnim) {
+    void sendPetCommand({
+      type: 'set-expression',
+      expression: 'starry',
+      durationMs: Math.min(6000, Math.max(3000, payload.durationMs))
+    })
+    if (currentHeldFiles.length === 0) {
+      void sendPetCommand({
+        type: 'set-anim',
+        anim: 'wave',
+        loop: false
+      })
+    }
+  }
+
+  if (!chatOpen) {
+    showPetBubbleWindow(payload.text, payload.durationMs, {
+      kind: 'wechat',
+      title: payload.title || '微信新消息',
+      actionType: 'open-wechat',
+      actionLabel: '点击打开微信 ↗'
+    })
+  }
 }
 
 export function dismissPetBubbleWindow(): void {
