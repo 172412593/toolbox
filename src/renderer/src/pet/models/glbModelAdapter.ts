@@ -22,6 +22,30 @@ export interface ProceduralMotionFrame {
 
 export type HumanoidBoneRole = 'head' | 'neck' | 'wristL' | 'wristR'
 
+export type GlbIdleRoutineId =
+  | 'breathe'
+  | 'sway_hum'
+  | 'look_around'
+  | 'stretch'
+  | 'playful_tilt'
+  | 'happy_bounce'
+
+export interface GlbIdleRoutineSpec {
+  id: GlbIdleRoutineId
+  minDuration: number
+  maxDuration: number
+  weight: number
+}
+
+export const GLB_IDLE_ROUTINES: readonly GlbIdleRoutineSpec[] = [
+  { id: 'breathe', minDuration: 5.5, maxDuration: 8.5, weight: 3.2 },
+  { id: 'sway_hum', minDuration: 4.8, maxDuration: 7.4, weight: 1.9 },
+  { id: 'look_around', minDuration: 4.6, maxDuration: 6.8, weight: 1.8 },
+  { id: 'stretch', minDuration: 4.0, maxDuration: 5.4, weight: 1.4 },
+  { id: 'playful_tilt', minDuration: 4.2, maxDuration: 6.0, weight: 1.4 },
+  { id: 'happy_bounce', minDuration: 3.6, maxDuration: 5.2, weight: 1.3 }
+]
+
 /**
  * Standard world-space height & width cap so imported GLB models match built-in Manbo
  * framing inside the tight 240x276 pet viewport without clipping feet, hair, or dancing arms.
@@ -75,7 +99,7 @@ export function computeNormalizedModelTransform(
 }
 
 const STATE_CLIP_KEYWORDS: Record<PetAnimState, readonly RegExp[]> = {
-  idle: [/idle/i, /stand/i, /breath/i, /wait/i, /rest/i, /default/i],
+  idle: [/^idle$/i, /(?:^|[|/:._-])idle$/i, /idle/i, /stand/i, /breath/i, /wait/i, /rest/i, /default/i],
   walk: [/walk/i, /stroll/i, /step/i],
   run: [/run/i, /sprint/i, /jog/i, /dash/i],
   jump: [/jump/i, /hop/i, /leap/i, /bounce/i],
@@ -88,6 +112,15 @@ const STATE_CLIP_KEYWORDS: Record<PetAnimState, readonly RegExp[]> = {
   thinking: [/think/i, /ponder/i, /look/i, /curious/i],
   talking: [/talk/i, /speak/i, /chat/i, /explain/i],
   hold_file: [/hold/i, /carry/i, /present/i, /offer/i]
+}
+
+const IDLE_ROUTINE_CLIP_KEYWORDS: Record<GlbIdleRoutineId, readonly RegExp[]> = {
+  breathe: [/^idle$/i, /(?:^|[|/:._-])idle$/i, /idle.*breath/i],
+  sway_hum: [/idle[_-]?sway/i, /idle[_-]?hum/i, /sway/i],
+  look_around: [/idle[_-]?look/i, /look[_-]?around/i],
+  stretch: [/idle[_-]?stretch/i, /stretch/i],
+  playful_tilt: [/idle[_-]?tilt/i, /idle[_-]?groom/i],
+  happy_bounce: [/idle[_-]?happy/i, /idle[_-]?bounce/i, /tiptoe/i]
 }
 
 function findMatchingIndex(clipNames: readonly string[], patterns: readonly RegExp[]): number {
@@ -119,6 +152,81 @@ export function matchAnimationClipForState(
   return 0
 }
 
+/**
+ * Finds an embedded idle-variation animation clip (e.g. `idle_sway`, `idle_look`,
+ * `idle_stretch`, `idle_happy`) if present, otherwise returns -1 so the caller can
+ * keep the base `idle` clip with gentle procedural accents.
+ */
+export function matchIdleRoutineClip(
+  clipNames: readonly string[],
+  routine: GlbIdleRoutineId
+): number {
+  if (!clipNames || clipNames.length === 0) return -1
+  return findMatchingIndex(clipNames, IDLE_ROUTINE_CLIP_KEYWORDS[routine] ?? [])
+}
+
+/**
+ * Resolves automatic semantic facial expressions matching built-in Manbo's expressiveness
+ * across multi-routine idle variations, dances, and one-shot actions.
+ */
+export function resolveGlbAutoExpression(
+  state: PetAnimState,
+  idleRoutine: GlbIdleRoutineId,
+  idleRoutineTime: number,
+  idleRoutineDuration: number,
+  stateTime: number
+): PetExpressionId {
+  switch (state) {
+    case 'idle': {
+      switch (idleRoutine) {
+        case 'breathe':
+          return 'normal'
+        case 'sway_hum':
+          return 'smile'
+        case 'look_around':
+          return 'thinking'
+        case 'stretch': {
+          const u = idleRoutineTime / Math.max(0.5, idleRoutineDuration)
+          return u > 0.24 && u < 0.72 ? 'shy' : 'smile'
+        }
+        case 'playful_tilt':
+          return 'smug'
+        case 'happy_bounce':
+          return 'starry'
+      }
+      return 'normal'
+    }
+    case 'wave':
+      return 'happy'
+    case 'victory':
+      return Math.floor(stateTime * 1.1) % 2 === 0 ? 'starry' : 'happy'
+    case 'jump':
+      return 'happy'
+    case 'sit':
+      return 'smile'
+    case 'sleep':
+      return 'sleepy'
+    case 'thinking':
+      return 'thinking'
+    case 'talking':
+      return 'normal'
+    case 'hold_file':
+      return stateTime < 2.2 ? 'starry' : 'smile'
+    case 'hurt':
+      return stateTime < 0.45 ? 'surprised' : 'cry'
+    case 'run':
+      return 'happy'
+    case 'walk':
+      return 'normal'
+    case 'dance': {
+      const phase = Math.floor(stateTime / 2.2) % 3
+      if (phase === 0) return 'happy'
+      if (phase === 1) return 'starry'
+      return 'smile'
+    }
+  }
+}
+
 const EXCLUDED_BONE_RE =
   /(?:_end$|\bend$|headband|headphone|forehead|handle|thumb|index|middle|ring|pinky|finger|tip|nub|ik|target|pole)/i
 
@@ -138,11 +246,19 @@ export function classifyHumanoidBoneRole(boneName: string): HumanoidBoneRole | n
 
   const lower = normalized.toLowerCase()
 
-  if (lower === 'head' || /(?:^|[\s_.:-])head(?:$|[\s_.:-])/.test(lower)) {
+  if (
+    lower === 'head' ||
+    lower === 'headx' ||
+    /(?:^|[\s_.:-])headx?(?:$|[\s_.:-])/.test(lower)
+  ) {
     return 'head'
   }
 
-  if (lower === 'neck' || /(?:^|[\s_.:-])neck(?:$|[\s_.:-])/.test(lower)) {
+  if (
+    lower === 'neck' ||
+    lower === 'neckx' ||
+    /(?:^|[\s_.:-])neckx?(?:$|[\s_.:-])/.test(lower)
+  ) {
     return 'neck'
   }
 
@@ -351,6 +467,14 @@ export function parsePetExpressionMaterialName(materialName: string): PetExpress
   if (!m) return null
   const id = m[1].toLowerCase() as PetExpressionId
   return VALID_PET_EXPRESSIONS.has(id) ? id : null
+}
+
+/**
+ * Recognizes a dedicated neutral closed-eye blink carrier material (`PetExpr_blink` / `expr_blink`)
+ * so natural blinking closes only the eyes without flashing a smiling or sleepy mouth.
+ */
+export function parsePetBlinkMaterialName(materialName: string): boolean {
+  return /^(?:petexpr|pet_expr|expr)[_-]blink$/i.test(String(materialName || '').trim())
 }
 
 /**

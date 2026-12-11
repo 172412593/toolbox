@@ -5,8 +5,11 @@ import {
   computeNormalizedModelTransform,
   computeProceduralFallbackMotion,
   matchAnimationClipForState,
+  matchIdleRoutineClip,
+  parsePetBlinkMaterialName,
   parsePetExpressionMaterialName,
   PET_TARGET_WORLD_HEIGHT,
+  resolveGlbAutoExpression,
   resolveMorphTargetWeight
 } from '../src/renderer/src/pet/models/glbModelAdapter.ts'
 import { PetModelDriverRegistry } from '../src/renderer/src/pet/models/modelDriverFactory.ts'
@@ -46,7 +49,7 @@ describe('glbModelAdapter', () => {
     assert.equal(emptyFit.scale, 1)
   })
 
-  it('matches embedded GLB animation clips by semantic PetAnimState with idle fallback', () => {
+  it('matches embedded GLB animation clips by semantic PetAnimState with idle fallback and idle routine variants', () => {
     const clips = ['Armature|Walk_Cycle', 'Armature|Idle_Breathing', 'Samba_Dance', 'Wave_Hello']
     assert.equal(matchAnimationClipForState(clips, 'idle'), 1)
     assert.equal(matchAnimationClipForState(clips, 'walk'), 0)
@@ -55,6 +58,16 @@ describe('glbModelAdapter', () => {
     // Unmatched state falls back to idle clip (index 1)
     assert.equal(matchAnimationClipForState(clips, 'sleep'), 1)
 
+    // Prefers exact `idle` over `idle_happy` even if `idle_happy` appears earlier alphabetically
+    const richClips = ['dance', 'idle_happy', 'idle_look', 'idle_stretch', 'idle_sway', 'idle']
+    assert.equal(matchAnimationClipForState(richClips, 'idle'), 5)
+    assert.equal(matchIdleRoutineClip(richClips, 'breathe'), 5)
+    assert.equal(matchIdleRoutineClip(richClips, 'happy_bounce'), 1)
+    assert.equal(matchIdleRoutineClip(richClips, 'look_around'), 2)
+    assert.equal(matchIdleRoutineClip(richClips, 'stretch'), 3)
+    assert.equal(matchIdleRoutineClip(richClips, 'sway_hum'), 4)
+    assert.equal(matchIdleRoutineClip(richClips, 'playful_tilt'), -1)
+
     // When no idle keyword exists, falls back to first clip
     assert.equal(matchAnimationClipForState(['Take 001', 'ActionB'], 'idle'), 0)
     assert.equal(matchAnimationClipForState([], 'idle'), -1)
@@ -62,7 +75,10 @@ describe('glbModelAdapter', () => {
 
   it('classifies humanoid head and hand/wrist bones across conventions without false positives', () => {
     assert.equal(classifyHumanoidBoneRole('Head'), 'head')
+    assert.equal(classifyHumanoidBoneRole('head.x'), 'head')
+    assert.equal(classifyHumanoidBoneRole('headx'), 'head')
     assert.equal(classifyHumanoidBoneRole('neck.x'), 'neck')
+    assert.equal(classifyHumanoidBoneRole('neckx'), 'neck')
     assert.equal(classifyHumanoidBoneRole('mixamorig:Neck'), 'neck')
     assert.equal(classifyHumanoidBoneRole('mixamorigHead'), 'head')
     assert.equal(classifyHumanoidBoneRole('mixamorig:Head'), 'head')
@@ -72,8 +88,10 @@ describe('glbModelAdapter', () => {
     assert.equal(classifyHumanoidBoneRole('Wrist_L'), 'wristL')
     assert.equal(classifyHumanoidBoneRole('mixamorig:LeftHand'), 'wristL')
     assert.equal(classifyHumanoidBoneRole('hand.L'), 'wristL')
+    assert.equal(classifyHumanoidBoneRole('handl'), 'wristL')
     assert.equal(classifyHumanoidBoneRole('RightHand'), 'wristR')
     assert.equal(classifyHumanoidBoneRole('Wrist_R'), 'wristR')
+    assert.equal(classifyHumanoidBoneRole('handr'), 'wristR')
     assert.equal(classifyHumanoidBoneRole('Bip001 R Hand'), 'wristR')
 
     // Avoid false positives on accessories / endpoints / fingers
@@ -100,12 +118,26 @@ describe('glbModelAdapter', () => {
     assert.notEqual(danceA.rotZ, 0)
   })
 
-  it('parses embedded PetExpr_* carrier materials and maps morph targets for expressions & blinks', () => {
+  it('parses embedded PetExpr_* & PetExpr_blink materials and resolves Manbo-parity auto expressions', () => {
     assert.equal(parsePetExpressionMaterialName('PetExpr_happy'), 'happy')
     assert.equal(parsePetExpressionMaterialName('PetExpr_starry'), 'starry')
     assert.equal(parsePetExpressionMaterialName('expr_sleepy'), 'sleepy')
+    assert.equal(parsePetExpressionMaterialName('PetExpr_blink'), null)
+    assert.equal(parsePetBlinkMaterialName('PetExpr_blink'), true)
+    assert.equal(parsePetBlinkMaterialName('expr_blink'), true)
+    assert.equal(parsePetBlinkMaterialName('PetExpr_sleepy'), false)
     assert.equal(parsePetExpressionMaterialName('Dafeiyu_Face_Body'), null)
     assert.equal(parsePetExpressionMaterialName('PetExpr_unknown'), null)
+
+    assert.equal(resolveGlbAutoExpression('idle', 'breathe', 1, 6, 1), 'normal')
+    assert.equal(resolveGlbAutoExpression('idle', 'sway_hum', 1, 6, 1), 'smile')
+    assert.equal(resolveGlbAutoExpression('idle', 'look_around', 1, 6, 1), 'thinking')
+    assert.equal(resolveGlbAutoExpression('idle', 'stretch', 2.5, 5, 2.5), 'shy')
+    assert.equal(resolveGlbAutoExpression('idle', 'playful_tilt', 1, 5, 1), 'smug')
+    assert.equal(resolveGlbAutoExpression('idle', 'happy_bounce', 1, 4, 1), 'starry')
+    assert.equal(resolveGlbAutoExpression('dance', 'breathe', 0, 5, 0.5), 'happy')
+    assert.equal(resolveGlbAutoExpression('dance', 'breathe', 0, 5, 2.5), 'starry')
+    assert.equal(resolveGlbAutoExpression('dance', 'breathe', 0, 5, 4.8), 'smile')
 
     assert.equal(resolveMorphTargetWeight('blink', 'normal', 1.0), 1.0)
     assert.equal(resolveMorphTargetWeight('happy', 'happy', 0), 1.0)

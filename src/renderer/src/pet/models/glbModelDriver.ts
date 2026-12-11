@@ -17,9 +17,14 @@ import {
   classifyHumanoidBoneRole,
   computeNormalizedModelTransform,
   computeProceduralFallbackMotion,
+  GLB_IDLE_ROUTINES,
   matchAnimationClipForState,
+  matchIdleRoutineClip,
+  parsePetBlinkMaterialName,
   parsePetExpressionMaterialName,
-  resolveMorphTargetWeight
+  resolveGlbAutoExpression,
+  resolveMorphTargetWeight,
+  type GlbIdleRoutineId
 } from './glbModelAdapter'
 import type {
   CustomGlbDescriptor,
@@ -43,16 +48,6 @@ interface FaceMaterialTarget {
   baseMap: THREE.Texture | null
 }
 
-const STATE_AUTO_EXPRESSION: Partial<Record<PetAnimState, PetExpressionId>> = {
-  sleep: 'sleepy',
-  thinking: 'thinking',
-  victory: 'happy',
-  jump: 'happy',
-  hurt: 'surprised',
-  wave: 'smile',
-  hold_file: 'starry'
-}
-
 const BLINKABLE_EXPRESSIONS = new Set<PetExpressionId>([
   'normal',
   'thinking',
@@ -65,7 +60,12 @@ const BLINKABLE_EXPRESSIONS = new Set<PetExpressionId>([
 function isExpressionCarrierMesh(mesh: THREE.Mesh): boolean {
   if (/^__petexpressions__/i.test(mesh.name || '')) return true
   const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-  return mats.length > 0 && mats.every((m) => Boolean(m && parsePetExpressionMaterialName(m.name)))
+  return (
+    mats.length > 0 &&
+    mats.every(
+      (m) => Boolean(m && (parsePetExpressionMaterialName(m.name) || parsePetBlinkMaterialName(m.name)))
+    )
+  )
 }
 
 function isPrimaryFaceMaterial(matName: string, meshName: string): boolean {
@@ -247,6 +247,10 @@ export class GlbModelDriver implements PetModelDriver {
   private wristRBone: THREE.Bone | null = null
   private headBindQuat = new THREE.Quaternion()
   private neckBindQuat = new THREE.Quaternion()
+  private headPreLookQuat = new THREE.Quaternion()
+  private neckPreLookQuat = new THREE.Quaternion()
+  private appliedHeadLook = false
+  private appliedNeckLook = false
   private lookScratch = {
     yawWorldQ: new THREE.Quaternion(),
     yawWorldInvQ: new THREE.Quaternion(),
@@ -258,15 +262,23 @@ export class GlbModelDriver implements PetModelDriver {
     euler: new THREE.Euler(0, 0, 0, 'YXZ')
   }
 
-  // Facial expressions (embedded PetExpr_* textures + standard glTF morph targets + natural blink)
+  // Facial expressions (embedded PetExpr_* textures + dedicated neutral blink + morph targets)
   private expressionTextures = new Map<PetExpressionId, THREE.Texture>()
+  private blinkTexture: THREE.Texture | null = null
   private faceTargets: FaceMaterialTarget[] = []
   private morphMeshes: THREE.Mesh[] = []
   private carrierMeshes: THREE.Mesh[] = []
-  private appliedVisualExpr: PetExpressionId | null = null
+  private appliedVisualKey: string | null = null
   private blinkTimer = 0
   private nextBlinkSec = 3.2
   private blinkRemainingSec = 0
+  private doubleBlinkPending = false
+
+  // Multi-routine idle scheduler (mirrors built-in Manbo's organic idle variety & mood shifts!)
+  private idleRoutine: GlbIdleRoutineId = 'breathe'
+  private idleRoutineTime = 0
+  private idleRoutineDuration = 6.2
+  private idleRoutineHasDedicatedClip = false
 
   private baseNormalizedScale = 1
   private userScale: number
@@ -329,9 +341,17 @@ export class GlbModelDriver implements PetModelDriver {
           const mats = Array.isArray(m.material) ? m.material : [m.material]
           for (const mat of mats) {
             if (!mat) continue
-            const exprId = parsePetExpressionMaterialName(mat.name)
             const map = (mat as THREE.MeshStandardMaterial).map
+            if (parsePetBlinkMaterialName(mat.name)) {
+              if (map && !this.blinkTexture) {
+                map.anisotropy = Math.max(map.anisotropy || 1, 8)
+                this.blinkTexture = map
+              }
+              continue
+            }
+            const exprId = parsePetExpressionMaterialName(mat.name)
             if (exprId && map && !this.expressionTextures.has(exprId)) {
+              map.anisotropy = Math.max(map.anisotropy || 1, 8)
               this.expressionTextures.set(exprId, map)
             }
           }
@@ -347,9 +367,11 @@ export class GlbModelDriver implements PetModelDriver {
         if (role === 'head' && !this.headBone) {
           this.headBone = obj as THREE.Bone
           this.headBindQuat.copy(obj.quaternion)
+          this.headPreLookQuat.copy(obj.quaternion)
         } else if (role === 'neck' && !this.neckBone) {
           this.neckBone = obj as THREE.Bone
           this.neckBindQuat.copy(obj.quaternion)
+          this.neckPreLookQuat.copy(obj.quaternion)
         } else if (role === 'wristL' && !this.wristLBone) {
           this.wristLBone = obj as THREE.Bone
         } else if (role === 'wristR' && !this.wristRBone) {
@@ -381,6 +403,12 @@ export class GlbModelDriver implements PetModelDriver {
       mesh.frustumCulled = false
       const originalMaterial = mesh.material
       const origList = Array.isArray(originalMaterial) ? originalMaterial : [originalMaterial]
+      for (const om of origList) {
+        const rec = om as THREE.MeshStandardMaterial
+        if (rec?.map) {
+          rec.map.anisotropy = Math.max(rec.map.anisotropy || 1, 8)
+        }
+      }
       const isUnlitSource = origList.length > 0 && origList.every((m) => isUnlitGlbMaterial(m))
       const toonMaterial = Array.isArray(originalMaterial)
         ? originalMaterial.map((m) => buildToonVariantForMaterial(m, mesh.name, this.shaderMode))
@@ -454,7 +482,39 @@ export class GlbModelDriver implements PetModelDriver {
     }
   }
 
-  private playMatchingClip(state: PetAnimState, loop: boolean): void {
+  private playClipByIndex(idx: number, loop: boolean, fadeSec = 0.28): void {
+    if (!this.mixer || idx < 0 || idx >= this.clips.length) return
+
+    if (idx === this.activeClipIndex && this.activeAction) {
+      this.activeAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
+      this.activeAction.clampWhenFinished = !loop
+      if (!loop) {
+        this.activeAction.reset()
+        this.activeAction.enabled = true
+        this.activeAction.setEffectiveTimeScale(1)
+        this.activeAction.setEffectiveWeight(1)
+        this.activeAction.play()
+      }
+      return
+    }
+
+    const nextAction = this.mixer.clipAction(this.clips[idx])
+    nextAction.reset()
+    nextAction.enabled = true
+    nextAction.setEffectiveTimeScale(1)
+    nextAction.setEffectiveWeight(1)
+    nextAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
+    nextAction.clampWhenFinished = !loop
+    nextAction.play()
+
+    if (this.activeAction && this.activeAction !== nextAction) {
+      this.activeAction.crossFadeTo(nextAction, fadeSec, false)
+    }
+    this.activeAction = nextAction
+    this.activeClipIndex = idx
+  }
+
+  private playMatchingClip(state: PetAnimState, loop: boolean, fadeSec = 0.28): void {
     if (!this.mixer || this.clips.length === 0) {
       this.hasDedicatedClipForState = false
       return
@@ -468,27 +528,53 @@ export class GlbModelDriver implements PetModelDriver {
 
     const idleIdx = matchAnimationClipForState(this.clipNames, 'idle')
     this.hasDedicatedClipForState = state === 'idle' || idx !== idleIdx
+    this.playClipByIndex(idx, loop, fadeSec)
+  }
 
-    if (idx === this.activeClipIndex && this.activeAction) {
-      this.activeAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
-      this.activeAction.clampWhenFinished = !loop
-      if (!loop) {
-        this.activeAction.reset().play()
+  private stepIdleScheduler(dt: number): void {
+    this.idleRoutineTime += dt
+    if (this.idleRoutineTime >= this.idleRoutineDuration) {
+      this.pickNextIdleRoutine()
+    }
+  }
+
+  private pickNextIdleRoutine(): void {
+    const candidates = GLB_IDLE_ROUTINES.filter((r) => r.id !== this.idleRoutine)
+    let totalW = 0
+    for (const c of candidates) {
+      totalW += this.idleRoutine !== 'breathe' && c.id === 'breathe' ? c.weight * 1.45 : c.weight
+    }
+    let roll = Math.random() * totalW
+    let chosen = candidates[0] ?? GLB_IDLE_ROUTINES[0]
+    for (const c of candidates) {
+      const w = this.idleRoutine !== 'breathe' && c.id === 'breathe' ? c.weight * 1.45 : c.weight
+      roll -= w
+      if (roll <= 0) {
+        chosen = c
+        break
       }
-      return
     }
 
-    const nextAction = this.mixer.clipAction(this.clips[idx])
-    nextAction.reset()
-    nextAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
-    nextAction.clampWhenFinished = !loop
-    nextAction.play()
+    this.idleRoutine = chosen.id
+    this.idleRoutineTime = 0
+    this.idleRoutineDuration =
+      chosen.minDuration + Math.random() * (chosen.maxDuration - chosen.minDuration)
 
-    if (this.activeAction && this.activeAction !== nextAction) {
-      this.activeAction.crossFadeTo(nextAction, 0.28, false)
+    if (this.mixer && this.clips.length > 0) {
+      const routineIdx = matchIdleRoutineClip(this.clipNames, chosen.id)
+      const baseIdleIdx = matchAnimationClipForState(this.clipNames, 'idle')
+      if (routineIdx >= 0 && routineIdx !== baseIdleIdx) {
+        this.idleRoutineHasDedicatedClip = true
+        this.playClipByIndex(routineIdx, true, 0.55)
+      } else {
+        this.idleRoutineHasDedicatedClip = chosen.id === 'breathe'
+        if (baseIdleIdx >= 0) {
+          this.playClipByIndex(baseIdleIdx, true, 0.55)
+        }
+      }
+    } else {
+      this.idleRoutineHasDedicatedClip = false
     }
-    this.activeAction = nextAction
-    this.activeClipIndex = idx
   }
 
   private applyScale(): void {
@@ -515,6 +601,10 @@ export class GlbModelDriver implements PetModelDriver {
       this.setAnimation('idle', { loop: true })
     }
 
+    if (this.currentState === 'idle') {
+      this.stepIdleScheduler(dt)
+    }
+
     if (this.expressionRemainingSec > 0) {
       this.expressionRemainingSec = Math.max(0, this.expressionRemainingSec - dt)
       if (this.expressionRemainingSec === 0) {
@@ -522,33 +612,62 @@ export class GlbModelDriver implements PetModelDriver {
       }
     }
 
-    // Resolve semantic active expression (explicit override > state auto expression > normal)
-    const activeExpr: PetExpressionId =
-      this.explicitExpression ?? STATE_AUTO_EXPRESSION[this.currentState] ?? 'normal'
+    // Resolve semantic active expression (explicit override > Manbo-parity auto expression)
+    const autoExpr = resolveGlbAutoExpression(
+      this.currentState,
+      this.idleRoutine,
+      this.idleRoutineTime,
+      this.idleRoutineDuration,
+      this.stateTime
+    )
+    const activeExpr: PetExpressionId = this.explicitExpression ?? autoExpr
     this.currentExpression = activeExpr
 
-    // Natural auto-blinking when eyes are open
+    // Natural auto-blinking (with occasional cute double-blink) when eyes are open
     if (this.blinkRemainingSec > 0) {
       this.blinkRemainingSec = Math.max(0, this.blinkRemainingSec - dt)
+      if (this.blinkRemainingSec === 0 && this.doubleBlinkPending) {
+        this.doubleBlinkPending = false
+        this.blinkTimer = 0
+        this.nextBlinkSec = 0.16
+      }
     } else if (BLINKABLE_EXPRESSIONS.has(activeExpr)) {
       this.blinkTimer += dt
       if (this.blinkTimer >= this.nextBlinkSec) {
         this.blinkTimer = 0
-        this.nextBlinkSec = 2.8 + Math.random() * 2.6
-        this.blinkRemainingSec = 0.13
+        this.blinkRemainingSec = 0.125
+        if (Math.random() < 0.18 && this.nextBlinkSec > 0.5) {
+          this.doubleBlinkPending = true
+        } else {
+          this.nextBlinkSec = 2.6 + Math.random() * 2.8
+        }
       }
     } else {
       this.blinkTimer = 0
+      this.doubleBlinkPending = false
     }
 
     const isBlinkingNow = this.blinkRemainingSec > 0 && BLINKABLE_EXPRESSIONS.has(activeExpr)
-    const visualExpr: PetExpressionId =
-      isBlinkingNow && this.expressionTextures.has('sleepy') ? 'sleepy' : activeExpr
-    this.applyFaceExpressionVisual(visualExpr, dt, isBlinkingNow ? 1 : 0)
+    this.applyFaceExpressionVisual(activeExpr, dt, isBlinkingNow)
+
+    // Restore ONLY bones we offset on the previous frame back to their exact post-mixer pose
+    // BEFORE mixer.update(dt): this preserves Three.js PropertyMixer dirty-check optimization
+    // (ZERO loop-wrap head snaps!) while guaranteeing unkeyframed bones never accumulate deltas!
+    if (this.appliedNeckLook && this.neckBone) {
+      this.neckBone.quaternion.copy(this.neckPreLookQuat)
+      this.appliedNeckLook = false
+    }
+    if (this.appliedHeadLook && this.headBone) {
+      this.headBone.quaternion.copy(this.headPreLookQuat)
+      this.appliedHeadLook = false
+    }
 
     if (this.mixer) {
       this.mixer.update(dt)
     }
+
+    if (this.neckBone) this.neckPreLookQuat.copy(this.neckBone.quaternion)
+    if (this.headBone) this.headPreLookQuat.copy(this.headBone.quaternion)
 
     if (this.shaderMode === 'cyber-holo') {
       for (const item of this.managedMeshes) {
@@ -559,44 +678,90 @@ export class GlbModelDriver implements PetModelDriver {
       }
     }
 
-    // Smooth character-space head & neck cursor tracking (never rotates torso/feet!)
+    // Smooth character-space head & neck cursor tracking + organic idle routine head accents
     const allowHeadFollow =
       headFollowsCursor &&
       this.currentState !== 'sleep' &&
       this.currentState !== 'hurt' &&
       this.currentState !== 'dance'
-    const goalYaw = allowHeadFollow ? Math.max(-0.48, Math.min(0.48, this.targetHeadYaw)) : 0
+    const followWeight =
+      !allowHeadFollow
+        ? 0
+        : this.currentState === 'idle' && this.idleRoutine === 'look_around'
+          ? 0.45
+          : 1.0
+    const goalYaw = allowHeadFollow
+      ? Math.max(-0.48, Math.min(0.48, this.targetHeadYaw)) * followWeight
+      : 0
     const goalPitch = allowHeadFollow
-      ? Math.max(-0.28, Math.min(0.32, this.targetHeadPitch))
+      ? Math.max(-0.28, Math.min(0.32, this.targetHeadPitch)) * followWeight
       : 0
     const lookLerp = 1 - Math.exp(-dt * 8.0)
     this.smoothHeadYaw += (goalYaw - this.smoothHeadYaw) * lookLerp
     this.smoothHeadPitch += (goalPitch - this.smoothHeadPitch) * lookLerp
 
-    if (this.headBone) {
-      if (!this.mixer) {
-        if (this.neckBone) this.neckBone.quaternion.copy(this.neckBindQuat)
-        this.headBone.quaternion.copy(this.headBindQuat)
+    // Gentle bell-curved procedural head accent for idle routines without a dedicated clip
+    // (sin^2 envelope ensures 0 value AND 0 slope at boundaries -> zero abrupt head snaps!)
+    let accentYaw = 0
+    let accentPitch = 0
+    let accentRoll = 0
+    if (
+      this.currentState === 'idle' &&
+      !this.idleRoutineHasDedicatedClip &&
+      this.idleRoutine !== 'breathe'
+    ) {
+      const u = Math.min(1, Math.max(0, this.idleRoutineTime / Math.max(0.5, this.idleRoutineDuration)))
+      const env = Math.sin(u * Math.PI)
+      const smoothEnv = env * env
+      const ph = u * Math.PI * 2
+      if (this.idleRoutine === 'playful_tilt') {
+        accentYaw = Math.sin(ph) * 0.1 * smoothEnv
+        accentPitch = -0.05 * smoothEnv
+        accentRoll = 0.16 * smoothEnv
+      } else if (this.idleRoutine === 'look_around') {
+        accentYaw = Math.sin(ph) * 0.26 * smoothEnv
+        accentRoll = Math.sin(ph) * 0.08 * smoothEnv
+      } else if (this.idleRoutine === 'sway_hum') {
+        accentYaw = Math.sin(ph) * 0.08 * smoothEnv
+        accentRoll = Math.sin(ph) * 0.11 * smoothEnv
+      } else if (this.idleRoutine === 'stretch') {
+        accentPitch = -0.12 * smoothEnv
+      } else if (this.idleRoutine === 'happy_bounce') {
+        accentPitch = -0.05 * Math.abs(Math.sin(ph * 2)) * smoothEnv
+        accentRoll = Math.sin(ph) * 0.12 * smoothEnv
       }
-      if (Math.abs(this.smoothHeadYaw) > 0.001 || Math.abs(this.smoothHeadPitch) > 0.001) {
+    }
+
+    const totalYaw = this.smoothHeadYaw + accentYaw
+    const totalPitch = this.smoothHeadPitch + accentPitch
+    const totalRoll = -this.smoothHeadYaw * 0.1 + accentRoll
+
+    if (this.headBone) {
+      if (
+        Math.abs(totalYaw) > 0.0006 ||
+        Math.abs(totalPitch) > 0.0006 ||
+        Math.abs(totalRoll) > 0.0006
+      ) {
         if (this.neckBone) {
           applyCharacterSpaceLookDelta(
             this.neckBone,
             this.yawGroup,
-            this.smoothHeadPitch * 0.25,
-            this.smoothHeadYaw * 0.25,
-            0,
+            totalPitch * 0.25,
+            totalYaw * 0.25,
+            accentRoll * 0.25,
             this.lookScratch
           )
+          this.appliedNeckLook = true
         }
         applyCharacterSpaceLookDelta(
           this.headBone,
           this.yawGroup,
-          this.smoothHeadPitch * 0.72,
-          this.smoothHeadYaw * 0.75,
-          -this.smoothHeadYaw * 0.1,
+          totalPitch * 0.72,
+          totalYaw * 0.75,
+          totalRoll * 0.75,
           this.lookScratch
         )
+        this.appliedHeadLook = true
       }
     }
 
@@ -625,18 +790,31 @@ export class GlbModelDriver implements PetModelDriver {
   }
 
   private applyFaceExpressionVisual(
-    visualExpr: PetExpressionId,
+    activeExpr: PetExpressionId,
     dt: number,
-    blinkAmount: number
+    isBlinkingNow: boolean
   ): void {
     // 1. Texture-swap expressions (instantaneous across all 6 shaders)
-    if (this.faceTargets.length > 0 && this.expressionTextures.size > 0 && this.appliedVisualExpr !== visualExpr) {
-      this.appliedVisualExpr = visualExpr
-      const targetTex =
-        this.expressionTextures.get(visualExpr) ??
-        (visualExpr === 'smile' ? this.expressionTextures.get('happy') : undefined) ??
-        this.expressionTextures.get('normal') ??
-        null
+    // Dedicated PetExpr_blink closes ONLY the eyes with neutral mouth (ZERO accidental smile!)
+    const useDedicatedBlink = isBlinkingNow && Boolean(this.blinkTexture)
+    const fallbackBlinkExpr: PetExpressionId =
+      isBlinkingNow && !useDedicatedBlink && this.expressionTextures.has('sleepy')
+        ? 'sleepy'
+        : activeExpr
+    const visualKey = useDedicatedBlink ? '__blink__' : fallbackBlinkExpr
+
+    if (
+      this.faceTargets.length > 0 &&
+      (this.expressionTextures.size > 0 || this.blinkTexture) &&
+      this.appliedVisualKey !== visualKey
+    ) {
+      this.appliedVisualKey = visualKey
+      const targetTex = useDedicatedBlink
+        ? this.blinkTexture
+        : (this.expressionTextures.get(fallbackBlinkExpr) ??
+          (fallbackBlinkExpr === 'smile' ? this.expressionTextures.get('happy') : undefined) ??
+          this.expressionTextures.get('normal') ??
+          null)
       for (const ft of this.faceTargets) {
         const nextMap = targetTex ?? ft.baseMap
         if (ft.originalMat.map !== nextMap) {
@@ -657,6 +835,7 @@ export class GlbModelDriver implements PetModelDriver {
     }
 
     // 2. Standard glTF morph target expressions & blinking
+    const blinkAmount = isBlinkingNow ? 1 : 0
     if (this.morphMeshes.length > 0) {
       const morphLerp = 1 - Math.exp(-dt * 16)
       for (const mesh of this.morphMeshes) {
@@ -664,7 +843,7 @@ export class GlbModelDriver implements PetModelDriver {
         const infl = mesh.morphTargetInfluences
         if (!dict || !infl) continue
         for (const [name, idx] of Object.entries(dict)) {
-          const target = resolveMorphTargetWeight(name, visualExpr, blinkAmount)
+          const target = resolveMorphTargetWeight(name, activeExpr, blinkAmount)
           infl[idx] = infl[idx] + (target - infl[idx]) * morphLerp
         }
       }
@@ -706,7 +885,13 @@ export class GlbModelDriver implements PetModelDriver {
     const defaultOneShot = ONE_SHOT_DURATIONS[state]
     this.isLooping = options?.loop ?? defaultOneShot === undefined
     this.oneShotDuration = options?.duration ?? defaultOneShot ?? 0
-    this.playMatchingClip(state, this.isLooping)
+    if (state === 'idle') {
+      this.idleRoutine = 'breathe'
+      this.idleRoutineTime = 0
+      this.idleRoutineDuration = 5.5 + Math.random() * 3.0
+      this.idleRoutineHasDedicatedClip = true
+    }
+    this.playMatchingClip(state, this.isLooping, state === 'idle' ? 0.42 : 0.28)
   }
 
   public getAnimation(): PetAnimState {
@@ -716,15 +901,21 @@ export class GlbModelDriver implements PetModelDriver {
   public setExpression(expr: PetExpressionId | null, durationSec = 9.0): void {
     if (!expr) {
       this.explicitExpression = null
-      this.currentExpression = STATE_AUTO_EXPRESSION[this.currentState] ?? 'normal'
+      this.currentExpression = resolveGlbAutoExpression(
+        this.currentState,
+        this.idleRoutine,
+        this.idleRoutineTime,
+        this.idleRoutineDuration,
+        this.stateTime
+      )
       this.expressionRemainingSec = 0
-      this.appliedVisualExpr = null
+      this.appliedVisualKey = null
       return
     }
     this.explicitExpression = expr
     this.currentExpression = expr
     this.expressionRemainingSec = Math.max(0.5, durationSec)
-    this.appliedVisualExpr = null
+    this.appliedVisualKey = null
   }
 
   public getExpression(): PetExpressionId {
@@ -746,8 +937,8 @@ export class GlbModelDriver implements PetModelDriver {
   }
 
   public forceBlink(): void {
-    if (this.expressionTextures.has('sleepy') || this.morphMeshes.length > 0) {
-      this.blinkRemainingSec = 0.13
+    if (this.blinkTexture || this.expressionTextures.has('sleepy') || this.morphMeshes.length > 0) {
+      this.blinkRemainingSec = 0.125
       this.blinkTimer = 0
     }
   }
@@ -825,12 +1016,17 @@ export class GlbModelDriver implements PetModelDriver {
         tex.dispose()
       }
     }
+    if (this.blinkTexture && !disposedTextures.has(this.blinkTexture)) {
+      disposedTextures.add(this.blinkTexture)
+      this.blinkTexture.dispose()
+    }
 
     this.managedMeshes = []
     this.carrierMeshes = []
     this.faceTargets = []
     this.morphMeshes = []
     this.expressionTextures.clear()
+    this.blinkTexture = null
     this.headBone = null
     this.neckBone = null
     this.wristLBone = null
