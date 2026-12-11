@@ -1,8 +1,12 @@
 import { ipcMain } from 'electron'
 import type {
+  BackgroundJobArtifact,
+  BackgroundJobCreateInput,
+  BackgroundJobUpdatePatch,
   BackupExportOptions,
   BackupImportOptions,
-  PluginStorageSetMeta
+  PluginStorageSetMeta,
+  TransferPayload
 } from '@shared/types'
 import {
   exportEnvironmentBackup,
@@ -10,8 +14,22 @@ import {
   inspectBackupFile,
   pickBackupFileForImport
 } from '../services/backup-service'
+import {
+  cancelBackgroundJob,
+  clearFinishedBackgroundJobs,
+  completeBackgroundJob,
+  createBackgroundJob,
+  failBackgroundJob,
+  getJobsSnapshot,
+  updateBackgroundJob
+} from '../services/job-service'
 import { getPluginDataStore } from '../services/plugin-store-service'
 import { getSecretVault } from '../services/secret-service'
+import {
+  dispatchTransfer,
+  handleToolboxDeepLink,
+  listTransferTargets
+} from '../services/transfer-service'
 import type { IpcContext } from './shared'
 
 export function registerPlatformIpc(ctx: IpcContext): void {
@@ -94,4 +112,45 @@ export function registerPlatformIpc(ctx: IpcContext): void {
   ipcMain.handle('backup:import', (_e, options: BackupImportOptions) => {
     return importBackupFromFile(options)
   })
+
+  // ---- Cross-Plugin Send To Transfer Bus & toolbox:// Deep Links ----
+  ipcMain.handle('transfer:listTargets', (_e, payload?: TransferPayload) => {
+    return listTransferTargets(payload)
+  })
+
+  ipcMain.handle('transfer:dispatch', (_e, targetId: string, payload: TransferPayload) => {
+    return dispatchTransfer(String(targetId || ''), payload)
+  })
+
+  ipcMain.handle('transfer:handleUri', (_e, rawUrl: string) => {
+    return handleToolboxDeepLink(String(rawUrl || ''))
+  })
+
+  // ---- Background Jobs Queue Center ----
+  ipcMain.handle('jobs:getSnapshot', () => getJobsSnapshot())
+
+  ipcMain.handle('jobs:create', (_e, input: BackgroundJobCreateInput) => {
+    return createBackgroundJob(input)
+  })
+
+  ipcMain.handle('jobs:update', (_e, jobId: string, patch: BackgroundJobUpdatePatch) => {
+    return updateBackgroundJob(String(jobId || ''), patch || {})
+  })
+
+  ipcMain.handle(
+    'jobs:complete',
+    (_e, jobId: string, result?: { summary?: string; artifacts?: BackgroundJobArtifact[] }) => {
+      return completeBackgroundJob(String(jobId || ''), result)
+    }
+  )
+
+  ipcMain.handle('jobs:fail', (_e, jobId: string, error: string) => {
+    return failBackgroundJob(String(jobId || ''), String(error || '执行失败'))
+  })
+
+  ipcMain.handle('jobs:cancel', (_e, jobId: string) => {
+    return cancelBackgroundJob(String(jobId || ''))
+  })
+
+  ipcMain.handle('jobs:clearFinished', () => clearFinishedBackgroundJobs())
 }

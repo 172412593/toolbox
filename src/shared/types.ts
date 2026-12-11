@@ -100,6 +100,10 @@ export interface PluginManifest {
   uiSchema?: PluginUiSchema
   actions?: PluginActionManifest[]
   mcpTools?: PluginMcpToolManifest[]
+  /** Optional Send-To data types accepted by this plugin */
+  accepts?: PluginAcceptsSpec[]
+  /** Optional quick actions surfaced inside Global Command Palette */
+  quickActions?: PluginQuickActionSpec[]
   /** Declare true if backend python/node scripts need host TOOLBOX_AI_* env injection */
   usesAi?: boolean
 }
@@ -458,6 +462,128 @@ export interface PetChatHistoryItem {
   timestamp?: number
   artifacts?: PetChatHistoryArtifact[]
   steps?: PetChatHistoryStep[]
+}
+
+export type TransferDataKind =
+  | 'text'
+  | 'url'
+  | 'json'
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'file'
+  | 'files'
+
+export interface TransferPayload {
+  kind: TransferDataKind
+  text?: string
+  filePaths?: string[]
+  imageDataUrl?: string
+  mime?: string
+  title?: string
+  sourcePluginId?: string
+  meta?: Record<string, unknown>
+}
+
+export interface PluginAcceptsSpec {
+  id: string
+  label: string
+  description?: string
+  kinds: TransferDataKind[]
+  extensions?: string[]
+  actionId?: string
+}
+
+export interface PluginQuickActionSpec {
+  id: string
+  title: string
+  description?: string
+  keywords?: string[]
+  actionId?: string
+}
+
+export interface TransferTargetDescriptor {
+  id: string
+  pluginId?: string
+  actionId?: string
+  label: string
+  description?: string
+  kind: 'pet' | 'builtin-plugin' | 'external-plugin' | 'system'
+  kinds: TransferDataKind[]
+  extensions?: string[]
+  priority?: number
+}
+
+export interface TransferDispatchResult {
+  ok: boolean
+  targetId?: string
+  label?: string
+  error?: string
+}
+
+export interface TransferReceivedEvent {
+  targetId: string
+  pluginId: string
+  actionId?: string
+  payload: TransferPayload
+  receivedAt: number
+}
+
+export type BackgroundJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled'
+
+export interface BackgroundJobArtifact {
+  kind: 'file' | 'url' | 'text'
+  label: string
+  value: string
+}
+
+export interface BackgroundJobRecord {
+  id: string
+  title: string
+  pluginId?: string
+  kind: 'media' | 'python' | 'automation' | 'transfer' | 'general'
+  status: BackgroundJobStatus
+  progress: number
+  stage?: string
+  summary?: string
+  error?: string
+  cancelable: boolean
+  artifacts?: BackgroundJobArtifact[]
+  createdAt: number
+  updatedAt: number
+  startedAt?: number
+  endedAt?: number
+}
+
+export interface BackgroundJobCreateInput {
+  id?: string
+  title: string
+  pluginId?: string
+  kind?: BackgroundJobRecord['kind']
+  status?: 'queued' | 'running'
+  progress?: number
+  stage?: string
+  cancelable?: boolean
+}
+
+export interface BackgroundJobUpdatePatch {
+  status?: 'queued' | 'running'
+  progress?: number
+  stage?: string
+  summary?: string
+  artifacts?: BackgroundJobArtifact[]
+}
+
+export interface JobsSnapshot {
+  activeCount: number
+  totalCount: number
+  jobs: BackgroundJobRecord[]
+}
+
+export interface PetPromptEvent {
+  text: string
+  autoSend: boolean
+  id: number
 }
 
 export interface SecretKeyMeta {
@@ -1354,6 +1480,7 @@ export interface ToolboxAPI {
     onUiStateChange: (listener: (state: PetUiState) => void) => () => void
     onBubbleChange: (listener: (bubble: PetBubbleState | null) => void) => () => void
     onHeldFilesChange: (listener: (event: PetHeldFilesEvent) => void) => () => void
+    onPrompt: (listener: (event: PetPromptEvent) => void) => () => void
     onCommand: (listener: (command: PetCommandEvent) => void) => () => void
     onCursor: (listener: (cursor: PetCursorEvent) => void) => () => void
   }
@@ -1408,5 +1535,24 @@ export interface ToolboxAPI {
     pickFile: () => Promise<string | null>
     inspect: (filePath: string, passphrase?: string) => Promise<BackupInspectResult>
     import: (options: BackupImportOptions) => Promise<BackupImportResult>
+  }
+  transfer: {
+    listTargets: (payload?: TransferPayload) => Promise<TransferTargetDescriptor[]>
+    dispatch: (targetId: string, payload: TransferPayload) => Promise<TransferDispatchResult>
+    handleUri: (rawUrl: string) => Promise<boolean>
+    onReceived: (listener: (event: TransferReceivedEvent) => void) => () => void
+  }
+  jobs: {
+    getSnapshot: () => Promise<JobsSnapshot>
+    create: (input: BackgroundJobCreateInput) => Promise<BackgroundJobRecord>
+    update: (jobId: string, patch: BackgroundJobUpdatePatch) => Promise<BackgroundJobRecord | null>
+    complete: (
+      jobId: string,
+      result?: { summary?: string; artifacts?: BackgroundJobArtifact[] }
+    ) => Promise<BackgroundJobRecord | null>
+    fail: (jobId: string, error: string) => Promise<BackgroundJobRecord | null>
+    cancel: (jobId: string) => Promise<boolean>
+    clearFinished: () => Promise<JobsSnapshot>
+    onChange: (listener: (snapshot: JobsSnapshot) => void) => () => void
   }
 }

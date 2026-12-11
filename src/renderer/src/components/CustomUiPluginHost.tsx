@@ -1,12 +1,21 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen, RefreshCw, Sparkles } from 'lucide-react'
-import type { AiChatRequest, FilePickOptions, PluginManifest } from '@shared/types'
-import type { PluginActionTrigger } from '../lib/plugin-registry'
+import type {
+  AiChatRequest,
+  BackgroundJobArtifact,
+  BackgroundJobCreateInput,
+  BackgroundJobUpdatePatch,
+  FilePickOptions,
+  PluginManifest,
+  TransferPayload
+} from '@shared/types'
+import type { PluginActionTrigger, PluginTransferTrigger } from '../lib/plugin-registry'
 import { Button } from './ui'
 
 interface CustomUiPluginHostProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
+  incomingTransfer?: PluginTransferTrigger | null
   onFocusSelf?: () => void
   onOpenAiSettings?: () => void
 }
@@ -43,6 +52,7 @@ function getCurrentHostTheme(): 'dark' | 'light' {
 export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   manifest,
   actionTrigger,
+  incomingTransfer,
   onFocusSelf,
   onOpenAiSettings
 }: CustomUiPluginHostProps) {
@@ -52,6 +62,8 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   const iframeReadyRef = useRef(false)
   const pendingActionRef = useRef<string | null>(null)
   const lastActionSeqRef = useRef(0)
+  const pendingTransferRef = useRef<TransferPayload | null>(null)
+  const lastTransferSeqRef = useRef(0)
   const suppressDragUntilRef = useRef(0)
   const onFocusSelfRef = useRef(onFocusSelf)
   onFocusSelfRef.current = onFocusSelf
@@ -106,6 +118,26 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
       pendingActionRef.current = actionTrigger.actionId
     }
   }, [actionTrigger])
+
+  useEffect(() => {
+    if (!incomingTransfer || incomingTransfer.seq === lastTransferSeqRef.current) return
+    lastTransferSeqRef.current = incomingTransfer.seq
+    const payload = incomingTransfer.payload
+    if (iframeReadyRef.current && iframeRef.current?.contentWindow) {
+      iframeRef.current.contentWindow.postMessage(
+        { __tb: true, type: 'receiveTransfer', payload },
+        '*'
+      )
+      if (payload.filePaths && payload.filePaths.length > 0) {
+        iframeRef.current.contentWindow.postMessage(
+          { __tb: true, type: 'filesDrop', paths: payload.filePaths },
+          '*'
+        )
+      }
+    } else {
+      pendingTransferRef.current = payload
+    }
+  }, [incomingTransfer])
 
   const entryUrl = useMemo(() => {
     const cleanEntry = (manifest.entry || 'index.html')
@@ -323,6 +355,43 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
             limit: typeof opts.limit === 'number' ? opts.limit : undefined
           })
         }
+        case 'transfer.listTargets': {
+          return await window.toolbox.transfer.listTargets(
+            args.payload as TransferPayload | undefined
+          )
+        }
+        case 'transfer.dispatch': {
+          const payload = (args.payload as TransferPayload | undefined) || { kind: 'text' }
+          return await window.toolbox.transfer.dispatch(String(args.targetId ?? ''), {
+            ...payload,
+            sourcePluginId: manifest.id
+          })
+        }
+        case 'jobs.create': {
+          const input = args as unknown as BackgroundJobCreateInput
+          return await window.toolbox.jobs.create({
+            ...input,
+            pluginId: manifest.id
+          })
+        }
+        case 'jobs.update': {
+          return await window.toolbox.jobs.update(
+            String(args.jobId ?? ''),
+            (args.patch as BackgroundJobUpdatePatch) || {}
+          )
+        }
+        case 'jobs.complete': {
+          return await window.toolbox.jobs.complete(
+            String(args.jobId ?? ''),
+            args.result as { summary?: string; artifacts?: BackgroundJobArtifact[] } | undefined
+          )
+        }
+        case 'jobs.fail': {
+          return await window.toolbox.jobs.fail(
+            String(args.jobId ?? ''),
+            String(args.error ?? '任务失败')
+          )
+        }
         default:
           throw new Error(`未知的 toolboxPlugin 方法: ${method}`)
       }
@@ -340,6 +409,14 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           const queuedActionId = pendingActionRef.current
           pendingActionRef.current = null
           postToIframe({ type: 'action', actionId: queuedActionId, payload: {} })
+        }
+        if (pendingTransferRef.current) {
+          const queuedPayload = pendingTransferRef.current
+          pendingTransferRef.current = null
+          postToIframe({ type: 'receiveTransfer', payload: queuedPayload })
+          if (queuedPayload.filePaths && queuedPayload.filePaths.length > 0) {
+            postToIframe({ type: 'filesDrop', paths: queuedPayload.filePaths })
+          }
         }
         return
       }

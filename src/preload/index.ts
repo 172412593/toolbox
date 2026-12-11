@@ -5,6 +5,9 @@ import type {
   AiConfigSnapshot,
   AiProfileUpsertInput,
   AudioExtractRequest,
+  BackgroundJobArtifact,
+  BackgroundJobCreateInput,
+  BackgroundJobUpdatePatch,
   BackupExportOptions,
   BackupImportOptions,
   ClipboardConfig,
@@ -14,6 +17,7 @@ import type {
   FilePickOptions,
   HotkeyBinding,
   HotkeyTriggerEvent,
+  JobsSnapshot,
   McpServerSnapshot,
   MediaProgressEvent,
   PetAnimState,
@@ -25,6 +29,7 @@ import type {
   PetDroppedFileInfo,
   PetExpressionId,
   PetHeldFilesEvent,
+  PetPromptEvent,
   PetSnapshot,
   PetUiState,
   PluginActionRunRequest,
@@ -34,6 +39,8 @@ import type {
   SaveBinaryFileRequest,
   ToolboxAPI,
   TranscodeRecordingRequest,
+  TransferPayload,
+  TransferReceivedEvent,
   UpdateStatusSnapshot,
   VideoToGifRequest
 } from '@shared/types'
@@ -349,6 +356,15 @@ const api: ToolboxAPI = {
         ipcRenderer.removeListener('pet:heldFilesChanged', wrapped)
       }
     },
+    onPrompt: (listener: (event: PetPromptEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PetPromptEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('pet:incomingPrompt', wrapped)
+      return () => {
+        ipcRenderer.removeListener('pet:incomingPrompt', wrapped)
+      }
+    },
     onCommand: (listener: (command: PetCommandEvent) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: PetCommandEvent): void => {
         listener(payload)
@@ -420,6 +436,43 @@ const api: ToolboxAPI = {
     inspect: (filePath: string, passphrase?: string) =>
       ipcRenderer.invoke('backup:inspect', filePath, passphrase),
     import: (options: BackupImportOptions) => ipcRenderer.invoke('backup:import', options)
+  },
+  transfer: {
+    listTargets: (payload?: TransferPayload) => ipcRenderer.invoke('transfer:listTargets', payload),
+    dispatch: (targetId: string, payload: TransferPayload) =>
+      ipcRenderer.invoke('transfer:dispatch', targetId, payload),
+    handleUri: (rawUrl: string) => ipcRenderer.invoke('transfer:handleUri', rawUrl),
+    onReceived: (listener: (event: TransferReceivedEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: TransferReceivedEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('transfer:received', wrapped)
+      return () => {
+        ipcRenderer.removeListener('transfer:received', wrapped)
+      }
+    }
+  },
+  jobs: {
+    getSnapshot: () => ipcRenderer.invoke('jobs:getSnapshot'),
+    create: (input: BackgroundJobCreateInput) => ipcRenderer.invoke('jobs:create', input),
+    update: (jobId: string, patch: BackgroundJobUpdatePatch) =>
+      ipcRenderer.invoke('jobs:update', jobId, patch),
+    complete: (
+      jobId: string,
+      result?: { summary?: string; artifacts?: BackgroundJobArtifact[] }
+    ) => ipcRenderer.invoke('jobs:complete', jobId, result),
+    fail: (jobId: string, error: string) => ipcRenderer.invoke('jobs:fail', jobId, error),
+    cancel: (jobId: string) => ipcRenderer.invoke('jobs:cancel', jobId),
+    clearFinished: () => ipcRenderer.invoke('jobs:clearFinished'),
+    onChange: (listener: (snapshot: JobsSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: JobsSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('jobs:changed', wrapped)
+      return () => {
+        ipcRenderer.removeListener('jobs:changed', wrapped)
+      }
+    }
   }
 }
 

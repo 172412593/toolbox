@@ -3,9 +3,11 @@ import type {
   AiConfigSnapshot,
   ClipboardSnapshot,
   HotkeyTriggerEvent,
+  JobsSnapshot,
   McpServerSnapshot,
   MediaProgressEvent,
   PythonStreamEvent,
+  TransferReceivedEvent,
   UpdateStatusSnapshot
 } from '@shared/types'
 import { registerAiAndMcpIpc } from './ipc/ai-mcp-ipc'
@@ -20,8 +22,10 @@ import type { IpcContext } from './ipc/shared'
 import { initAiService } from './services/ai-service'
 import { initClipboardService } from './services/clipboard-service'
 import { initHotkeyService } from './services/hotkey-service'
+import { initJobService } from './services/job-service'
 import { initMcpService } from './services/mcp-server'
-import { notifyPetAiConfigChanged } from './services/pet-service'
+import { notifyPetAiConfigChanged, sendPetChatPrompt } from './services/pet-service'
+import { initTransferService } from './services/transfer-service'
 import { initAutoUpdater } from './services/updater-service'
 
 export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): void {
@@ -52,9 +56,43 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   const emitClipboardChanged = (snapshot: ClipboardSnapshot): void => {
     sendToMain('clipboard:changed', snapshot)
   }
+  const emitJobsChanged = (snapshot: JobsSnapshot): void => {
+    sendToMain('jobs:changed', snapshot)
+  }
+  const emitTransferReceived = (event: TransferReceivedEvent): void => {
+    sendToMain('transfer:received', event)
+  }
 
   initAiService(emitAiConfigChanged)
   initClipboardService(emitClipboardChanged)
+  initJobService({ getMainWindow, onChange: emitJobsChanged })
+  initTransferService({
+    getMainWindow,
+    onReceived: emitTransferReceived,
+    onOpenPlugin: (pluginId) => {
+      emitHotkeyTrigger({
+        bindingId: `uri_open_${pluginId}`,
+        targetKind: 'open-plugin',
+        pluginId,
+        focusWindow: true,
+        source: 'manual',
+        timestamp: Date.now()
+      })
+    },
+    onOpenSettings: (tab) => {
+      emitHotkeyTrigger({
+        bindingId: tab ? `pet_open_settings_${tab}` : 'uri_open_settings',
+        targetKind: 'system',
+        systemAction: 'open-settings',
+        focusWindow: true,
+        source: 'manual',
+        timestamp: Date.now()
+      })
+    },
+    onAskManboText: (text) => {
+      sendPetChatPrompt(text, { autoSend: true })
+    }
+  })
   initAutoUpdater(emitUpdateStatus)
   void initMcpService({
     onStatus: emitMcpStatus,

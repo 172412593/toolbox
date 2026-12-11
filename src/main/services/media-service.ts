@@ -20,6 +20,13 @@ import type {
   VideoToGifResult
 } from '@shared/types'
 import { resolveManagedBinary } from './bin-resolver'
+import {
+  completeBackgroundJob,
+  createBackgroundJob,
+  failBackgroundJob,
+  registerBackgroundJobCanceler,
+  updateBackgroundJob
+} from './job-service'
 
 const execFileAsync = promisify(execFile)
 
@@ -595,9 +602,26 @@ export async function videoToGif(
   const expectedOutSec =
     (request.duration / (request.speed || 1)) * (request.loopMode === 'pingpong' ? 2 : 1)
 
-  const res = await runFfmpegWithProgress(request.runId, args, expectedOutSec, onProgress)
+  const job = createBackgroundJob({
+    title: `视频转 GIF · ${path.basename(request.filePath)}`,
+    pluginId: 'video-to-gif',
+    kind: 'media',
+    stage: 'FFmpeg 调色板与帧渲染中...',
+    cancelable: true
+  })
+  registerBackgroundJobCanceler(job.id, () => {
+    cancelMediaJob(request.runId)
+  })
+
+  const res = await runFfmpegWithProgress(request.runId, args, expectedOutSec, (ev) => {
+    onProgress(ev)
+    updateBackgroundJob(job.id, { progress: ev.percent, stage: ev.message })
+  })
   if (!res.ok) {
     unlink(outputPath).catch(() => undefined)
+    if (!res.cancelled) {
+      failBackgroundJob(job.id, res.error || 'GIF 导出失败')
+    }
     return {
       ok: false,
       cancelled: res.cancelled,
@@ -607,6 +631,10 @@ export async function videoToGif(
   }
 
   const st = await stat(outputPath)
+  completeBackgroundJob(job.id, {
+    summary: `已生成 ${(st.size / 1024 / 1024).toFixed(2)} MB GIF`,
+    artifacts: [{ kind: 'file', label: path.basename(outputPath), value: outputPath }]
+  })
   return {
     ok: true,
     outputPath,
@@ -712,9 +740,26 @@ export async function extractAudio(
 
   args.push(targetPath)
 
-  const res = await runFfmpegWithProgress(request.runId, args, expectedDuration, onProgress)
+  const job = createBackgroundJob({
+    title: `音频提取 · ${path.basename(request.filePath)}`,
+    pluginId: 'audio-extractor',
+    kind: 'media',
+    stage: `提取 ${request.format.toUpperCase()} 音轨中...`,
+    cancelable: true
+  })
+  registerBackgroundJobCanceler(job.id, () => {
+    cancelMediaJob(request.runId)
+  })
+
+  const res = await runFfmpegWithProgress(request.runId, args, expectedDuration, (ev) => {
+    onProgress(ev)
+    updateBackgroundJob(job.id, { progress: ev.percent, stage: ev.message })
+  })
   if (!res.ok) {
     unlink(targetPath).catch(() => undefined)
+    if (!res.cancelled) {
+      failBackgroundJob(job.id, res.error || '音频提取失败')
+    }
     return {
       ok: false,
       cancelled: res.cancelled,
@@ -724,6 +769,10 @@ export async function extractAudio(
   }
 
   const st = await stat(targetPath)
+  completeBackgroundJob(job.id, {
+    summary: `已提取 ${(st.size / 1024 / 1024).toFixed(2)} MB 音频`,
+    artifacts: [{ kind: 'file', label: path.basename(targetPath), value: targetPath }]
+  })
   return {
     ok: true,
     outputPath: targetPath,

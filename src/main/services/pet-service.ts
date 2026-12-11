@@ -26,6 +26,7 @@ import type {
   PetExpressionId,
   PetFileReadResult,
   PetHeldFilesEvent,
+  PetPromptEvent,
   PetShaderMode,
   PetSnapshot,
   PetUiState
@@ -81,6 +82,8 @@ let chatOpen = false
 let pendingShowChat = false
 let pendingFocusChat = true
 let chatWinSize: SizeLike = { ...DEFAULT_CHAT_SIZE }
+let pendingChatPrompt: PetPromptEvent | null = null
+let chatPromptSeq = 0
 
 let menuOpen = false
 let pendingShowMenu = false
@@ -587,6 +590,11 @@ function ensurePetChatWindow(): BrowserWindow {
       pendingShowChat = false
       showReadyChatWindow(pendingFocusChat)
     }
+    if (pendingChatPrompt) {
+      const queued = pendingChatPrompt
+      pendingChatPrompt = null
+      win.webContents.send('pet:incomingPrompt', queued)
+    }
   })
 
   win.on('closed', () => {
@@ -1042,6 +1050,30 @@ export function setPetChatOpen(open: boolean, options?: { focus?: boolean }): vo
 
 export function togglePetChatWindow(): void {
   setPetChatOpen(!chatOpen, { focus: true })
+}
+
+export function sendPetChatPrompt(text: string, options?: { autoSend?: boolean }): void {
+  const clean = String(text || '').trim()
+  if (!clean) return
+  if (!petWindow || petWindow.isDestroyed()) {
+    const cfg = loadConfig()
+    if (!cfg.enabled) {
+      updatePetConfig({ enabled: true })
+    } else {
+      createPetWindow()
+    }
+  }
+  const event: PetPromptEvent = {
+    id: ++chatPromptSeq,
+    text: clean,
+    autoSend: Boolean(options?.autoSend)
+  }
+  setPetChatOpen(true, { focus: true })
+  if (chatWindowReady && petChatWindow && !petChatWindow.isDestroyed()) {
+    petChatWindow.webContents.send('pet:incomingPrompt', event)
+  } else {
+    pendingChatPrompt = event
+  }
 }
 
 export function resizePetChatWindow(width: number, height: number): void {

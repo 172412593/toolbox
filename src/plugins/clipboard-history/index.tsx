@@ -31,6 +31,7 @@ import type {
   ClipboardItemKind,
   ClipboardSnapshot
 } from '@shared/types'
+import { SendToMenu } from '@renderer/components/SendToMenu'
 import { SplitPane } from '@renderer/components/SplitPane'
 import { Button, Card, ToggleSwitch } from '@renderer/components/ui'
 import { cn } from '@renderer/lib/cn'
@@ -850,6 +851,40 @@ export default function ClipboardHistoryPlugin({ actionTrigger }: BuiltinPluginC
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <SendToMenu
+                        buildPayload={async () => {
+                          if (!selectedItem) return null
+                          if (selectedItem.kind === 'image') {
+                            const dataUrl =
+                              fullImageUrl ||
+                              (await window.toolbox.clipboard.getImageDataUrl(selectedItem.id))
+                            if (!dataUrl) return null
+                            return {
+                              kind: 'image',
+                              imageDataUrl: dataUrl,
+                              sourcePluginId: 'clipboard-history'
+                            }
+                          }
+                          if (selectedItem.kind === 'files' && selectedItem.files?.length) {
+                            const paths = selectedItem.files.map((f) => f.path).filter(Boolean)
+                            if (paths.length === 0) return null
+                            return {
+                              kind: paths.length > 1 ? 'files' : 'file',
+                              filePaths: paths,
+                              sourcePluginId: 'clipboard-history'
+                            }
+                          }
+                          if (selectedItem.text) {
+                            return {
+                              kind: selectedItem.kind === 'url' ? 'url' : 'text',
+                              text: selectedItem.text,
+                              sourcePluginId: 'clipboard-history'
+                            }
+                          }
+                          return null
+                        }}
+                        onDispatched={(label) => notify(`已发送到「${label}」`)}
+                      />
                       {selectedItem.kind === 'url' && selectedItem.text && (
                         <Button
                           size="xs"

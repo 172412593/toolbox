@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { BuiltinPluginComponentProps } from '@renderer/lib/plugin-registry'
 import {
   ArrowDownAZ,
   FolderOpen,
@@ -80,8 +81,16 @@ function countNodes(value: unknown): number {
   )
 }
 
-export default function JsonStudioPlugin() {
+export default function JsonStudioPlugin({ incomingTransfer }: BuiltinPluginComponentProps) {
   const [input, setInput] = useState(SAMPLE_JSON)
+  const lastTransferSeqRef = useRef(0)
+  useEffect(() => {
+    if (!incomingTransfer || incomingTransfer.seq === lastTransferSeqRef.current) return
+    lastTransferSeqRef.current = incomingTransfer.seq
+    if (incomingTransfer.payload.text) {
+      setInput(incomingTransfer.payload.text)
+    }
+  }, [incomingTransfer])
   const [outputTab, setOutputTab] = useState<OutputTab>('formatted')
   const [indent, setIndent] = useState<'2' | '4'>('2')
   const [minified, setMinified] = useState(false)

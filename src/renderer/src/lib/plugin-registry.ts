@@ -1,14 +1,21 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
-import type { PluginCategory, PluginManifest } from '@shared/types'
+import type { PluginCategory, PluginManifest, TransferPayload } from '@shared/types'
 
 export interface PluginActionTrigger {
   actionId: string
   seq: number
 }
 
+export interface PluginTransferTrigger {
+  payload: TransferPayload
+  actionId?: string
+  seq: number
+}
+
 export interface BuiltinPluginComponentProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
+  incomingTransfer?: PluginTransferTrigger | null
 }
 
 export interface RegisteredPlugin {

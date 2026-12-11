@@ -25,6 +25,7 @@ import {
   initPetService,
   updatePetConfig
 } from './services/pet-service'
+import { handleToolboxDeepLink, registerToolboxUriProtocol } from './services/transfer-service'
 import { stopAutoUpdater } from './services/updater-service'
 
 let mainWindow: BrowserWindow | null = null
@@ -208,7 +209,9 @@ html, body {
   var filesDropListeners = new Set();
   var mcpDataListeners = new Set();
   var aiConfigListeners = new Set();
+  var transferListeners = new Set();
   var pendingActions = [];
+  var pendingTransfers = [];
   var currentTheme = 'dark';
   var seq = 0;
   var suppressNextFileDragUntil = 0;
@@ -243,6 +246,12 @@ html, body {
       mcpDataListeners.forEach(function (fn) { try { fn(msg.toolName || ''); } catch (e) {} });
     } else if (msg.type === 'aiConfigChanged') {
       aiConfigListeners.forEach(function (fn) { try { fn(); } catch (e) {} });
+    } else if (msg.type === 'receiveTransfer' && msg.payload) {
+      if (transferListeners.size > 0) {
+        transferListeners.forEach(function (fn) { try { fn(msg.payload); } catch (e) {} });
+      } else {
+        pendingTransfers.push(msg.payload);
+      }
     }
   });
 
@@ -339,6 +348,24 @@ html, body {
       delete: function (key) { return callHost('storage.delete', { key: String(key || '') }); },
       list: function (options) { return callHost('storage.list', options || {}); },
       search: function (query, options) { return callHost('storage.search', { query: String(query || ''), options: options || {} }); }
+    },
+    transfer: {
+      listTargets: function (payload) { return callHost('transfer.listTargets', { payload: payload }); },
+      send: function (targetId, payload) { return callHost('transfer.dispatch', { targetId: String(targetId || ''), payload: payload || {} }); },
+      onReceive: function (cb) {
+        transferListeners.add(cb);
+        if (pendingTransfers.length > 0) {
+          var queued = pendingTransfers.splice(0, pendingTransfers.length);
+          queued.forEach(function (p) { try { cb(p); } catch (e) {} });
+        }
+        return function () { transferListeners.delete(cb); };
+      }
+    },
+    jobs: {
+      create: function (input) { return callHost('jobs.create', input || {}); },
+      update: function (jobId, patch) { return callHost('jobs.update', { jobId: jobId, patch: patch || {} }); },
+      complete: function (jobId, result) { return callHost('jobs.complete', { jobId: jobId, result: result || {} }); },
+      fail: function (jobId, error) { return callHost('jobs.fail', { jobId: jobId, error: String(error || '') }); }
     }
   };
 
@@ -611,11 +638,23 @@ function createWindow(): void {
 }
 
 if (gotSingleInstanceLock) {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     showMainWindow()
+    const uri = argv.find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith('toolbox://'))
+    if (uri) {
+      void handleToolboxDeepLink(uri)
+    }
+  })
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    if (url.toLowerCase().startsWith('toolbox://')) {
+      void handleToolboxDeepLink(url)
+    }
   })
 
   app.whenReady().then(() => {
+  registerToolboxUriProtocol()
   registerMediaProtocol()
   registerPluginProtocol()
 

@@ -7,7 +7,7 @@ import type {
   PythonStreamEvent
 } from '@shared/types'
 import { cn } from '../lib/cn'
-import type { PluginActionTrigger } from '../lib/plugin-registry'
+import type { PluginActionTrigger, PluginTransferTrigger } from '../lib/plugin-registry'
 import { CustomUiPluginHost } from './CustomUiPluginHost'
 import { SplitPane } from './SplitPane'
 import { TerminalConsole } from './TerminalConsole'
@@ -28,6 +28,7 @@ import {
 interface ExternalPluginHostProps {
   manifest: PluginManifest
   actionTrigger?: PluginActionTrigger | null
+  incomingTransfer?: PluginTransferTrigger | null
   onFocusSelf?: () => void
   onOpenAiSettings?: () => void
 }
@@ -53,6 +54,7 @@ function buildInitialValues(fields: PluginFormField[]): Record<string, unknown> 
 export const ExternalPluginHost = memo(function ExternalPluginHost({
   manifest,
   actionTrigger,
+  incomingTransfer,
   onFocusSelf,
   onOpenAiSettings
 }: ExternalPluginHostProps) {
@@ -61,6 +63,7 @@ export const ExternalPluginHost = memo(function ExternalPluginHost({
       <CustomUiPluginHost
         manifest={manifest}
         actionTrigger={actionTrigger}
+        incomingTransfer={incomingTransfer}
         onFocusSelf={onFocusSelf}
         onOpenAiSettings={onOpenAiSettings}
       />

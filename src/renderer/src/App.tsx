@@ -25,6 +25,7 @@ import type {
   HotkeyBinding,
   HotkeysSnapshot,
   HubAuthState,
+  JobsSnapshot,
   McpServerSnapshot,
   PetSnapshot,
   PluginActionManifest,
@@ -37,6 +38,7 @@ import { AuthModal } from './components/AuthModal'
 import { CommandPalette } from './components/CommandPalette'
 import { ExternalPluginHost } from './components/ExternalPluginHost'
 import { HomeView } from './components/HomeView'
+import { JobsDrawer } from './components/JobsDrawer'
 import type { StudioTab } from './components/PluginStudioModal'
 import { BrandLogoLoader, Button, Kbd, RuntimeBadge } from './components/ui'
 
@@ -73,7 +75,7 @@ type ActiveView =
   | { kind: 'home' }
   | { kind: 'market'; filter?: 'all' | 'mine' }
   | { kind: 'manager' }
-  | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'general' }
+  | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'storage' | 'general' }
   | { kind: 'plugin'; id: string }
 
 function BrandMark() {
@@ -143,11 +145,17 @@ export default function App() {
   const [mcpSnapshot, setMcpSnapshot] = useState<McpServerSnapshot | null>(null)
   const [petSnapshot, setPetSnapshot] = useState<PetSnapshot | null>(null)
   const [petOnboardingOpen, setPetOnboardingOpen] = useState(false)
+  const [jobsSnapshot, setJobsSnapshot] = useState<JobsSnapshot | null>(null)
+  const [jobsOpen, setJobsOpen] = useState(false)
   const [pluginActionTriggers, setPluginActionTriggers] = useState<
     Record<string, PluginActionTrigger>
   >({})
+  const [pluginTransfers, setPluginTransfers] = useState<
+    Record<string, import('./lib/plugin-registry').PluginTransferTrigger>
+  >({})
   const [pluginReloadVersions, setPluginReloadVersions] = useState<Record<string, number>>({})
   const actionSeqRef = useRef(0)
+  const transferSeqRef = useRef(0)
 
   const { toast, showToast } = useToast()
   const {
@@ -340,6 +348,23 @@ export default function App() {
         }
       })
       .catch(() => undefined)
+    window.toolbox.jobs
+      .getSnapshot()
+      .then((s) => setJobsSnapshot(s))
+      .catch(() => undefined)
+    const offJobs = window.toolbox.jobs.onChange((next) => {
+      setJobsSnapshot(next)
+    })
+    const offTransfer = window.toolbox.transfer.onReceived((ev) => {
+      if (!ev?.pluginId) return
+      openPluginTab(ev.pluginId)
+      const seq = ++transferSeqRef.current
+      setPluginTransfers((prev) => ({
+        ...prev,
+        [ev.pluginId]: { payload: ev.payload, actionId: ev.actionId, seq }
+      }))
+      showToast(`已将数据发送到「${ev.pluginId}」`)
+    })
     const offUpdate = window.toolbox.updater.onStatus((next) => {
       setUpdateStatus(next)
     })
@@ -366,6 +391,8 @@ export default function App() {
             setActiveView({ kind: 'settings', tab: 'ai' })
           } else if (ev.bindingId === 'pet_open_settings_mcp') {
             setActiveView({ kind: 'settings', tab: 'mcp' })
+          } else if (ev.bindingId === 'pet_open_settings_storage') {
+            setActiveView({ kind: 'settings', tab: 'storage' })
           } else {
             setActiveView({ kind: 'settings' })
           }
@@ -386,6 +413,8 @@ export default function App() {
       offMcpStatus()
       offAiConfig()
       offPetState()
+      offJobs()
+      offTransfer()
       offHotkeyTrigger()
       offHotkeyToast()
     }
@@ -992,12 +1021,14 @@ export default function App() {
               if (!plugin) return null
               const isVisible = activeView.kind === 'plugin' && activeView.id === tabId
               const actionTrigger = pluginActionTriggers[tabId] ?? null
+              const incomingTransfer = pluginTransfers[tabId] ?? null
               return (
                 <MountedPluginPane
                   key={`${tabId}:${pluginReloadVersions[tabId] ?? 0}`}
                   plugin={plugin}
                   isVisible={isVisible}
                   actionTrigger={actionTrigger}
+                  incomingTransfer={incomingTransfer}
                   onFocusTab={openPluginTab}
                   onOpenAiSettings={openAiSettings}
                 />
@@ -1123,6 +1154,29 @@ export default function App() {
             />
             <span>{petSnapshot?.config.enabled ? '桌宠: 曼波' : '桌宠: 关闭'}</span>
           </button>
+
+          <span className="opacity-30">|</span>
+
+          <button
+            type="button"
+            onClick={() => setJobsOpen((v) => !v)}
+            title="打开后台任务队列中心（查看转码/自动化/插件长任务进度）"
+            className="flex items-center gap-1.5 transition-colors hover:text-[var(--text-1)] cursor-pointer tabular-nums"
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                jobsSnapshot?.activeCount
+                  ? 'animate-pulse bg-amber-400'
+                  : 'bg-[var(--text-3)]/50'
+              )}
+            />
+            <span>
+              {jobsSnapshot?.activeCount
+                ? `任务进行中 (${jobsSnapshot.activeCount})`
+                : `任务中心${jobsSnapshot?.totalCount ? ` (${jobsSnapshot.totalCount})` : ''}`}
+            </span>
+          </button>
         </div>
 
         <div className="flex items-center gap-3.5">
@@ -1171,6 +1225,9 @@ export default function App() {
           </button>
         </div>
       </footer>
+
+      {/* Background Jobs Queue Drawer */}
+      <JobsDrawer open={jobsOpen} snapshot={jobsSnapshot} onClose={() => setJobsOpen(false)} />
 
       {/* Global Command Palette */}
       <CommandPalette
@@ -1395,12 +1452,14 @@ const MountedPluginPane = memo(function MountedPluginPane({
   plugin,
   isVisible,
   actionTrigger,
+  incomingTransfer,
   onFocusTab,
   onOpenAiSettings
 }: {
   plugin: RegisteredPlugin
   isVisible: boolean
   actionTrigger: PluginActionTrigger | null
+  incomingTransfer: import('./lib/plugin-registry').PluginTransferTrigger | null
   onFocusTab: (pluginId: string) => void
   onOpenAiSettings: () => void
 }) {
@@ -1419,12 +1478,17 @@ const MountedPluginPane = memo(function MountedPluginPane({
     >
       {BuiltinComp ? (
         <Suspense fallback={<ViewLoadingFallback />}>
-          <BuiltinComp manifest={plugin.manifest} actionTrigger={actionTrigger} />
+          <BuiltinComp
+            manifest={plugin.manifest}
+            actionTrigger={actionTrigger}
+            incomingTransfer={incomingTransfer}
+          />
         </Suspense>
       ) : (
         <ExternalPluginHost
           manifest={plugin.manifest}
           actionTrigger={actionTrigger}
+          incomingTransfer={incomingTransfer}
           onFocusSelf={handleFocusSelf}
           onOpenAiSettings={onOpenAiSettings}
         />

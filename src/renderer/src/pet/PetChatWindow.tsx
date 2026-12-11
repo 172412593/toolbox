@@ -249,6 +249,7 @@ export function PetChatWindow() {
 
   const [chatInput, setChatInput] = useState('')
   const [chatSending, setChatSending] = useState(false)
+  const [pendingAutoPrompt, setPendingAutoPrompt] = useState<string | null>(null)
   const [streamingText, setStreamingText] = useState('')
   const abortControllerRef = useRef<AbortController | null>(null)
   const pendingConfirmsRef = useRef<Map<string, (approved: boolean) => void>>(new Map())
@@ -459,6 +460,16 @@ export function PetChatWindow() {
     const offAi = window.toolbox.ai.onConfigChange(() => {
       void refreshAiProfiles()
     })
+    const offPrompt = window.toolbox.pet.onPrompt((ev) => {
+      if (!ev?.text) return
+      cancelChatAutoHide()
+      if (ev.autoSend) {
+        setPendingAutoPrompt(ev.text)
+      } else {
+        setChatInput(ev.text)
+        setTimeout(() => chatInputRef.current?.focus(), 60)
+      }
+    })
     const offMcp = window.toolbox.mcp?.onStatus
       ? window.toolbox.mcp.onStatus(() => {
           void refreshMcpTools()
@@ -479,6 +490,7 @@ export function PetChatWindow() {
       offUi()
       offHeld()
       offAi()
+      offPrompt()
       offMcp()
       window.removeEventListener('keydown', onKeyDown)
       cancelChatAutoHide()
@@ -603,6 +615,14 @@ export function PetChatWindow() {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight
     }
   }, [messages, chatSending, activeToolStatus, liveSteps, streamingText])
+
+  // Auto-dispatch prompts forwarded from Send To / Command Palette / Selection Hook / toolbox://ask
+  useEffect(() => {
+    if (!pendingAutoPrompt || chatSending) return
+    const nextPrompt = pendingAutoPrompt
+    setPendingAutoPrompt(null)
+    void sendAiMessage(nextPrompt)
+  }, [pendingAutoPrompt, chatSending])
 
   const activeProfileId = config?.aiProfileId || globalDefaultAiId || null
   const activeProfile =
