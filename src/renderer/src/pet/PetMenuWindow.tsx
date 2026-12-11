@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { PET_SHADER_OPTIONS, resolveActivePetIdentity } from '@shared/pet-meta'
 import type {
   PetAnimState,
-  PetConfig,
   PetDanceId,
   PetExpressionId,
   PetSnapshot,
@@ -41,7 +41,9 @@ const QUICK_EXPR_OPTIONS: PetExpressionId[] = [
 
 export function PetMenuWindow() {
   const menuRef = useRef<HTMLDivElement | null>(null)
-  const [config, setConfig] = useState<PetConfig | null>(null)
+  const [snapshot, setSnapshot] = useState<PetSnapshot | null>(null)
+  const config = snapshot?.config ?? null
+  const identity = resolveActivePetIdentity(snapshot?.config, snapshot?.customModels)
   const [uiState, setUiState] = useState<PetUiState>({
     chatOpen: false,
     menuOpen: false,
@@ -59,7 +61,7 @@ export function PetMenuWindow() {
           window.toolbox.pet.getUiState()
         ])
         if (!alive) return
-        setConfig(snap.config)
+        setSnapshot(snap)
         setUiState(ui)
       } catch {
         // Ignore initial load error
@@ -67,7 +69,7 @@ export function PetMenuWindow() {
     })()
 
     const offState = window.toolbox.pet.onStateChange((snap: PetSnapshot) => {
-      setConfig(snap.config)
+      setSnapshot(snap)
     })
     const offUi = window.toolbox.pet.onUiStateChange((ui: PetUiState) => {
       setUiState(ui)
@@ -116,7 +118,7 @@ export function PetMenuWindow() {
             window.toolbox.pet.toggleChat()
           }}
         >
-          <span>💬 {uiState.chatOpen ? '收起聊天窗口' : '和曼波聊天'}</span>
+          <span>💬 {uiState.chatOpen ? '收起聊天窗口' : `和${identity.displayName}聊天`}</span>
           <span style={{ fontSize: 10, color: '#71717a' }}>双击</span>
         </button>
 
@@ -222,18 +224,34 @@ export function PetMenuWindow() {
           <span>{config?.lockedPosition ? '✓' : ''}</span>
         </button>
 
-        <button
-          type="button"
-          className="pet-menu-item"
-          onClick={() => {
-            const nextMode = config?.shaderMode === 'toon' ? 'standard' : 'toon'
-            void window.toolbox.pet.updateConfig({ shaderMode: nextMode })
-            closeMenu()
-          }}
-        >
-          <span>🎨 原神卡通着色</span>
-          <span>{config?.shaderMode === 'toon' ? '✓' : ''}</span>
-        </button>
+        <div className="pet-menu-section">切换着色风格</div>
+        <div className="pet-menu-pills">
+          {PET_SHADER_OPTIONS.map((sh) => (
+            <button
+              key={sh.id}
+              type="button"
+              className={`pet-mini-pill ${config?.shaderMode === sh.id ? 'active' : ''}`}
+              title={`${sh.label}：${sh.description}`}
+              onClick={() => {
+                void window.toolbox.pet.updateConfig({ shaderMode: sh.id })
+                closeMenu()
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-block',
+                  width: 7,
+                  height: 7,
+                  borderRadius: '999px',
+                  marginRight: 4,
+                  verticalAlign: 'middle',
+                  background: `linear-gradient(135deg, ${sh.swatch[0]}, ${sh.swatch[1]})`
+                }}
+              />
+              {sh.shortLabel}
+            </button>
+          ))}
+        </div>
 
         <button
           type="button"

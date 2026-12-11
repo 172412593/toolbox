@@ -5,7 +5,9 @@ import {
   computeNormalizedModelTransform,
   computeProceduralFallbackMotion,
   matchAnimationClipForState,
-  PET_TARGET_WORLD_HEIGHT
+  parsePetExpressionMaterialName,
+  PET_TARGET_WORLD_HEIGHT,
+  resolveMorphTargetWeight
 } from '../src/renderer/src/pet/models/glbModelAdapter.ts'
 import { PetModelDriverRegistry } from '../src/renderer/src/pet/models/modelDriverFactory.ts'
 
@@ -60,6 +62,8 @@ describe('glbModelAdapter', () => {
 
   it('classifies humanoid head and hand/wrist bones across conventions without false positives', () => {
     assert.equal(classifyHumanoidBoneRole('Head'), 'head')
+    assert.equal(classifyHumanoidBoneRole('neck.x'), 'neck')
+    assert.equal(classifyHumanoidBoneRole('mixamorig:Neck'), 'neck')
     assert.equal(classifyHumanoidBoneRole('mixamorigHead'), 'head')
     assert.equal(classifyHumanoidBoneRole('mixamorig:Head'), 'head')
     assert.equal(classifyHumanoidBoneRole('J_Bip_C_Head'), 'head')
@@ -94,6 +98,20 @@ describe('glbModelAdapter', () => {
     }
     assert.ok(jumpPeak.yOffset > idleA.yOffset)
     assert.notEqual(danceA.rotZ, 0)
+  })
+
+  it('parses embedded PetExpr_* carrier materials and maps morph targets for expressions & blinks', () => {
+    assert.equal(parsePetExpressionMaterialName('PetExpr_happy'), 'happy')
+    assert.equal(parsePetExpressionMaterialName('PetExpr_starry'), 'starry')
+    assert.equal(parsePetExpressionMaterialName('expr_sleepy'), 'sleepy')
+    assert.equal(parsePetExpressionMaterialName('Dafeiyu_Face_Body'), null)
+    assert.equal(parsePetExpressionMaterialName('PetExpr_unknown'), null)
+
+    assert.equal(resolveMorphTargetWeight('blink', 'normal', 1.0), 1.0)
+    assert.equal(resolveMorphTargetWeight('happy', 'happy', 0), 1.0)
+    assert.ok(resolveMorphTargetWeight('mouth_o', 'surprised', 0) > 0.5)
+    assert.equal(resolveMorphTargetWeight('blink', 'sleepy', 0), 1.0)
+    assert.equal(resolveMorphTargetWeight('happy', 'normal', 0), 0)
   })
 })
 

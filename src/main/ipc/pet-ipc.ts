@@ -19,6 +19,7 @@ import {
   deletePetCustomModel,
   dismissPetBubbleWindow,
   endPetDrag,
+  getActivePetDisplayName,
   getPetBubbleState,
   getPetSnapshot,
   getPetUiState,
@@ -164,7 +165,11 @@ export function registerPetIpc(): void {
   ipcMain.handle(
     'pet:preflightMcpTool',
     (_e, exposedName: string, args?: Record<string, unknown>) => {
-      return preflightInternalMcpTool(String(exposedName || ''), args || {}, '桌面宠物 (曼波)')
+      return preflightInternalMcpTool(
+        String(exposedName || ''),
+        args || {},
+        `桌面宠物 (${getActivePetDisplayName()})`
+      )
     }
   )
 
@@ -179,7 +184,7 @@ export function registerPetIpc(): void {
       return callInternalMcpTool(
         String(exposedName || ''),
         args || {},
-        '桌面宠物 (曼波)',
+        `桌面宠物 (${getActivePetDisplayName()})`,
         options?.skipDialogConfirm ? { skipDialogConfirm: true } : undefined
       )
     }

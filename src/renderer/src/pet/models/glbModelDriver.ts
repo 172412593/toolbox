@@ -6,12 +6,20 @@ import type {
   PetExpressionId,
   PetShaderMode
 } from '../../../../shared/types'
-import { createGenshinToonMaterial } from '../shaders/genshinToon'
+import {
+  applyShaderStyleToMaterial,
+  applyShaderStyleToOutline,
+  createGenshinToonMaterial,
+  isFaceMaterialName,
+  isStylizedShaderMode
+} from '../shaders/genshinToon'
 import {
   classifyHumanoidBoneRole,
   computeNormalizedModelTransform,
   computeProceduralFallbackMotion,
-  matchAnimationClipForState
+  matchAnimationClipForState,
+  parsePetExpressionMaterialName,
+  resolveMorphTargetWeight
 } from './glbModelAdapter'
 import type {
   CustomGlbDescriptor,
@@ -26,6 +34,83 @@ interface ManagedGlbMesh {
   originalMaterial: THREE.Material | THREE.Material[]
   toonMaterial: THREE.Material | THREE.Material[]
   outlineMesh: THREE.Mesh | null
+  isUnlitSource: boolean
+}
+
+interface FaceMaterialTarget {
+  originalMat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial
+  toonMat: THREE.Material
+  baseMap: THREE.Texture | null
+}
+
+const STATE_AUTO_EXPRESSION: Partial<Record<PetAnimState, PetExpressionId>> = {
+  sleep: 'sleepy',
+  thinking: 'thinking',
+  victory: 'happy',
+  jump: 'happy',
+  hurt: 'surprised',
+  wave: 'smile',
+  hold_file: 'starry'
+}
+
+const BLINKABLE_EXPRESSIONS = new Set<PetExpressionId>([
+  'normal',
+  'thinking',
+  'sad',
+  'surprised',
+  'starry',
+  'deadpan'
+])
+
+function isExpressionCarrierMesh(mesh: THREE.Mesh): boolean {
+  if (/^__petexpressions__/i.test(mesh.name || '')) return true
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+  return mats.length > 0 && mats.every((m) => Boolean(m && parsePetExpressionMaterialName(m.name)))
+}
+
+function isPrimaryFaceMaterial(matName: string, meshName: string): boolean {
+  const mn = String(matName || '').toLowerCase()
+  if (mn.includes('hand') || mn.includes('interior')) return false
+  return isFaceMaterialName(matName) || (isFaceMaterialName(meshName) && !mn.includes('body_hands'))
+}
+
+function applyCharacterSpaceLookDelta(
+  bone: THREE.Bone,
+  yawGroup: THREE.Object3D,
+  pitchRad: number,
+  yawRad: number,
+  rollRad: number,
+  scratch: {
+    yawWorldQ: THREE.Quaternion
+    yawWorldInvQ: THREE.Quaternion
+    boneWorldQ: THREE.Quaternion
+    parentWorldQ: THREE.Quaternion
+    boneInCharQ: THREE.Quaternion
+    parentInCharInvQ: THREE.Quaternion
+    lookQ: THREE.Quaternion
+    euler: THREE.Euler
+  }
+): void {
+  yawGroup.updateMatrixWorld(true)
+  yawGroup.getWorldQuaternion(scratch.yawWorldQ)
+  scratch.yawWorldInvQ.copy(scratch.yawWorldQ).invert()
+  bone.getWorldQuaternion(scratch.boneWorldQ)
+  if (bone.parent) {
+    bone.parent.getWorldQuaternion(scratch.parentWorldQ)
+  } else {
+    scratch.parentWorldQ.identity()
+  }
+
+  scratch.boneInCharQ.copy(scratch.yawWorldInvQ).multiply(scratch.boneWorldQ)
+  scratch.parentInCharInvQ.copy(scratch.yawWorldInvQ).multiply(scratch.parentWorldQ).invert()
+  scratch.euler.set(pitchRad, yawRad, rollRad, 'YXZ')
+  scratch.lookQ.setFromEuler(scratch.euler)
+
+  bone.quaternion
+    .copy(scratch.parentInCharInvQ)
+    .multiply(scratch.lookQ)
+    .multiply(scratch.boneInCharQ)
+    .normalize()
 }
 
 const ONE_SHOT_DURATIONS: Partial<Record<PetAnimState, number>> = {
@@ -47,16 +132,28 @@ const TEXTURE_KEYS = [
   'lightMap'
 ] as const
 
-function buildToonVariantForMaterial(orig: THREE.Material): THREE.Material {
+function isUnlitGlbMaterial(mat: THREE.Material | undefined | null): boolean {
+  return Boolean(mat && (mat as THREE.MeshBasicMaterial).isMeshBasicMaterial)
+}
+
+function buildToonVariantForMaterial(
+  orig: THREE.Material,
+  meshName: string,
+  shaderMode: PetShaderMode
+): THREE.Material {
   const rec = orig as THREE.MeshStandardMaterial
   const hasMap = Boolean(rec.map)
   const isTransparent = Boolean(rec.transparent) && (rec.opacity ?? 1) < 0.98
+  const isUnlitSource = isUnlitGlbMaterial(orig)
+  const isFace = isFaceMaterialName(orig.name) || isFaceMaterialName(meshName)
 
   if (hasMap && !isTransparent) {
     const mat = createGenshinToonMaterial(rec.map, {
       isOutline: false,
-      isFace: false,
-      isFacialOverlay: false
+      isFace,
+      isFacialOverlay: false,
+      isUnlitSource,
+      shaderMode
     })
     mat.name = orig.name
     return mat
@@ -75,6 +172,28 @@ function buildToonVariantForMaterial(orig: THREE.Material): THREE.Material {
   })
   toon.name = orig.name
   return toon
+}
+
+function syncToonMaterialUniforms(
+  mat: THREE.Material | THREE.Material[],
+  mode: PetShaderMode
+): void {
+  const list = Array.isArray(mat) ? mat : [mat]
+  for (const m of list) {
+    if ((m as THREE.ShaderMaterial).isShaderMaterial) {
+      applyShaderStyleToMaterial(m as THREE.ShaderMaterial, mode)
+    }
+  }
+}
+
+function syncToonMaterialTime(mat: THREE.Material | THREE.Material[], time: number): void {
+  const list = Array.isArray(mat) ? mat : [mat]
+  for (const m of list) {
+    const sm = m as THREE.ShaderMaterial
+    if (sm.isShaderMaterial && sm.uniforms?.uTime) {
+      sm.uniforms.uTime.value = time
+    }
+  }
 }
 
 function disposeMaterialAndTextures(
@@ -123,11 +242,31 @@ export class GlbModelDriver implements PetModelDriver {
   private hasDedicatedClipForState = false
 
   private headBone: THREE.Bone | null = null
+  private neckBone: THREE.Bone | null = null
   private wristLBone: THREE.Bone | null = null
   private wristRBone: THREE.Bone | null = null
   private headBindQuat = new THREE.Quaternion()
-  private headLookQuat = new THREE.Quaternion()
-  private headLookEuler = new THREE.Euler(0, 0, 0, 'YXZ')
+  private neckBindQuat = new THREE.Quaternion()
+  private lookScratch = {
+    yawWorldQ: new THREE.Quaternion(),
+    yawWorldInvQ: new THREE.Quaternion(),
+    boneWorldQ: new THREE.Quaternion(),
+    parentWorldQ: new THREE.Quaternion(),
+    boneInCharQ: new THREE.Quaternion(),
+    parentInCharInvQ: new THREE.Quaternion(),
+    lookQ: new THREE.Quaternion(),
+    euler: new THREE.Euler(0, 0, 0, 'YXZ')
+  }
+
+  // Facial expressions (embedded PetExpr_* textures + standard glTF morph targets + natural blink)
+  private expressionTextures = new Map<PetExpressionId, THREE.Texture>()
+  private faceTargets: FaceMaterialTarget[] = []
+  private morphMeshes: THREE.Mesh[] = []
+  private carrierMeshes: THREE.Mesh[] = []
+  private appliedVisualExpr: PetExpressionId | null = null
+  private blinkTimer = 0
+  private nextBlinkSec = 3.2
+  private blinkRemainingSec = 0
 
   private baseNormalizedScale = 1
   private userScale: number
@@ -136,6 +275,7 @@ export class GlbModelDriver implements PetModelDriver {
 
   private currentState: PetAnimState = 'idle'
   private currentExpression: PetExpressionId = 'normal'
+  private explicitExpression: PetExpressionId | null = null
   private expressionRemainingSec = 0
   private stateTime = 0
   private globalTime = 0
@@ -178,7 +318,54 @@ export class GlbModelDriver implements PetModelDriver {
     const model = gltf.scene
     model.updateMatrixWorld(true)
 
-    const box = new THREE.Box3().setFromObject(model)
+    const meshes: THREE.Mesh[] = []
+    model.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh
+        if (isExpressionCarrierMesh(m)) {
+          m.visible = false
+          m.frustumCulled = false
+          this.carrierMeshes.push(m)
+          const mats = Array.isArray(m.material) ? m.material : [m.material]
+          for (const mat of mats) {
+            if (!mat) continue
+            const exprId = parsePetExpressionMaterialName(mat.name)
+            const map = (mat as THREE.MeshStandardMaterial).map
+            if (exprId && map && !this.expressionTextures.has(exprId)) {
+              this.expressionTextures.set(exprId, map)
+            }
+          }
+        } else {
+          meshes.push(m)
+          if (m.morphTargetDictionary && m.morphTargetInfluences) {
+            this.morphMeshes.push(m)
+          }
+        }
+      }
+      if ((obj as THREE.Bone).isBone) {
+        const role = classifyHumanoidBoneRole(obj.name)
+        if (role === 'head' && !this.headBone) {
+          this.headBone = obj as THREE.Bone
+          this.headBindQuat.copy(obj.quaternion)
+        } else if (role === 'neck' && !this.neckBone) {
+          this.neckBone = obj as THREE.Bone
+          this.neckBindQuat.copy(obj.quaternion)
+        } else if (role === 'wristL' && !this.wristLBone) {
+          this.wristLBone = obj as THREE.Bone
+        } else if (role === 'wristR' && !this.wristRBone) {
+          this.wristRBone = obj as THREE.Bone
+        }
+      }
+    })
+
+    // Compute normalized bounding box strictly from visible character meshes (ignoring __PetExpressions__)
+    const box = new THREE.Box3()
+    for (const m of meshes) {
+      box.expandByObject(m)
+    }
+    if (box.isEmpty()) {
+      box.setFromObject(model)
+    }
     const size = new THREE.Vector3()
     const center = new THREE.Vector3()
     box.getSize(size)
@@ -190,32 +377,29 @@ export class GlbModelDriver implements PetModelDriver {
     this.yawGroup.add(model)
     this.applyScale()
 
-    const meshes: THREE.Mesh[] = []
-    model.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        meshes.push(obj as THREE.Mesh)
-      }
-      if ((obj as THREE.Bone).isBone) {
-        const role = classifyHumanoidBoneRole(obj.name)
-        if (role === 'head' && !this.headBone) {
-          this.headBone = obj as THREE.Bone
-          this.headBindQuat.copy(obj.quaternion)
-        } else if (role === 'wristL' && !this.wristLBone) {
-          this.wristLBone = obj as THREE.Bone
-        } else if (role === 'wristR' && !this.wristRBone) {
-          this.wristRBone = obj as THREE.Bone
-        }
-      }
-    })
-
     for (const mesh of meshes) {
       mesh.frustumCulled = false
       const originalMaterial = mesh.material
+      const origList = Array.isArray(originalMaterial) ? originalMaterial : [originalMaterial]
+      const isUnlitSource = origList.length > 0 && origList.every((m) => isUnlitGlbMaterial(m))
       const toonMaterial = Array.isArray(originalMaterial)
-        ? originalMaterial.map((m) => buildToonVariantForMaterial(m))
-        : buildToonVariantForMaterial(originalMaterial)
+        ? originalMaterial.map((m) => buildToonVariantForMaterial(m, mesh.name, this.shaderMode))
+        : buildToonVariantForMaterial(originalMaterial, mesh.name, this.shaderMode)
+      const toonList = Array.isArray(toonMaterial) ? toonMaterial : [toonMaterial]
 
-      const firstMat = Array.isArray(originalMaterial) ? originalMaterial[0] : originalMaterial
+      // Register face material slots for live texture-swap expressions
+      for (let i = 0; i < origList.length; i++) {
+        const om = origList[i] as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial
+        const tm = toonList[i]
+        if (om && tm && isPrimaryFaceMaterial(om.name, mesh.name) && om.map) {
+          this.faceTargets.push({ originalMat: om, toonMat: tm, baseMap: om.map })
+          if (!this.expressionTextures.has('normal')) {
+            this.expressionTextures.set('normal', om.map)
+          }
+        }
+      }
+
+      const firstMat = origList[0]
       const isTransparent = Boolean(
         firstMat && 'transparent' in firstMat && (firstMat as THREE.MeshStandardMaterial).transparent
       )
@@ -224,7 +408,14 @@ export class GlbModelDriver implements PetModelDriver {
       if (!isTransparent && mesh.parent) {
         const outlineMat = createGenshinToonMaterial(null, {
           isOutline: true,
-          outlineWidth: 0.0032 * this.userScale
+          outlineWidth: 0.0032 * this.userScale,
+          isUnlitSource,
+          shaderMode: this.shaderMode
+        })
+        const outlineVisible = applyShaderStyleToOutline(outlineMat, this.shaderMode, {
+          userScale: this.userScale,
+          baseWidth: 0.0032,
+          isUnlitSource
         })
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh && (mesh as THREE.SkinnedMesh).skeleton) {
           const sm = mesh as THREE.SkinnedMesh
@@ -240,17 +431,18 @@ export class GlbModelDriver implements PetModelDriver {
         outlineMesh.quaternion.copy(mesh.quaternion)
         outlineMesh.scale.copy(mesh.scale)
         outlineMesh.renderOrder = -1
-        outlineMesh.visible = this.shaderMode === 'toon'
+        outlineMesh.visible = outlineVisible
         mesh.parent.add(outlineMesh)
       }
 
-      mesh.material = this.shaderMode === 'toon' ? toonMaterial : originalMaterial
+      mesh.material = isStylizedShaderMode(this.shaderMode) ? toonMaterial : originalMaterial
 
       this.managedMeshes.push({
         mesh,
         originalMaterial,
         toonMaterial,
-        outlineMesh
+        outlineMesh,
+        isUnlitSource
       })
     }
 
@@ -305,9 +497,11 @@ export class GlbModelDriver implements PetModelDriver {
     for (const item of this.managedMeshes) {
       if (item.outlineMesh) {
         const mat = item.outlineMesh.material as THREE.ShaderMaterial
-        if (mat.uniforms?.uOutlineWidth) {
-          mat.uniforms.uOutlineWidth.value = 0.0032 * this.userScale
-        }
+        item.outlineMesh.visible = applyShaderStyleToOutline(mat, this.shaderMode, {
+          userScale: this.userScale,
+          baseWidth: 0.0032,
+          isUnlitSource: item.isUnlitSource
+        })
       }
     }
   }
@@ -324,43 +518,99 @@ export class GlbModelDriver implements PetModelDriver {
     if (this.expressionRemainingSec > 0) {
       this.expressionRemainingSec = Math.max(0, this.expressionRemainingSec - dt)
       if (this.expressionRemainingSec === 0) {
-        this.currentExpression = 'normal'
+        this.explicitExpression = null
       }
     }
+
+    // Resolve semantic active expression (explicit override > state auto expression > normal)
+    const activeExpr: PetExpressionId =
+      this.explicitExpression ?? STATE_AUTO_EXPRESSION[this.currentState] ?? 'normal'
+    this.currentExpression = activeExpr
+
+    // Natural auto-blinking when eyes are open
+    if (this.blinkRemainingSec > 0) {
+      this.blinkRemainingSec = Math.max(0, this.blinkRemainingSec - dt)
+    } else if (BLINKABLE_EXPRESSIONS.has(activeExpr)) {
+      this.blinkTimer += dt
+      if (this.blinkTimer >= this.nextBlinkSec) {
+        this.blinkTimer = 0
+        this.nextBlinkSec = 2.8 + Math.random() * 2.6
+        this.blinkRemainingSec = 0.13
+      }
+    } else {
+      this.blinkTimer = 0
+    }
+
+    const isBlinkingNow = this.blinkRemainingSec > 0 && BLINKABLE_EXPRESSIONS.has(activeExpr)
+    const visualExpr: PetExpressionId =
+      isBlinkingNow && this.expressionTextures.has('sleepy') ? 'sleepy' : activeExpr
+    this.applyFaceExpressionVisual(visualExpr, dt, isBlinkingNow ? 1 : 0)
 
     if (this.mixer) {
       this.mixer.update(dt)
     }
 
-    // Smooth cursor head tracking
-    const goalYaw = headFollowsCursor ? Math.max(-0.45, Math.min(0.45, this.targetHeadYaw)) : 0
-    const goalPitch = headFollowsCursor
-      ? Math.max(-0.28, Math.min(0.28, this.targetHeadPitch))
+    if (this.shaderMode === 'cyber-holo') {
+      for (const item of this.managedMeshes) {
+        syncToonMaterialTime(item.toonMaterial, this.globalTime)
+        if (item.outlineMesh) {
+          syncToonMaterialTime(item.outlineMesh.material, this.globalTime)
+        }
+      }
+    }
+
+    // Smooth character-space head & neck cursor tracking (never rotates torso/feet!)
+    const allowHeadFollow =
+      headFollowsCursor &&
+      this.currentState !== 'sleep' &&
+      this.currentState !== 'hurt' &&
+      this.currentState !== 'dance'
+    const goalYaw = allowHeadFollow ? Math.max(-0.48, Math.min(0.48, this.targetHeadYaw)) : 0
+    const goalPitch = allowHeadFollow
+      ? Math.max(-0.28, Math.min(0.32, this.targetHeadPitch))
       : 0
-    const lookLerp = 1 - Math.exp(-dt * 7.5)
+    const lookLerp = 1 - Math.exp(-dt * 8.0)
     this.smoothHeadYaw += (goalYaw - this.smoothHeadYaw) * lookLerp
     this.smoothHeadPitch += (goalPitch - this.smoothHeadPitch) * lookLerp
 
     if (this.headBone) {
       if (!this.mixer) {
+        if (this.neckBone) this.neckBone.quaternion.copy(this.neckBindQuat)
         this.headBone.quaternion.copy(this.headBindQuat)
       }
-      this.headLookEuler.set(this.smoothHeadPitch * 0.7, this.smoothHeadYaw * 0.8, 0, 'YXZ')
-      this.headLookQuat.setFromEuler(this.headLookEuler)
-      this.headBone.quaternion.multiply(this.headLookQuat).normalize()
+      if (Math.abs(this.smoothHeadYaw) > 0.001 || Math.abs(this.smoothHeadPitch) > 0.001) {
+        if (this.neckBone) {
+          applyCharacterSpaceLookDelta(
+            this.neckBone,
+            this.yawGroup,
+            this.smoothHeadPitch * 0.25,
+            this.smoothHeadYaw * 0.25,
+            0,
+            this.lookScratch
+          )
+        }
+        applyCharacterSpaceLookDelta(
+          this.headBone,
+          this.yawGroup,
+          this.smoothHeadPitch * 0.72,
+          this.smoothHeadYaw * 0.75,
+          -this.smoothHeadYaw * 0.1,
+          this.lookScratch
+        )
+      }
     }
 
-    // Procedural whole-body motion for unrigged/static GLBs or states without dedicated clips
+    // Procedural whole-body motion ONLY for unrigged/static GLBs or states without dedicated clips
     const useFullProcedural = !this.mixer || !this.hasDedicatedClipForState
     const proc = computeProceduralFallbackMotion(this.currentState, this.stateTime)
-    const blend = useFullProcedural ? 1.0 : 0.18
+    const blend = useFullProcedural ? 1.0 : 0.0
 
     const breathScaleY = 1 + (proc.scaleY - 1) * blend
     const breathScaleXZ = 1 + (proc.scaleXZ - 1) * blend
     this.motionGroup.scale.set(breathScaleXZ, breathScaleY, breathScaleXZ)
 
-    const fallbackHeadTiltX = !this.headBone ? this.smoothHeadPitch * 0.22 : 0
-    const fallbackHeadTiltY = !this.headBone ? this.smoothHeadYaw * 0.28 : 0
+    const fallbackHeadTiltX = !this.headBone && allowHeadFollow ? this.smoothHeadPitch * 0.22 : 0
+    const fallbackHeadTiltY = !this.headBone && allowHeadFollow ? this.smoothHeadYaw * 0.28 : 0
     this.motionGroup.rotation.set(
       proc.rotX * blend + fallbackHeadTiltX,
       proc.rotY * blend + fallbackHeadTiltY,
@@ -374,6 +624,53 @@ export class GlbModelDriver implements PetModelDriver {
     }
   }
 
+  private applyFaceExpressionVisual(
+    visualExpr: PetExpressionId,
+    dt: number,
+    blinkAmount: number
+  ): void {
+    // 1. Texture-swap expressions (instantaneous across all 6 shaders)
+    if (this.faceTargets.length > 0 && this.expressionTextures.size > 0 && this.appliedVisualExpr !== visualExpr) {
+      this.appliedVisualExpr = visualExpr
+      const targetTex =
+        this.expressionTextures.get(visualExpr) ??
+        (visualExpr === 'smile' ? this.expressionTextures.get('happy') : undefined) ??
+        this.expressionTextures.get('normal') ??
+        null
+      for (const ft of this.faceTargets) {
+        const nextMap = targetTex ?? ft.baseMap
+        if (ft.originalMat.map !== nextMap) {
+          ft.originalMat.map = nextMap
+          ft.originalMat.needsUpdate = true
+        }
+        const sm = ft.toonMat as THREE.ShaderMaterial
+        if (sm.isShaderMaterial && sm.uniforms?.uMap) {
+          sm.uniforms.uMap.value = nextMap
+          if (sm.uniforms.uHasMap) sm.uniforms.uHasMap.value = Boolean(nextMap)
+          if (sm.uniforms.uLinearMap) {
+            sm.uniforms.uLinearMap.value = Boolean(
+              nextMap && nextMap.colorSpace === THREE.SRGBColorSpace
+            )
+          }
+        }
+      }
+    }
+
+    // 2. Standard glTF morph target expressions & blinking
+    if (this.morphMeshes.length > 0) {
+      const morphLerp = 1 - Math.exp(-dt * 16)
+      for (const mesh of this.morphMeshes) {
+        const dict = mesh.morphTargetDictionary
+        const infl = mesh.morphTargetInfluences
+        if (!dict || !infl) continue
+        for (const [name, idx] of Object.entries(dict)) {
+          const target = resolveMorphTargetWeight(name, visualExpr, blinkAmount)
+          infl[idx] = infl[idx] + (target - infl[idx]) * morphLerp
+        }
+      }
+    }
+  }
+
   public setScale(userScale: number): void {
     this.userScale = userScale
     this.applyScale()
@@ -382,10 +679,17 @@ export class GlbModelDriver implements PetModelDriver {
   public setShaderMode(mode: PetShaderMode): void {
     if (this.shaderMode === mode) return
     this.shaderMode = mode
+    const stylized = isStylizedShaderMode(mode)
     for (const item of this.managedMeshes) {
-      item.mesh.material = mode === 'toon' ? item.toonMaterial : item.originalMaterial
+      syncToonMaterialUniforms(item.toonMaterial, mode)
+      item.mesh.material = stylized ? item.toonMaterial : item.originalMaterial
       if (item.outlineMesh) {
-        item.outlineMesh.visible = mode === 'toon'
+        const om = item.outlineMesh.material as THREE.ShaderMaterial
+        item.outlineMesh.visible = applyShaderStyleToOutline(om, mode, {
+          userScale: this.userScale,
+          baseWidth: 0.0032,
+          isUnlitSource: item.isUnlitSource
+        })
       }
     }
   }
@@ -411,12 +715,16 @@ export class GlbModelDriver implements PetModelDriver {
 
   public setExpression(expr: PetExpressionId | null, durationSec = 9.0): void {
     if (!expr) {
-      this.currentExpression = 'normal'
+      this.explicitExpression = null
+      this.currentExpression = STATE_AUTO_EXPRESSION[this.currentState] ?? 'normal'
       this.expressionRemainingSec = 0
+      this.appliedVisualExpr = null
       return
     }
+    this.explicitExpression = expr
     this.currentExpression = expr
     this.expressionRemainingSec = Math.max(0.5, durationSec)
+    this.appliedVisualExpr = null
   }
 
   public getExpression(): PetExpressionId {
@@ -438,7 +746,10 @@ export class GlbModelDriver implements PetModelDriver {
   }
 
   public forceBlink(): void {
-    // No Manbo UV atlas blinking on arbitrary GLB models
+    if (this.expressionTextures.has('sleepy') || this.morphMeshes.length > 0) {
+      this.blinkRemainingSec = 0.13
+      this.blinkTimer = 0
+    }
   }
 
   public getHeadWorldPosition(out: THREE.Vector3): boolean {
@@ -498,8 +809,30 @@ export class GlbModelDriver implements PetModelDriver {
       }
     }
 
+    for (const cm of this.carrierMeshes) {
+      const mats = Array.isArray(cm.material) ? cm.material : [cm.material]
+      for (const m of mats) {
+        if (m) disposeMaterialAndTextures(m, disposedMaterials, disposedTextures)
+      }
+      if (!disposedGeometries.has(cm.geometry)) {
+        disposedGeometries.add(cm.geometry)
+        cm.geometry.dispose()
+      }
+    }
+    for (const tex of this.expressionTextures.values()) {
+      if (!disposedTextures.has(tex)) {
+        disposedTextures.add(tex)
+        tex.dispose()
+      }
+    }
+
     this.managedMeshes = []
+    this.carrierMeshes = []
+    this.faceTargets = []
+    this.morphMeshes = []
+    this.expressionTextures.clear()
     this.headBone = null
+    this.neckBone = null
     this.wristLBone = null
     this.wristRBone = null
     this.root.clear()

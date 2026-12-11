@@ -6,6 +6,7 @@ import type {
   PetExpressionId,
   PetSnapshot
 } from '@shared/types'
+import { BUILTIN_PET_NAME, resolveActivePetIdentity } from '@shared/pet-meta'
 import { PET_DANCE_META } from './animations/manboDanceLoader'
 import { ManboEngine } from './manboEngine'
 import type { PetModelDescriptor } from './models'
@@ -26,14 +27,17 @@ function resolveModelDescriptor(snap: PetSnapshot): PetModelDescriptor {
   return { kind: 'builtin-manbo' }
 }
 
-const PAT_QUOTES = [
-  '曼波~ 主人找我有什么事呀？',
-  '嘿嘿，别戳啦，会痒的呢 ✨',
-  '今天也要元气满满地写代码哦！',
-  '双击我可以聊天，右键可以看我跳舞~',
-  '累了的话记得伸个懒腰喝口水呀 💧',
-  '曼波随时待命！需要我帮你想点子吗？'
-]
+function buildPatQuotes(petName: string): string[] {
+  const name = petName.trim() || BUILTIN_PET_NAME
+  return [
+    `${name}~ 主人找我有什么事呀？`,
+    '嘿嘿，别戳啦，会痒的呢 ✨',
+    '今天也要元气满满地写代码哦！',
+    '双击我可以聊天，右键可以看我跳舞~',
+    '累了的话记得伸个懒腰喝口水呀 💧',
+    `${name}随时待命！需要我帮你想点子吗？`
+  ]
+}
 
 export function PetApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -42,6 +46,10 @@ export function PetApp() {
   const [config, setConfig] = useState<PetConfig | null>(null)
   const configRef = useRef<PetConfig | null>(null)
   configRef.current = config
+
+  const [petName, setPetName] = useState<string>(BUILTIN_PET_NAME)
+  const petNameRef = useRef<string>(BUILTIN_PET_NAME)
+  petNameRef.current = petName
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -146,6 +154,7 @@ export function PetApp() {
         const snap = await window.toolbox.pet.getSnapshot()
         if (!alive) return
         setConfig(snap.config)
+        setPetName(resolveActivePetIdentity(snap.config, snap.customModels).displayName)
         await engine.init({
           scale: snap.config.scale,
           shaderMode: snap.config.shaderMode,
@@ -166,6 +175,7 @@ export function PetApp() {
 
     const offState = window.toolbox.pet.onStateChange((snap: PetSnapshot) => {
       setConfig(snap.config)
+      setPetName(resolveActivePetIdentity(snap.config, snap.customModels).displayName)
       applySnapshotToEngine(snap)
     })
 
@@ -318,10 +328,12 @@ export function PetApp() {
             const reactions: PetAnimState[] = ['wave', 'victory', 'jump']
             const picked = reactions[Math.floor(Math.random() * reactions.length)]
             engine.setAnimation(picked, { loop: false, duration: 2.2 })
-            const quote = PAT_QUOTES[Math.floor(Math.random() * PAT_QUOTES.length)]
+            const quotes = buildPatQuotes(petNameRef.current)
+            const quote = quotes[Math.floor(Math.random() * quotes.length)]
             window.toolbox.pet.showBubble(quote, 4500)
           } else {
-            const quote = PAT_QUOTES[Math.floor(Math.random() * PAT_QUOTES.length)]
+            const quotes = buildPatQuotes(petNameRef.current)
+            const quote = quotes[Math.floor(Math.random() * quotes.length)]
             window.toolbox.pet.showBubble(quote, 4000)
           }
         }, 230)
@@ -498,13 +510,13 @@ export function PetApp() {
 
       {dragOverFile && (
         <div className="pet-drop-overlay">
-          <div className="pet-drop-pill">🙌 松开鼠标，曼波接着！</div>
+          <div className="pet-drop-pill">🙌 松开鼠标，{petName}接着！</div>
         </div>
       )}
 
       {loading && (
         <div className="pet-loading-pill" data-pet-interactive="true">
-          曼波加载中...
+          {petName}加载中...
         </div>
       )}
 

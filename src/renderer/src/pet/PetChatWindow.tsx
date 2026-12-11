@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  BUILTIN_PET_NAME,
+  buildPetWelcomeMessage,
+  resolveActivePetIdentity
+} from '@shared/pet-meta'
 import type {
   AiProfilePublic,
   AiToolCall,
@@ -7,6 +12,7 @@ import type {
   PetAnimState,
   PetChatHistoryItem,
   PetConfig,
+  PetCustomModelEntry,
   PetDanceId,
   PetDroppedFileInfo,
   PetExpressionId,
@@ -80,39 +86,41 @@ const ANIM_LABELS: Record<PetAnimState, string> = {
   hold_file: '捧文件'
 }
 
-const PET_REACTION_TOOL: AiToolDefinition = {
-  name: 'perform_pet_reaction',
-  description:
-    '切换桌面宠物曼波（Manbo）的 3D 面部表情、肢体动作或舞蹈，让回复充满生动的情绪与肢体表演。每次回复可根据语境自然调用一次。',
-  parameters: {
-    type: 'object',
-    properties: {
-      expression: {
-        type: 'string',
-        enum: PET_EXPRESSION_LIST.map((e) => e.id),
-        description:
-          '面部表情：normal(元气自然)、smile(温柔微笑)、happy(开心眯眼笑^^)、starry(金色星星眼)、shy(害羞紧闭笑><)、surprised(惊讶白圆眼OO)、sleepy(困倦闭眼)、thinking(专注思考)、smug(得意调皮)、sad(委屈难过)、cry(泪汪汪TT)、dizzy(蚊香晕眼@@)、deadpan(无语盯--)'
+function buildPetReactionTool(petName: string): AiToolDefinition {
+  const cleanName = petName.trim() || BUILTIN_PET_NAME
+  return {
+    name: 'perform_pet_reaction',
+    description: `切换桌面宠物「${cleanName}」的 3D 面部表情、肢体动作或舞蹈，让回复充满生动的情绪与肢体表演。每次回复可根据语境自然调用一次。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        expression: {
+          type: 'string',
+          enum: PET_EXPRESSION_LIST.map((e) => e.id),
+          description:
+            '面部表情：normal(元气自然)、smile(温柔微笑)、happy(开心眯眼笑^^)、starry(金色星星眼)、shy(害羞紧闭笑><)、surprised(惊讶白圆眼OO)、sleepy(困倦闭眼)、thinking(专注思考)、smug(得意调皮)、sad(委屈难过)、cry(泪汪汪TT)、dizzy(蚊香晕眼@@)、deadpan(无语盯--)'
+        },
+        animation: {
+          type: 'string',
+          enum: ['idle', 'wave', 'jump', 'sit', 'dance', 'victory', 'sleep', 'thinking', 'talking', 'hurt'],
+          description: '可选：要配合表演的肢体动作（不指定时说话会自动播放 talking 口型动作）'
+        },
+        dance: {
+          type: 'string',
+          enum: ['procedural', 'shakeit', 'mmd1', 'robot', 'walk'],
+          description: '仅当 animation=dance 时可选指定舞曲（procedural 为 Q 版专编活力偶像舞）'
+        },
+        durationSeconds: {
+          type: 'number',
+          description: '表情保持秒数，默认 9 秒（范围 4~20）'
+        },
+        reply: {
+          type: 'string',
+          description: '可选：如需单轮同时给出回复台词，可填入简短可爱的回复文本'
+        }
       },
-      animation: {
-        type: 'string',
-        enum: ['idle', 'wave', 'jump', 'sit', 'dance', 'victory', 'sleep', 'thinking', 'talking', 'hurt'],
-        description: '可选：要配合表演的肢体动作（不指定时说话会自动播放 talking 口型动作）'
-      },
-      dance: {
-        type: 'string',
-        enum: ['procedural', 'shakeit', 'mmd1', 'robot', 'walk'],
-        description: '仅当 animation=dance 时可选指定舞曲（procedural 为 Q 版专编曼波偶像舞）'
-      },
-      durationSeconds: {
-        type: 'number',
-        description: '表情保持秒数，默认 9 秒（范围 4~20）'
-      },
-      reply: {
-        type: 'string',
-        description: '可选：如需单轮同时给出回复台词，可填入简短可爱的回复文本'
-      }
-    },
-    required: ['expression']
+      required: ['expression']
+    }
   }
 }
 
@@ -220,8 +228,17 @@ export function PetChatWindow() {
   const chatInputRef = useRef<HTMLInputElement | null>(null)
 
   const [config, setConfig] = useState<PetConfig | null>(null)
+  const [customModels, setCustomModels] = useState<PetCustomModelEntry[]>([])
   const configRef = useRef<PetConfig | null>(null)
   configRef.current = config
+
+  const petIdentity = useMemo(
+    () => resolveActivePetIdentity(config, customModels),
+    [config, customModels]
+  )
+  const petName = petIdentity.displayName
+  const petNameRef = useRef(petName)
+  petNameRef.current = petName
 
   const [chatOpen, setChatOpen] = useState(false)
   const chatOpenRef = useRef(false)
@@ -260,9 +277,22 @@ export function PetChatWindow() {
     {
       id: 'welcome',
       role: 'assistant',
-      content: '主人好呀！我是曼波~ 可以聊天、跳支舞，也可以直接把任务或文件交给我自动调工具完成哦 ✨'
+      content: buildPetWelcomeMessage(BUILTIN_PET_NAME)
     }
   ])
+
+  // Keep the untouched initial welcome greeting synchronized with the active pet's name
+  useEffect(() => {
+    setMessages((prev) => {
+      if (prev.length === 1 && prev[0].id === 'welcome') {
+        const nextGreeting = buildPetWelcomeMessage(petName)
+        if (prev[0].content !== nextGreeting) {
+          return [{ ...prev[0], content: nextGreeting }]
+        }
+      }
+      return prev
+    })
+  }, [petName])
   const [aiProfiles, setAiProfiles] = useState<AiProfilePublic[]>([])
   const [globalDefaultAiId, setGlobalDefaultAiId] = useState<string | null>(null)
   const [mcpTools, setMcpTools] = useState<McpExposedToolInfo[]>([])
@@ -425,6 +455,7 @@ export function PetChatWindow() {
         ])
         if (!alive) return
         setConfig(snap.config)
+        setCustomModels(snap.customModels || [])
         setChatOpen(ui.chatOpen)
         setHeldFiles(ui.heldFiles || [])
       } catch {
@@ -437,6 +468,7 @@ export function PetChatWindow() {
 
     const offState = window.toolbox.pet.onStateChange((snap: PetSnapshot) => {
       setConfig(snap.config)
+      setCustomModels(snap.customModels || [])
     })
     const offUi = window.toolbox.pet.onUiStateChange((ui) => {
       setChatOpen(ui.chatOpen)
@@ -717,7 +749,7 @@ export function PetChatWindow() {
         {
           id: `e_${Date.now()}`,
           role: 'error',
-          content: '尚未配置全局 AI 接口，请点击右上角「配置 AI」添加模型后即可和曼波对话~'
+          content: `尚未配置全局 AI 接口，请点击右上角「配置 AI」添加模型后即可和${petNameRef.current}对话~`
         }
       ])
       if (hintedAnim && currentHeld.length === 0) {
@@ -757,8 +789,7 @@ export function PetChatWindow() {
           memorySummary: m.memorySummary
         }))
 
-      const baseSystemPrompt =
-        config?.aiSystemPrompt || '你是曼波（Manbo），一只可爱的 3D 桌面宠物小助手，回答简短活泼。'
+      const baseSystemPrompt = petIdentity.systemPrompt
 
       const testOverrides = (
         window as unknown as { __MANBO_HARNESS_OPTS__?: { waitTickMs?: number; maxSteps?: number } }
@@ -770,11 +801,12 @@ export function PetChatWindow() {
           heldFiles: currentHeld,
           history: historyForHarness,
           baseSystemPrompt,
+          petName: petIdentity.displayName,
           profileId: config?.aiProfileId || undefined,
           temperature: config?.aiTemperature ?? 0.75,
           maxHistory: maxHist,
           mcpEnabled: allowMcp,
-          petReactionTool: PET_REACTION_TOOL,
+          petReactionTool: buildPetReactionTool(petIdentity.displayName),
           signal: controller.signal,
           waitTickMs: testOverrides?.waitTickMs,
           maxSteps: testOverrides?.maxSteps
@@ -799,7 +831,7 @@ export function PetChatWindow() {
         runRes.badges.length > 0 ? runRes.badges.join(' · ') : undefined
 
       if (runRes.ok && (runRes.reply || reactionBadge || runRes.steps.length > 0)) {
-        const finalText = runRes.reply || '（曼波已经帮你处理好啦 ✨）'
+        const finalText = runRes.reply || `（${petNameRef.current}已经帮你处理好啦 ✨）`
         setMessages((prev) => [
           ...prev,
           {
@@ -914,7 +946,7 @@ export function PetChatWindow() {
       >
         <header className="pet-chat-head">
           <div className="pet-chat-title">
-            <span>✨ 曼波</span>
+            <span>✨ {petName}</span>
             <span
               className="pet-chat-badge"
               title={activeProfile ? `${activeProfile.name} (${activeProfile.model})` : '未配置全局 AI'}
@@ -971,14 +1003,18 @@ export function PetChatWindow() {
               type="button"
               className="pet-icon-btn"
               title="清空对话"
-              onClick={() => {
-                abortCurrentRun()
-                setStreamingText('')
-                void window.toolbox.pet.clearChatHistory()
-                setMessages([
-                  { id: 'reset', role: 'assistant', content: '好呀，我们重新开始聊吧~' }
-                ])
-              }}
+                onClick={() => {
+                  abortCurrentRun()
+                  setStreamingText('')
+                  void window.toolbox.pet.clearChatHistory()
+                  setMessages([
+                    {
+                      id: 'welcome',
+                      role: 'assistant',
+                      content: buildPetWelcomeMessage(petNameRef.current)
+                    }
+                  ])
+                }}
             >
               清空
             </button>
@@ -1101,7 +1137,7 @@ export function PetChatWindow() {
               <button
                 type="button"
                 className="pet-held-release"
-                title="让曼波放下手中的文件"
+                title={`让${petName}放下手中的文件`}
                 onClick={releaseHeldFiles}
               >
                 放下
@@ -1139,9 +1175,9 @@ export function PetChatWindow() {
             onChange={(e) => setChatInput(e.target.value)}
             placeholder={
               heldFiles.length > 0
-                ? '告诉曼波怎么处理手中的文件… (Enter 发送)'
+                ? `告诉${petName}怎么处理手中的文件… (Enter 发送)`
                 : activeProfile
-                  ? '和曼波说点什么… (Enter 发送)'
+                  ? `和${petName}说点什么… (Enter 发送)`
                   : '请先点击上方配置全局 AI 模型'
             }
             disabled={chatSending}

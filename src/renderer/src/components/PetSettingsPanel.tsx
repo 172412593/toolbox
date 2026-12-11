@@ -20,13 +20,19 @@ import type {
   PetCustomModelEntry,
   PetDanceId,
   PetExpressionId,
-  PetShaderMode,
+  PetPersonaOverride,
   PetSnapshot
 } from '@shared/types'
+import {
+  buildDefaultPetSystemPrompt,
+  normalizePetPersonasMap,
+  PET_SHADER_OPTIONS,
+  resolveActivePetIdentity
+} from '@shared/pet-meta'
 import { cn } from '../lib/cn'
 import { PetMarketModal } from './PetMarketModal'
 import { PetModelLibraryCard } from './PetModelLibraryCard'
-import { Button, Card, DropdownSelect, Input, SegmentedControl, ToggleSwitch } from './ui'
+import { Button, Card, DropdownSelect, Input, ToggleSwitch } from './ui'
 
 interface PetSettingsPanelProps {
   snapshot: PetSnapshot | null
@@ -35,9 +41,6 @@ interface PetSettingsPanelProps {
   onOpenAiSettings: () => void
   onOpenMcpSettings: () => void
 }
-
-const DEFAULT_PROMPT =
-  '你是曼波（Manbo），一只住在用户电脑桌面上的元气可爱 3D 赛马娘桌宠小助手。性格活泼温暖、略带小俏皮，回答简洁有趣（尽量控制在 2~4 句话以内），偶尔带一点可爱的语气词，帮主人解闷、解答问题或提醒休息。'
 
 const ANIM_ACTIONS: { id: PetAnimState; label: string }[] = [
   { id: 'idle', label: '待机呼吸' },
@@ -82,8 +85,15 @@ export function PetSettingsPanel({
   onOpenMcpSettings
 }: PetSettingsPanelProps) {
   const cfg = snapshot?.config ?? null
+  const customModels = snapshot?.customModels ?? []
+  const petIdentity = useMemo(
+    () => resolveActivePetIdentity(cfg, customModels),
+    [cfg, customModels]
+  )
+  const activePersonaOverride = cfg?.petPersonas?.[petIdentity.modelKey]
 
-  const [promptDraft, setPromptDraft] = useState(cfg?.aiSystemPrompt ?? DEFAULT_PROMPT)
+  const [customNameDraft, setCustomNameDraft] = useState(activePersonaOverride?.customName ?? '')
+  const [promptDraft, setPromptDraft] = useState(petIdentity.systemPrompt)
   const [reminderMsgDraft, setReminderMsgDraft] = useState(
     cfg?.reminderMessage ?? '休息一下、喝口水啦~'
   )
@@ -104,10 +114,17 @@ export function PetSettingsPanel({
 
   useEffect(() => {
     if (!cfg) return
-    setPromptDraft(cfg.aiSystemPrompt)
+    setCustomNameDraft(cfg.petPersonas?.[petIdentity.modelKey]?.customName ?? '')
+    setPromptDraft(petIdentity.systemPrompt)
     setReminderMsgDraft(cfg.reminderMessage)
     setReminderMinDraft(String(cfg.reminderIntervalMinutes))
-  }, [cfg?.aiSystemPrompt, cfg?.reminderMessage, cfg?.reminderIntervalMinutes])
+  }, [
+    cfg?.reminderMessage,
+    cfg?.reminderIntervalMinutes,
+    petIdentity.modelKey,
+    petIdentity.systemPrompt,
+    activePersonaOverride?.customName
+  ])
 
   const flashTip = (msg: string) => {
     setTip(msg)
@@ -134,13 +151,68 @@ export function PetSettingsPanel({
     if (toastMsg) flashTip(toastMsg)
   }
 
+  const handleCustomNameChange = (nextRaw: string) => {
+    const prevEffectiveName = customNameDraft.trim() || petIdentity.modelName
+    const prevAutoPrompt = buildDefaultPetSystemPrompt(
+      prevEffectiveName,
+      petIdentity.isBuiltin && !customNameDraft.trim()
+    )
+    setCustomNameDraft(nextRaw)
+    // If prompt is still matching the auto-generated template, keep it synchronized live!
+    if (promptDraft.trim() === prevAutoPrompt.trim() || !promptDraft.trim()) {
+      const nextEffectiveName = nextRaw.trim() || petIdentity.modelName
+      setPromptDraft(
+        buildDefaultPetSystemPrompt(nextEffectiveName, petIdentity.isBuiltin && !nextRaw.trim())
+      )
+    }
+  }
+
   const handleSaveAiSettings = async () => {
+    if (!cfg) return
     setSavingPrompt(true)
     try {
-      await window.toolbox.pet.updateConfig({
-        aiSystemPrompt: promptDraft.trim() || DEFAULT_PROMPT
-      })
-      flashTip('已保存曼波 AI 人设配置')
+      const cleanName = customNameDraft.trim().slice(0, 40)
+      const effectiveName = cleanName || petIdentity.modelName
+      const autoPromptForName = buildDefaultPetSystemPrompt(
+        effectiveName,
+        petIdentity.isBuiltin && !cleanName
+      )
+      const cleanPrompt = promptDraft.trim().slice(0, 2000)
+
+      const nextPersonas: Record<string, PetPersonaOverride> = normalizePetPersonasMap(
+        cfg.petPersonas
+      )
+      const entry: PetPersonaOverride = {}
+      if (cleanName && cleanName !== petIdentity.modelName) {
+        entry.customName = cleanName
+      }
+      if (cleanPrompt && cleanPrompt !== autoPromptForName) {
+        entry.customSystemPrompt = cleanPrompt
+      }
+
+      if (entry.customName || entry.customSystemPrompt) {
+        nextPersonas[petIdentity.modelKey] = entry
+      } else {
+        delete nextPersonas[petIdentity.modelKey]
+      }
+
+      await window.toolbox.pet.updateConfig({ petPersonas: nextPersonas })
+      flashTip(`已保存「${effectiveName}」AI 人设配置`)
+    } finally {
+      setSavingPrompt(false)
+    }
+  }
+
+  const handleResetPersonaToDefault = async () => {
+    if (!cfg) return
+    setSavingPrompt(true)
+    try {
+      const nextPersonas = normalizePetPersonasMap(cfg.petPersonas)
+      delete nextPersonas[petIdentity.modelKey]
+      await window.toolbox.pet.updateConfig({ petPersonas: nextPersonas })
+      setCustomNameDraft('')
+      setPromptDraft(buildDefaultPetSystemPrompt(petIdentity.modelName, petIdentity.isBuiltin))
+      flashTip(`已恢复跟随宠物「${petIdentity.modelName}」默认人设`)
     } finally {
       setSavingPrompt(false)
     }
@@ -200,7 +272,7 @@ export function PetSettingsPanel({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-[15px] font-semibold text-[var(--text-1)]">
-                  3D 桌面宠物 · 曼波 (Three.js)
+                  3D 桌面宠物 · {petIdentity.displayName} (Three.js)
                 </h2>
                 <span
                   className={cn(
@@ -217,8 +289,8 @@ export function PetSettingsPanel({
                 )}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-2)]">
-                移植自 manbo-pet 的 WebGL / Three.js 3D 桌宠：支持原神卡通描边、13 套原画表情、多种舞蹈、双击 AI
-                对话、调用系统内部 MCP 工具，并支持直接拖拽本地文件给曼波双手捧住处理。
+                WebGL / Three.js 3D 桌宠：支持 6 种可选着色风格、自定义 GLB 模型与宠物市场、双击 AI
+                对话、调用系统内部 MCP 工具，并支持直接拖拽本地文件给「{petIdentity.displayName}」双手捧住处理。
               </p>
             </div>
           </div>
@@ -234,7 +306,10 @@ export function PetSettingsPanel({
             <ToggleSwitch
               checked={cfg.enabled}
               onChange={(checked) =>
-                void patchConfig({ enabled: checked }, checked ? '曼波已出现在桌面右下角' : '已隐藏桌面宠物')
+                void patchConfig(
+                  { enabled: checked },
+                  checked ? `${petIdentity.displayName}已出现在桌面右下角` : '已隐藏桌面宠物'
+                )
               }
             />
           </div>
@@ -249,7 +324,7 @@ export function PetSettingsPanel({
               onClick={() => void window.toolbox.pet.sendCommand({ type: 'toggle-chat' })}
             >
               <MessageCircle className="h-3 w-3" />
-              打开曼波聊天
+              打开{petIdentity.displayName}聊天
             </Button>
             <Button
               size="xs"
@@ -282,7 +357,9 @@ export function PetSettingsPanel({
               size="xs"
               variant="ghost"
               onClick={() =>
-                void window.toolbox.pet.resetPosition().then(() => flashTip('已将曼波召回屏幕右下角'))
+                void window.toolbox.pet
+                  .resetPosition()
+                  .then(() => flashTip(`已将${petIdentity.displayName}召回屏幕右下角`))
               }
             >
               <LocateFixed className="h-3 w-3" />
@@ -315,7 +392,7 @@ export function PetSettingsPanel({
                 AI 对话引擎（复用 ToolBox 全局 AI 配置）
               </h3>
               <p className="text-[11px] text-[var(--text-3)]">
-                直接选用「设置 → AI 配置」里的任意模型 API，聊天支持大模型通过 tool_call 自动切换曼波的表情与动作
+                直接选用「设置 → AI 配置」里的任意模型 API，聊天支持大模型通过 tool_call 自动切换{petIdentity.displayName}的表情与动作
               </p>
             </div>
           </div>
@@ -326,7 +403,7 @@ export function PetSettingsPanel({
 
         {enabledProfiles.length === 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-500">
-            <span>当前尚未配置全局 AI 接口，配置完成后双击曼波即可直接聊天对话。</span>
+            <span>当前尚未配置全局 AI 接口，配置完成后双击{petIdentity.displayName}即可直接聊天对话。</span>
             <Button size="xs" variant="primary" onClick={onOpenAiSettings}>
               立即添加 AI 配置
             </Button>
@@ -343,7 +420,7 @@ export function PetSettingsPanel({
               onChange={(val) =>
                 void patchConfig(
                   { aiProfileId: val === '__global_default__' ? null : val },
-                  '已切换曼波使用的 AI 模型'
+                  `已切换${petIdentity.displayName}使用的 AI 模型`
                 )
               }
               options={aiDropdownOptions}
@@ -386,36 +463,79 @@ export function PetSettingsPanel({
           </div>
         </div>
 
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <label className="text-[11px] font-medium text-[var(--text-2)]">
-              曼波人设提示词（System Prompt）
-            </label>
+        <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-2)]/35 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[var(--text-1)]">
+                当前宠物 AI 人设（{petIdentity.displayName}）
+              </span>
+              <span
+                className={cn(
+                  'rounded-full px-2 py-0.5 font-mono text-[10px]',
+                  petIdentity.isCustomName || petIdentity.isCustomPrompt
+                    ? 'bg-amber-500/15 text-amber-500'
+                    : 'bg-emerald-500/15 text-emerald-500'
+                )}
+              >
+                {petIdentity.isCustomName || petIdentity.isCustomPrompt
+                  ? '已为当前宠物自定义'
+                  : `自动跟随宠物名称：${petIdentity.modelName}`}
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => setPromptDraft(DEFAULT_PROMPT)}
-              className="flex items-center gap-1 text-[11px] text-[var(--text-3)] hover:text-[var(--text-1)] cursor-pointer"
+              disabled={savingPrompt || (!petIdentity.isCustomName && !petIdentity.isCustomPrompt && !customNameDraft.trim() && promptDraft.trim() === petIdentity.defaultSystemPrompt.trim())}
+              onClick={() => void handleResetPersonaToDefault()}
+              className="flex items-center gap-1 text-[11px] text-[var(--text-3)] hover:text-[var(--text-1)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
             >
               <RotateCcw className="h-3 w-3" />
-              恢复默认人设
+              恢复跟随当前宠物默认
             </button>
           </div>
-          <textarea
-            rows={3}
-            value={promptDraft}
-            onChange={(e) => setPromptDraft(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--text-1)] outline-none focus:border-[var(--border-strong)]"
-            placeholder="自定义曼波的语气、称呼与回复风格..."
-          />
-          <div className="mt-2 flex justify-end">
-            <Button
-              size="xs"
-              variant="primary"
-              disabled={savingPrompt || promptDraft.trim() === cfg.aiSystemPrompt.trim()}
-              onClick={() => void handleSaveAiSettings()}
-            >
-              保存人设提示词
-            </Button>
+
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-2)]">
+                AI 称呼 / 昵称（可自定义）
+              </label>
+              <Input
+                value={customNameDraft}
+                onChange={(e) => handleCustomNameChange(e.target.value)}
+                placeholder={`默认跟随：${petIdentity.modelName}`}
+              />
+            </div>
+            <div className="md:col-span-2 flex items-end">
+              <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
+                切换桌宠模型后，对话标题、气泡称呼与默认 AI 设定会自动跟随新宠物名称；你也可以为每只宠物分别自定义专属称呼与人设，互不覆盖。
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[var(--text-2)]">
+              人设提示词（System Prompt）
+            </label>
+            <textarea
+              rows={3}
+              value={promptDraft}
+              onChange={(e) => setPromptDraft(e.target.value)}
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--text-1)] outline-none focus:border-[var(--border-strong)]"
+              placeholder={`自定义「${petIdentity.displayName}」的语气、称呼与回复风格...`}
+            />
+            <div className="mt-2 flex justify-end">
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={
+                  savingPrompt ||
+                  (customNameDraft.trim() === (activePersonaOverride?.customName ?? '') &&
+                    promptDraft.trim() === petIdentity.systemPrompt.trim())
+                }
+                onClick={() => void handleSaveAiSettings()}
+              >
+                保存当前宠物人设
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -436,7 +556,7 @@ export function PetSettingsPanel({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-[var(--text-1)]">
-                    允许曼波调用 ToolBox 内部 MCP 工具
+                    允许{petIdentity.displayName}调用 ToolBox 内部 MCP 工具
                   </span>
                   <span
                     className={cn(
@@ -450,7 +570,7 @@ export function PetSettingsPanel({
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-3)]">
-                  开启后曼波聊天可直接调用「设置 → MCP 服务」中已勾选放行的插件工具（内部直连，无需开启外部 HTTP 监听）。把本地文件直接拖给曼波，她会双手捧住文件并主动询问如何处理。
+                  开启后{petIdentity.displayName}聊天可直接调用「设置 → MCP 服务」中已勾选放行的插件工具（内部直连，无需开启外部 HTTP 监听）。把本地文件直接拖给{petIdentity.displayName}，她会双手捧住文件并主动询问如何处理。
                 </p>
               </div>
             </div>
@@ -464,7 +584,9 @@ export function PetSettingsPanel({
                 onChange={(checked) =>
                   void patchConfig(
                     { mcpEnabled: checked },
-                    checked ? '已允许曼波调用内部 MCP 工具' : '已关闭曼波内部 MCP 调用'
+                    checked
+                      ? `已允许${petIdentity.displayName}调用内部 MCP 工具`
+                      : `已关闭${petIdentity.displayName}内部 MCP 调用`
                   )
                 }
               />
@@ -481,21 +603,55 @@ export function PetSettingsPanel({
             <h3 className="text-[13px] font-semibold text-[var(--text-1)]">3D 渲染与舞蹈动作</h3>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-xs font-medium text-[var(--text-1)]">着色器渲染风格</div>
-              <div className="text-[11px] text-[var(--text-3)]">
-                原神风三段卡通着色含描边与边缘光，或切换标准柔光
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">着色器渲染风格</div>
+                <div className="text-[11px] text-[var(--text-3)]">
+                  实时切换 6 套风格，手绘无光照 `.glb` 自动保留纯净平涂，避免头发塑料反光
+                </div>
               </div>
             </div>
-            <SegmentedControl<PetShaderMode>
-              value={cfg.shaderMode}
-              onChange={(val) => void patchConfig({ shaderMode: val })}
-              options={[
-                { value: 'toon', label: '原神卡通' },
-                { value: 'standard', label: '标准柔光' }
-              ]}
-            />
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {PET_SHADER_OPTIONS.map((opt) => {
+                const active = cfg.shaderMode === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      void patchConfig({ shaderMode: opt.id }, `已切换着色器：${opt.label}`)
+                    }
+                    className={cn(
+                      'group flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-all cursor-pointer',
+                      active
+                        ? 'border-amber-500/70 bg-amber-500/12 shadow-xs'
+                        : 'border-[var(--border-hairline)] bg-[var(--code-bg)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)]/70'
+                    )}
+                  >
+                    <div className="flex w-full items-center gap-1.5">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                        style={{
+                          background: `linear-gradient(135deg, ${opt.swatch[0]}, ${opt.swatch[1]})`
+                        }}
+                      />
+                      <span className="truncate text-[11.5px] font-semibold text-[var(--text-1)]">
+                        {opt.label}
+                      </span>
+                      {active && (
+                        <span className="ml-auto rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono text-[9.5px] text-amber-500">
+                          当前
+                        </span>
+                      )}
+                    </div>
+                    <p className="line-clamp-2 text-[10px] leading-snug text-[var(--text-3)]">
+                      {opt.description}
+                    </p>
+                  </button>
+                )
+              })}
+            </div>
           </div>
 
           <div>
@@ -617,7 +773,7 @@ export function PetSettingsPanel({
               <div>
                 <div className="text-xs font-medium text-[var(--text-1)]">头部跟随鼠标</div>
                 <div className="text-[11px] text-[var(--text-3)]">
-                  曼波视线会自然平滑地追踪屏幕光标移动
+                  {petIdentity.displayName}视线会自然平滑地追踪屏幕光标移动
                 </div>
               </div>
               <ToggleSwitch
@@ -660,7 +816,7 @@ export function PetSettingsPanel({
                 <div>
                   <div className="text-xs font-medium text-[var(--text-1)]">定时休息 / 喝水提醒</div>
                   <div className="text-[11px] text-[var(--text-3)]">
-                    到点曼波会自动挥手并弹出可爱气泡提醒
+                    到点{petIdentity.displayName}会自动挥手并弹出可爱气泡提醒
                   </div>
                 </div>
               </div>

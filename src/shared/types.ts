@@ -289,7 +289,20 @@ export type PetExpressionId =
   | 'dizzy'
   | 'deadpan'
 
-export type PetShaderMode = 'toon' | 'standard'
+export type PetShaderMode =
+  | 'toon'
+  | 'anime-soft'
+  | 'sunset-glow'
+  | 'porcelain'
+  | 'cyber-holo'
+  | 'standard'
+
+export interface PetPersonaOverride {
+  /** Custom display/AI name overriding the model name */
+  customName?: string
+  /** Custom system prompt overriding the auto-generated prompt for this pet */
+  customSystemPrompt?: string
+}
 
 export interface PetCustomModelEntry {
   id: string
@@ -317,6 +330,8 @@ export interface PetConfig {
   /** null = follow ToolBox global default AI profile */
   aiProfileId: string | null
   aiSystemPrompt: string
+  /** Per-pet custom AI name & system prompt overrides keyed by '__builtin__' or customModel.id */
+  petPersonas?: Record<string, PetPersonaOverride>
   aiTemperature: number
   aiMaxHistory: number
   /** Allow desktop pet AI chat to call enabled internal ToolBox MCP plugin tools */

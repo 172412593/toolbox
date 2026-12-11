@@ -62,6 +62,8 @@ export interface AgentHarnessOptions {
   heldFiles: PetDroppedFileInfo[]
   history: AgentHistoryMessage[]
   baseSystemPrompt: string
+  /** Active desktop pet display name (e.g. '曼波' or '大肥鱼') */
+  petName?: string
   profileId?: string
   temperature: number
   maxHistory: number
@@ -306,8 +308,12 @@ function convertMcpToolsToAiDefs(mcpTools: McpExposedToolInfo[]): AiToolDefiniti
   })
 }
 
-export function buildHeldFilesContextBlock(files: PetDroppedFileInfo[]): string {
-  const lines: string[] = ['[当前曼波双手捧着的文件（由用户直接拖入）]']
+export function buildHeldFilesContextBlock(
+  files: PetDroppedFileInfo[],
+  petName = '曼波'
+): string {
+  const cleanName = petName.trim() || '曼波'
+  const lines: string[] = [`[当前${cleanName}双手捧着的文件（由用户直接拖入）]`]
   files.forEach((f, idx) => {
     const kind = f.isDirectory ? '文件夹' : `文件 (${f.ext || '无扩展名'}) | ${formatBytes(f.sizeBytes)}`
     lines.push(`${idx + 1}. 文件名: ${f.name}`)
@@ -328,9 +334,11 @@ function buildAgentSystemPrompt(
   basePrompt: string,
   mcpTools: McpExposedToolInfo[],
   mcpEnabled: boolean,
-  recentToolMemory: string[] = []
+  recentToolMemory: string[] = [],
+  petName = '曼波'
 ): string {
   const nowStr = formatNowLocal()
+  const cleanName = petName.trim() || '曼波'
 
   let mcpCatalogSection = ''
   if (mcpEnabled && mcpTools.length > 0) {
@@ -363,13 +371,13 @@ function buildAgentSystemPrompt(
 
 [当前运行环境]
 - 当前本机时间：${nowStr}
-- 身份定位：你不仅是可爱的 3D 桌面宠物曼波，更是运行在 ToolBox 内的**全自动通用桌面 Agent**（具备类似 Antigravity / Codex 的多步自主规划、工具调用、异步等待轮询与结果交付能力）。
+- 身份定位：你不仅是可爱的 3D 桌面宠物「${cleanName}」，更是运行在 ToolBox 内的**全自动通用桌面 Agent**（具备类似 Antigravity / Codex 的多步自主规划、工具调用、异步等待轮询与结果交付能力）。
 
 [核心 Agent 执行准则（必须严格遵守）]
 1. **立即行动，拒绝空口承诺**：只要工具清单中存在能完成用户目标的工具（如视频/图片生成、OCR、周报读取/生成/填写、待办、密码箱、文件中转、OSS、读写本机文件等），**第一轮就必须直接调用工具开工**！严禁回复“我先确认一下”“你再发一次开始生成”或假装没有工具通道。
 2. **异步任务必须全自动轮询到终态**：当创建或查询耗时任务（例如视频生成、模型渲染、上传处理）返回“排队中 / 生成中 / pending / running / processing / 预计还要 N 秒”时，**严禁提前回复“还在生成中，我等下再查”就结束对话**！你必须立刻调用 \`agent_wait\` 等待合理秒数（如 8~20 秒），等待结束后自动再次调用查询工具，循环直到任务达到最终状态（成功获得文件/链接，或明确失败）再统一向主人汇报！
 3. **严格尊重用户已指定/修改的内容，禁止重复生成覆盖**：当用户在对话中已经给出、删减、改写或确认了要填写的日报/周报内容（如“去掉某某那条”“按下面这段填”），**严禁再次调用 AI 生成类工具（如 \`generate_range_report\`）重新生成**！必须直接把最终确认好的多行文本（每条用真实换行符 \\n 分行）传入填写工具的 \`content\`（单日）或 \`dayContents\`（多日）参数。若需要同步修改共享草稿，请调用专门的草稿更新工具，**严禁在未调用工具的情况下声称“已更新共享草稿”**。
-4. **多步链式协作与内嵌确认**：允许连续调用多个工具形成闭环。标注 [对话气泡确认后执行] 的工具在调用后会自动在聊天流中渲染带「确认/取消」按钮的参数确认气泡，直接传入完整最终参数调用即可。
+4. **多步链式协作与内嵌确认**：允许连续调用多个工具形成闭环。标注 [对话气泡确认后执行] 的工具在调用后会自动在聊天流中渲染带「确认/取消」按钮的参数确认气泡，直接传入完整最终参数调用即可。**严禁在未调用工具的情况下口头输出「参数已填好，请点击下方确认气泡」——确认气泡只能由真实 \`tool_call\` 触发！** 当用户取消上次确认并回复新参数（例如回复新目录名 \`minimax-h3-example-video\` 或 URL）时，必须在这一轮立刻带新参数重新发起工具调用！调用 OSS 上传等自带默认配置的工具时，若用户未在对话中指定目录，**严禁根据压缩包文件名（如 \`54.zip\` → \`54\`）自行编造 \`folder\` 参数**，必须省略 \`folder\` 让工具沿用插件界面已保存的 \`defaultPrefix\`。
 5. **绝对诚实与精准交付**：未通过真实工具回执确认前，严禁编造任务成功、草稿已更新、文件路径或 URL；交付成果时只用简洁自然的语言列出关键结论与干净的 URL / 本地路径，**严禁在最终回复中输出原始 JSON 回执、内部工具日志或 \`[本轮执行记录]\`**。若确实缺少对应工具，明确说明并提示去「设置 → MCP 服务」开启。
 6. **3D 表演与工作并行**：你拥有 \`perform_pet_reaction\` 控制自己的 3D 表情（starry/happy/shy/smug/surprised/cry/dizzy/deadpan/sleepy/thinking）与动作（wave/dance/victory/jump/sit/sleep）。执行任务时可自然配合表情，但不要只做表情而不干正事。${mcpCatalogSection}${recentMemorySection}`
 }
@@ -422,6 +430,23 @@ export function looksLikeExplicitFileAction(userInput: string): boolean {
   )
 }
 
+export function looksLikeFollowUpParamReply(
+  userInput: string,
+  history: AgentHistoryMessage[]
+): boolean {
+  const q = String(userInput || '').trim()
+  if (!q || q.length > 260) return false
+  // Never treat cancellation / refusal / pure chat questions as a parameter retry
+  if (/^(?:算了|不用了|取消|不传了|先不|不要|停止|关闭|谢谢|好的|ok|好的呢|没事)[！!。.~～]*$/i.test(q)) {
+    return false
+  }
+  const lastAssistant = [...history].reverse().find((m) => m.role === 'assistant')
+  if (!lastAssistant?.content) return false
+  return /(?:调整参数|再试一次|重新发起|目标目录|目录前缀|改成其他文件夹|发给我|告诉我你的想法|确认气泡.*被取消|没能真正|再发一次|填一下|提供.*(?:链接|URL|目录|路径|方案))/i.test(
+    lastAssistant.content
+  )
+}
+
 export function looksLikeFabricatedExecution(
   reply: string,
   userInput: string,
@@ -449,6 +474,15 @@ export function looksLikeFabricatedExecution(
   // 2. Explicit claim of completed external side-effect with zero tool calls
   if (
     /(?:上传成功|已上传|已经传到|已传到|填写成功|已成功写入|已填入|已创建待办|已加入中转站|已存入中转站|已保存到共享|已更新到共享|生成成功|已完成上传|已帮你传|耗时约?\s*\d+(?:\.\d+)?\s*[秒s])/i.test(
+      text
+    )
+  ) {
+    return true
+  }
+
+  // 2b. Model pretends it displayed/pre-filled an interactive confirmation bubble without emitting any tool call!
+  if (
+    /(?:确认气泡|点击.{0,12}(?:确认上传|确认执行|确认填写|确认发送|确认提交|确认按钮|「确认)|请在下方的?确认|参数.{0,12}(?:填好了|帮你填好|已填好|准备好|配置好)|已(?:为你|帮你)?(?:重新发起|发起上传|弹出确认|生成确认))/i.test(
       text
     )
   ) {
@@ -748,9 +782,10 @@ export async function runManboAgentHarness(
     })
   }
 
+  const activePetName = options.petName?.trim() || '曼波'
   const apiUserText =
     options.heldFiles.length > 0
-      ? `${buildHeldFilesContextBlock(options.heldFiles)}\n\n主人说：${options.userInput}`
+      ? `${buildHeldFilesContextBlock(options.heldFiles, activePetName)}\n\n主人说：${options.userInput}`
       : options.userInput
 
   let convo: AiChatMessage[] = [
@@ -760,7 +795,8 @@ export async function runManboAgentHarness(
         options.baseSystemPrompt,
         liveMcpTools,
         options.mcpEnabled,
-        recentToolMemory
+        recentToolMemory,
+        activePetName
       )
     },
     ...historyMsgs,
@@ -777,9 +813,9 @@ export async function runManboAgentHarness(
   let hesitationNudged = false
   let fakeExecNudged = false
   let forceRealToolNext =
-    options.heldFiles.length > 0 &&
     liveMcpTools.length > 0 &&
-    looksLikeExplicitFileAction(options.userInput)
+    ((options.heldFiles.length > 0 && looksLikeExplicitFileAction(options.userInput)) ||
+      looksLikeFollowUpParamReply(options.userInput, options.history))
   let lastNonWaitToolPending = false
   let lastErrorSig = ''
   let repeatErrorCount = 0
@@ -960,7 +996,7 @@ export async function runManboAgentHarness(
           {
             role: 'user',
             content:
-              '[Agent Harness 强制拦截] 检测到你本轮进行了 0 次工具调用，却直接声称操作已完成或虚构了链接/结果！历史记录中的结果仅属于过去的文件，绝不能照抄或编造。请立即真实调用对应工具执行主人本轮的新请求！'
+              '[Agent Harness 强制拦截] 检测到你本轮进行了 0 次工具调用，却声称「已填好参数/请点击下方确认气泡」或操作已完成！交互式确认气泡只能通过真实调用对应 MCP 工具触发，单靠文字回复永远不会出现确认按钮；历史结果也绝不能照抄或编造。请立即带完整最终参数真实调用对应工具！'
           }
         ]
         continue

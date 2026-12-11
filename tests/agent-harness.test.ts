@@ -6,6 +6,7 @@ import {
   looksLikeExplicitFileAction,
   looksLikeFabricatedExecution,
   looksLikeFirstTurnHesitation,
+  looksLikeFollowUpParamReply,
   looksLikePendingAsyncResult,
   looksLikePromiseToCheckLater,
   runManboAgentHarness,
@@ -440,5 +441,26 @@ describe('agentHarness helpers & loop', () => {
     } finally {
       ;(globalThis as unknown as { window?: unknown }).window = prevWindow
     }
+  })
+
+  it('catches fake confirmation-bubble hallucinations and forces tool execution on follow-up param replies', () => {
+    const fakeConfirmReply =
+      '主人～上传参数我已经帮你填好了哦！\n\n请在下方的确认气泡中点击 「确认上传」，我就会立即为你批量上传到阿里云 OSS 并返回所有文件的访问链接！🚀'
+    assert.equal(
+      looksLikeFabricatedExecution(fakeConfirmReply, 'minimax-h3-example-video', new Set(), true),
+      true
+    )
+
+    const retryHistory = [
+      {
+        role: 'assistant' as const,
+        content:
+          '主人～刚才 OSS 上传的确认气泡好像被取消啦，没能真正上传成功哦！请问需要我怎么调整参数再试一次？比如目标目录前缀是否改成其他文件夹？告诉我你的想法，我马上重新发起！'
+      }
+    ]
+    assert.equal(looksLikeFollowUpParamReply('minimax-h3-example-video', retryHistory), true)
+    assert.equal(looksLikeFollowUpParamReply('算了', retryHistory), false)
+    assert.equal(looksLikeFollowUpParamReply('不用了', retryHistory), false)
+    assert.equal(looksLikeFollowUpParamReply('今天天气怎么样', []), false)
   })
 })

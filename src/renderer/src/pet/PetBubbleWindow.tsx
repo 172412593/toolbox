@@ -1,16 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PetBubbleState } from '@shared/types'
+import { BUILTIN_PET_NAME, resolveActivePetIdentity } from '@shared/pet-meta'
+import type { PetBubbleState, PetSnapshot } from '@shared/types'
 
 export function PetBubbleWindow() {
   const cardRef = useRef<HTMLDivElement | null>(null)
   const [bubble, setBubble] = useState<PetBubbleState | null>(null)
+  const [petName, setPetName] = useState<string>(BUILTIN_PET_NAME)
 
   useEffect(() => {
     let alive = true
-    void window.toolbox.pet
-      .getBubbleState()
-      .then((initial) => {
-        if (alive) setBubble(initial)
+    void Promise.all([
+      window.toolbox.pet.getBubbleState(),
+      window.toolbox.pet.getSnapshot()
+    ])
+      .then(([initial, snap]) => {
+        if (!alive) return
+        setBubble(initial)
+        setPetName(resolveActivePetIdentity(snap.config, snap.customModels).displayName)
       })
       .catch(() => {
         // Ignore load errors
@@ -19,9 +25,13 @@ export function PetBubbleWindow() {
     const offBubble = window.toolbox.pet.onBubbleChange((next) => {
       setBubble(next)
     })
+    const offState = window.toolbox.pet.onStateChange((snap: PetSnapshot) => {
+      setPetName(resolveActivePetIdentity(snap.config, snap.customModels).displayName)
+    })
     return () => {
       alive = false
       offBubble()
+      offState()
     }
   }, [])
 
@@ -53,7 +63,7 @@ export function PetBubbleWindow() {
         title="点击关闭气泡"
       >
         <div className="pet-bubble-name">
-          <span>✨ 曼波 Manbo</span>
+          <span>✨ {petName}</span>
           <button
             type="button"
             className="pet-bubble-close"

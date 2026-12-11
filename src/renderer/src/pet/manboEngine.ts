@@ -444,7 +444,8 @@ export class ManboEngine {
     if (Math.abs(dy) < 12) pitch = 0
 
     this.activeDriver?.setHeadLookTarget(yaw, pitch)
-    this.targetYaw = this.baseYaw + Math.max(-0.22, Math.min(0.22, yaw * 0.35))
+    // Keep torso/feet planted — only the head & neck track the mouse cursor
+    this.targetYaw = this.baseYaw
   }
 
   public setAnimation(state: PetAnimState, options?: { loop?: boolean; duration?: number }): void {

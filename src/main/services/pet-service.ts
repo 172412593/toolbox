@@ -34,6 +34,13 @@ import type {
   PetUiState
 } from '@shared/types'
 import {
+  DEFAULT_MANBO_SYSTEM_PROMPT,
+  normalizePetPersonasMap,
+  resolveActivePetIdentity,
+  resolvePetModelKey,
+  VALID_PET_SHADERS
+} from '@shared/pet-meta'
+import {
   computeBubbleWindowBounds,
   computeChatWindowBounds,
   computeMenuWindowBounds,
@@ -56,11 +63,10 @@ const DEFAULT_CHAT_SIZE: SizeLike = { width: 424, height: 274 }
 const DEFAULT_MENU_SIZE: SizeLike = { width: 268, height: 444 }
 const DEFAULT_BUBBLE_SIZE: SizeLike = { width: 292, height: 112 }
 
-const DEFAULT_SYSTEM_PROMPT =
-  '你是曼波（Manbo），一只住在用户电脑桌面上的元气可爱 3D 赛马娘桌宠小助手。性格活泼温暖、略带小俏皮，回答简洁有趣（尽量控制在 2~4 句话以内），偶尔带一点可爱的语气词，帮主人解闷、解答问题或提醒休息。'
+const DEFAULT_SYSTEM_PROMPT = DEFAULT_MANBO_SYSTEM_PROMPT
 
 const VALID_DANCES = new Set<PetDanceId>(['shakeit', 'mmd1', 'robot', 'walk', 'procedural'])
-const VALID_SHADERS = new Set<PetShaderMode>(['toon', 'standard'])
+const VALID_SHADERS = VALID_PET_SHADERS
 
 interface PetServiceCallbacks {
   getMainWindow: () => BrowserWindow | null
@@ -138,6 +144,7 @@ function defaultPetConfig(): PetConfig {
     onboardingPromptedVersion: null,
     aiProfileId: null,
     aiSystemPrompt: DEFAULT_SYSTEM_PROMPT,
+    petPersonas: {},
     aiTemperature: 0.75,
     aiMaxHistory: 12,
     mcpEnabled: true,
@@ -198,6 +205,26 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
     windowY = Math.round(legacyFeetY - (size.height - 18))
   }
 
+  const activeModelId =
+    typeof raw.activeModelId === 'string' && raw.activeModelId.trim()
+      ? raw.activeModelId.trim()
+      : null
+
+  const petPersonas = normalizePetPersonasMap(raw.petPersonas)
+  // One-time migration for legacy pet-config.json that customized aiSystemPrompt without petPersonas
+  if (
+    raw.petPersonas === undefined &&
+    typeof raw.aiSystemPrompt === 'string' &&
+    raw.aiSystemPrompt.trim() &&
+    raw.aiSystemPrompt.trim() !== DEFAULT_SYSTEM_PROMPT
+  ) {
+    const legacyKey = resolvePetModelKey(activeModelId)
+    petPersonas[legacyKey] = {
+      ...petPersonas[legacyKey],
+      customSystemPrompt: raw.aiSystemPrompt.trim().slice(0, 2000)
+    }
+  }
+
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
     onboardingPromptedVersion:
@@ -212,6 +239,7 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
       typeof raw.aiSystemPrompt === 'string' && raw.aiSystemPrompt.trim()
         ? raw.aiSystemPrompt.trim().slice(0, 2000)
         : base.aiSystemPrompt,
+    petPersonas,
     aiTemperature:
       typeof raw.aiTemperature === 'number' && Number.isFinite(raw.aiTemperature)
         ? clamp(Math.round(raw.aiTemperature * 100) / 100, 0, 2)
@@ -240,10 +268,7 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
       typeof raw.reminderMessage === 'string' && raw.reminderMessage.trim()
         ? raw.reminderMessage.trim().slice(0, 120)
         : base.reminderMessage,
-    activeModelId:
-      typeof raw.activeModelId === 'string' && raw.activeModelId.trim()
-        ? raw.activeModelId.trim()
-        : null,
+    activeModelId,
     customModelYawDeg:
       typeof raw.customModelYawDeg === 'number' && Number.isFinite(raw.customModelYawDeg)
         ? clamp(Math.round(raw.customModelYawDeg), -180, 180)
@@ -363,16 +388,31 @@ function resolveInitialWindowBounds(cfg: PetConfig): RectLike {
 export function getPetSnapshot(): PetSnapshot {
   const cfg = loadConfig()
   const customModels = getModelRepository().list()
+  let dirty = false
   if (cfg.activeModelId && !customModels.some((item) => item.id === cfg.activeModelId)) {
     cfg.activeModelId = null
+    dirty = true
+  }
+  const identity = resolveActivePetIdentity(cfg, customModels)
+  if (cfg.aiSystemPrompt !== identity.systemPrompt) {
+    cfg.aiSystemPrompt = identity.systemPrompt
+    dirty = true
+  }
+  if (dirty) {
     saveConfig()
   }
   return {
-    config: { ...cfg },
+    config: { ...cfg, petPersonas: { ...(cfg.petPersonas || {}) } },
     windowOpen: Boolean(petWindow && !petWindow.isDestroyed()),
     needsOnboarding: cfg.onboardingPromptedVersion !== PET_ONBOARDING_VERSION,
     customModels
   }
+}
+
+export function getActivePetDisplayName(): string {
+  const cfg = loadConfig()
+  const customModels = getModelRepository().list()
+  return resolveActivePetIdentity(cfg, customModels).displayName
 }
 
 export function getPetUiState(): PetUiState {
@@ -416,14 +456,39 @@ function broadcastUiState(): void {
   })
 }
 
+function enforceWindowZOrder(win: BrowserWindow | null, relativeLevel: 0 | 1 | 2): void {
+  if (!win || win.isDestroyed()) return
+  const cfg = loadConfig()
+  try {
+    if (cfg.alwaysOnTop) {
+      // Re-assert topmost AFTER show/showInactive so Windows DWM never drops WS_EX_TOPMOST
+      // on non-focusable transparent popups (bubble) and keeps popups strictly above petWindow.
+      win.setAlwaysOnTop(true, 'screen-saver', relativeLevel)
+    }
+    win.moveTop()
+  } catch {
+    // Ignore transient DWM errors
+  }
+}
+
 function applyAlwaysOnTopToAll(alwaysOnTop: boolean): void {
-  forEachPetChildWindow((win) => {
+  const ordered: Array<[BrowserWindow | null, 0 | 1 | 2]> = [
+    [petWindow, 0],
+    [petBubbleWindow, 1],
+    [petChatWindow, 1],
+    [petMenuWindow, 2]
+  ]
+  for (const [win, level] of ordered) {
+    if (!win || win.isDestroyed()) continue
     try {
-      win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal')
+      win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal', alwaysOnTop ? level : 0)
+      if (alwaysOnTop && win.isVisible()) {
+        win.moveTop()
+      }
     } catch {
       // Ignore transient errors
     }
-  })
+  }
 }
 
 function repositionOpenAuxWindows(): void {
@@ -652,6 +717,7 @@ function showReadyChatWindow(focus: boolean): void {
   } else {
     petChatWindow.showInactive()
   }
+  enforceWindowZOrder(petChatWindow, 1)
 }
 
 function ensurePetMenuWindow(): BrowserWindow {
@@ -743,6 +809,7 @@ function showReadyMenuWindow(): void {
   lastMenuOpenedAt = Date.now()
   petMenuWindow.show()
   petMenuWindow.focus()
+  enforceWindowZOrder(petMenuWindow, 2)
 }
 
 function ensurePetBubbleWindow(): BrowserWindow {
@@ -817,6 +884,13 @@ function showReadyBubbleWindow(): void {
     applyWindowBounds(petBubbleWindow, bounds)
   }
   petBubbleWindow.showInactive()
+  enforceWindowZOrder(petBubbleWindow, 1)
+  // Re-assert once after Windows DWM finishes activating the transparent layered popup
+  setTimeout(() => {
+    if (petBubbleWindow && !petBubbleWindow.isDestroyed() && petBubbleWindow.isVisible()) {
+      enforceWindowZOrder(petBubbleWindow, 1)
+    }
+  }, 40)
 }
 
 function createPetWindow(): void {
@@ -977,7 +1051,31 @@ export function initPetService(cbs: PetServiceCallbacks): void {
 
 export function updatePetConfig(patch: Partial<PetConfig>): PetSnapshot {
   const prev = loadConfig()
-  const next = normalizeConfig({ ...prev, ...patch, windowBoundsVersion: PET_BOUNDS_VERSION })
+  const customModels = getModelRepository().list()
+  const mergedRaw: Partial<PetConfig> = { ...prev, ...patch, windowBoundsVersion: PET_BOUNDS_VERSION }
+
+  // Keep per-pet persona map in sync when callers update aiSystemPrompt directly
+  if (patch.petPersonas === undefined && patch.aiSystemPrompt !== undefined && patch.activeModelId === undefined) {
+    const personas = normalizePetPersonasMap(prev.petPersonas)
+    const activeIdentity = resolveActivePetIdentity(prev, customModels)
+    const trimmedPrompt = String(patch.aiSystemPrompt || '').trim().slice(0, 2000)
+    const cur = { ...(personas[activeIdentity.modelKey] || {}) }
+    if (!trimmedPrompt || trimmedPrompt === activeIdentity.defaultSystemPrompt) {
+      delete cur.customSystemPrompt
+    } else {
+      cur.customSystemPrompt = trimmedPrompt
+    }
+    if (cur.customName || cur.customSystemPrompt) {
+      personas[activeIdentity.modelKey] = cur
+    } else {
+      delete personas[activeIdentity.modelKey]
+    }
+    mergedRaw.petPersonas = personas
+  }
+
+  const next = normalizeConfig(mergedRaw)
+  const resolvedIdentity = resolveActivePetIdentity(next, customModels)
+  next.aiSystemPrompt = resolvedIdentity.systemPrompt
   petConfig = next
   saveConfig()
 
@@ -1020,10 +1118,11 @@ export function completePetOnboarding(enablePet: boolean): PetSnapshot {
     onboardingPromptedVersion: PET_ONBOARDING_VERSION
   })
   if (enablePet) {
+    const identity = resolveActivePetIdentity(snapshot.config, snapshot.customModels)
     sendPetCommand({ type: 'set-anim', anim: 'wave' })
     sendPetCommand({
       type: 'say',
-      text: '主人好呀！我是曼波~ 双击我可以聊天，右键可以换舞蹈和动作，空白处不会挡住操作哦！',
+      text: `主人好呀！我是${identity.displayName}~ 双击我可以聊天，右键可以换舞蹈和动作，空白处不会挡住操作哦！`,
       durationMs: 7000
     })
   }
@@ -1215,6 +1314,7 @@ export function resizePetBubbleWindow(width: number, height: number): void {
   ) {
     const bounds = computeBubbleWindowBounds(petWindow.getBounds(), bubbleWinSize, getAllWorkAreas())
     applyWindowBounds(petBubbleWindow, bounds)
+    enforceWindowZOrder(petBubbleWindow, 1)
   }
 }
 
@@ -1629,8 +1729,16 @@ export function deletePetCustomModel(modelId: string): PetSnapshot {
   const repo = getModelRepository()
   const cfg = loadConfig()
   repo.delete(modelId)
+  const nextPersonas = normalizePetPersonasMap(cfg.petPersonas)
+  const hadPersona = Boolean(nextPersonas[modelId])
+  if (hadPersona) {
+    delete nextPersonas[modelId]
+  }
   if (cfg.activeModelId === modelId) {
-    return updatePetConfig({ activeModelId: null })
+    return updatePetConfig({ activeModelId: null, petPersonas: nextPersonas })
+  }
+  if (hadPersona) {
+    return updatePetConfig({ petPersonas: nextPersonas })
   }
   broadcastState()
   return getPetSnapshot()

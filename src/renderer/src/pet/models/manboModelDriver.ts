@@ -9,9 +9,12 @@ import type {
 import { ManboAnimator } from '../animations/manboAnimator'
 import { loadManboDance } from '../animations/manboDanceLoader'
 import {
+  applyShaderStyleToMaterial,
+  applyShaderStyleToOutline,
   createGenshinToonMaterial,
   createStandardPetMaterial,
   isFaceMaterialName,
+  isStylizedShaderMode,
   shouldSkipOutlineForMaterial
 } from '../shaders/genshinToon'
 import type {
@@ -49,6 +52,7 @@ export class ManboModelDriver implements PetModelDriver {
   private shaderMode: PetShaderMode
   private userScale: number
   private activeDanceId: PetDanceId
+  private shaderTime = 0
   private disposed = false
 
   private constructor(fbx: THREE.Group, options: PetDriverInitOptions) {
@@ -103,7 +107,8 @@ export class ManboModelDriver implements PetModelDriver {
       const toonMat = createGenshinToonMaterial(diffuseMap, {
         isOutline: false,
         isFace,
-        isFacialOverlay
+        isFacialOverlay,
+        shaderMode: this.shaderMode
       })
       toonMat.name = matName
       const stdMat = createStandardPetMaterial(diffuseMap, { isFacialOverlay })
@@ -112,7 +117,7 @@ export class ManboModelDriver implements PetModelDriver {
       mesh.userData.toonMat = toonMat
       mesh.userData.stdMat = stdMat
 
-      mesh.material = this.shaderMode === 'toon' ? toonMat : stdMat
+      mesh.material = isStylizedShaderMode(this.shaderMode) ? toonMat : stdMat
       if (isFacialOverlay) {
         mesh.renderOrder = 2
       }
@@ -121,7 +126,13 @@ export class ManboModelDriver implements PetModelDriver {
       if (!isFacialOverlay && mesh.parent && mesh.skeleton) {
         const outlineMat = createGenshinToonMaterial(diffuseMap, {
           isOutline: true,
-          outlineWidth: 0.0038 * this.userScale
+          outlineWidth: 0.0038 * this.userScale,
+          shaderMode: this.shaderMode
+        })
+        const outlineVisible = applyShaderStyleToOutline(outlineMat, this.shaderMode, {
+          userScale: this.userScale,
+          baseWidth: 0.0038,
+          isUnlitSource: false
         })
         outlineMesh = new THREE.SkinnedMesh(mesh.geometry, outlineMat)
         outlineMesh.name = `${mesh.name}_outline`
@@ -131,7 +142,7 @@ export class ManboModelDriver implements PetModelDriver {
         outlineMesh.scale.copy(mesh.scale)
         outlineMesh.bind(mesh.skeleton, mesh.bindMatrix)
         outlineMesh.renderOrder = -1
-        outlineMesh.visible = this.shaderMode === 'toon'
+        outlineMesh.visible = outlineVisible
         mesh.parent.add(outlineMesh)
       }
 
@@ -155,15 +166,29 @@ export class ManboModelDriver implements PetModelDriver {
     for (const item of this.managedMeshes) {
       if (item.outlineMesh) {
         const mat = item.outlineMesh.material as THREE.ShaderMaterial
-        if (mat.uniforms?.uOutlineWidth) {
-          mat.uniforms.uOutlineWidth.value = 0.0038 * this.userScale
-        }
+        item.outlineMesh.visible = applyShaderStyleToOutline(mat, this.shaderMode, {
+          userScale: this.userScale,
+          baseWidth: 0.0038,
+          isUnlitSource: false
+        })
       }
     }
   }
 
   public update(ctx: PetDriverUpdateContext): PetDriverFrameOutput {
     this.animator.update(ctx.dt, ctx.headFollowsCursor)
+    if (this.shaderMode === 'cyber-holo') {
+      this.shaderTime += ctx.dt
+      for (const item of this.managedMeshes) {
+        if (item.toonMat.uniforms?.uTime) {
+          item.toonMat.uniforms.uTime.value = this.shaderTime
+        }
+        if (item.outlineMesh) {
+          const om = item.outlineMesh.material as THREE.ShaderMaterial
+          if (om.uniforms?.uTime) om.uniforms.uTime.value = this.shaderTime
+        }
+      }
+    }
     return {
       animState: this.animator.currentState,
       expression: this.animator.getExpression(),
@@ -179,10 +204,17 @@ export class ManboModelDriver implements PetModelDriver {
   public setShaderMode(mode: PetShaderMode): void {
     if (this.shaderMode === mode) return
     this.shaderMode = mode
+    const stylized = isStylizedShaderMode(mode)
     for (const item of this.managedMeshes) {
-      item.mesh.material = mode === 'toon' ? item.toonMat : item.stdMat
+      applyShaderStyleToMaterial(item.toonMat, mode)
+      item.mesh.material = stylized ? item.toonMat : item.stdMat
       if (item.outlineMesh) {
-        item.outlineMesh.visible = mode === 'toon'
+        const om = item.outlineMesh.material as THREE.ShaderMaterial
+        item.outlineMesh.visible = applyShaderStyleToOutline(om, mode, {
+          userScale: this.userScale,
+          baseWidth: 0.0038,
+          isUnlitSource: false
+        })
       }
     }
   }

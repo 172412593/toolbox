@@ -180,11 +180,27 @@ async function handleUpload(payload) {
   }
 
   const trimmedFolder = typeof folder === 'string' ? folder.trim() : ''
+  const zipStem = normalizeFolderPrefix(
+    path.basename(String(inspection.zipName || ''), path.extname(String(inspection.zipName || '')))
+  )
+  const normalizedTrimmedFolder = normalizeFolderPrefix(trimmedFolder)
+  const overrideDefaultPrefix = Boolean(payload.overrideDefaultPrefix)
   let rawFolder = ''
   let usedDefaultPrefix = false
   if (mcpCompact || __mcpConfirmPreview) {
     if (trimmedFolder === '/' || trimmedFolder === '__ROOT__') {
       rawFolder = ''
+    } else if (
+      trimmedFolder &&
+      creds.defaultPrefix &&
+      zipStem &&
+      !overrideDefaultPrefix &&
+      normalizedTrimmedFolder.toLowerCase() === zipStem.toLowerCase()
+    ) {
+      // Guard against LLMs auto-inventing folder from the zip filename (e.g. 54.zip -> "54")
+      // when the active profile already has a saved defaultPrefix configured in the UI.
+      rawFolder = creds.defaultPrefix
+      usedDefaultPrefix = true
     } else if (trimmedFolder) {
       rawFolder = trimmedFolder
     } else {

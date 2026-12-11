@@ -1,4 +1,4 @@
-import type { PetAnimState } from '../../../../shared/types'
+import type { PetAnimState, PetExpressionId } from '../../../../shared/types'
 
 export interface Vec3Like {
   x: number
@@ -20,11 +20,14 @@ export interface ProceduralMotionFrame {
   rotZ: number
 }
 
-export type HumanoidBoneRole = 'head' | 'wristL' | 'wristR'
+export type HumanoidBoneRole = 'head' | 'neck' | 'wristL' | 'wristR'
 
-/** Standard world-space height so imported GLB models match built-in Manbo framing. */
-export const PET_TARGET_WORLD_HEIGHT = 1.05
-export const PET_TARGET_MAX_WIDTH = 0.96
+/**
+ * Standard world-space height & width cap so imported GLB models match built-in Manbo
+ * framing inside the tight 240x276 pet viewport without clipping feet, hair, or dancing arms.
+ */
+export const PET_TARGET_WORLD_HEIGHT = 0.84
+export const PET_TARGET_MAX_WIDTH = 0.74
 
 /**
  * Computes uniform scale and centering offset for any bounding box regardless of
@@ -137,6 +140,10 @@ export function classifyHumanoidBoneRole(boneName: string): HumanoidBoneRole | n
 
   if (lower === 'head' || /(?:^|[\s_.:-])head(?:$|[\s_.:-])/.test(lower)) {
     return 'head'
+  }
+
+  if (lower === 'neck' || /(?:^|[\s_.:-])neck(?:$|[\s_.:-])/.test(lower)) {
+    return 'neck'
   }
 
   const isWristOrHand =
@@ -314,5 +321,95 @@ export function computeProceduralFallbackMotion(
         rotZ: Math.sin(t * 1.05) * 0.022
       }
     }
+  }
+}
+
+const VALID_PET_EXPRESSIONS = new Set<PetExpressionId>([
+  'normal',
+  'smile',
+  'happy',
+  'starry',
+  'shy',
+  'surprised',
+  'sleepy',
+  'thinking',
+  'smug',
+  'sad',
+  'cry',
+  'dizzy',
+  'deadpan'
+])
+
+/**
+ * Recognizes embedded ToolBox expression carrier materials (`PetExpr_<id>` or `expr_<id>`)
+ * attached to an invisible `__PetExpressions__` helper mesh inside a `.glb`.
+ */
+export function parsePetExpressionMaterialName(materialName: string): PetExpressionId | null {
+  const m = String(materialName || '')
+    .trim()
+    .match(/^(?:petexpr|pet_expr|expr)[_-]([a-z]+)/i)
+  if (!m) return null
+  const id = m[1].toLowerCase() as PetExpressionId
+  return VALID_PET_EXPRESSIONS.has(id) ? id : null
+}
+
+/**
+ * Maps a ToolBox semantic expression (or active blink) onto standard VRM / ARKit / Blender
+ * glTF morph target names so arbitrary blendshape-rigged `.glb` models animate expressions too.
+ */
+export function resolveMorphTargetWeight(
+  targetName: string,
+  expr: PetExpressionId,
+  blinkAmount: number
+): number {
+  const n = String(targetName || '').trim().toLowerCase()
+  if (!n) return 0
+
+  if (blinkAmount > 0.01 && (n === 'blink' || /^eye_?blink|^blink[_-]?[lr]?$/.test(n))) {
+    return Math.min(1, blinkAmount)
+  }
+
+  switch (expr) {
+    case 'happy':
+      if (/^(happy|joy|fun|eye_?smile|smile_?eye)/.test(n)) return 1
+      if (/^(aa|mouth_?a|mouth_?smile)/.test(n)) return 0.65
+      return 0
+    case 'smile':
+      if (/^(smile|happy|joy|mouth_?smile)/.test(n)) return 0.7
+      return 0
+    case 'shy':
+      if (/^(shy|blush|happy|joy|eye_?smile)/.test(n)) return 0.85
+      return 0
+    case 'starry':
+      if (/^(star|sparkle|happy|joy|aa|mouth_?a)/.test(n)) return 0.75
+      return 0
+    case 'surprised':
+      if (/^(surprised|surprise|shock|oh|oo|mouth_?o)/.test(n)) return 0.9
+      return 0
+    case 'sleepy':
+      if (/^(blink|sleep|closed|eye_?close)/.test(n)) return 1
+      return 0
+    case 'smug':
+      if (/^(wink|blink_?r|wink_?r|smug|smirk)/.test(n)) return 0.9
+      if (/^(mouth_?smile|smile)/.test(n)) return 0.6
+      return 0
+    case 'sad':
+      if (/^(sad|sorrow|trouble|down)/.test(n)) return 0.75
+      return 0
+    case 'cry':
+      if (/^(cry|tear|sad|sorrow|oh|mouth_?o)/.test(n)) return 0.9
+      return 0
+    case 'thinking':
+      if (/^(think|hmm|puzzled|uu|mouth_?u)/.test(n)) return 0.65
+      return 0
+    case 'dizzy':
+      if (/^(dizzy|oh|mouth_?o)/.test(n)) return 0.8
+      return 0
+    case 'deadpan':
+      if (/^(deadpan|flat|neutral|half_?blink)/.test(n)) return 0.55
+      return 0
+    case 'normal':
+    default:
+      return 0
   }
 }
