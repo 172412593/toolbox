@@ -1,7 +1,5 @@
-import { app, BrowserWindow, shell } from 'electron'
-import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
-import { createRequire } from 'node:module'
+import { app, BrowserWindow } from 'electron'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   WechatNotifyConfig,
@@ -10,29 +8,14 @@ import type {
   WechatObservedAppInfo
 } from '@shared/types'
 import { platformEventBus } from './event-bus'
-import {
-  formatWechatBubbleText,
-  isWechatNotificationHandler,
-  parseNotifyIconWechatMapping,
-  parseWindowsToastPayload,
-  WechatNotificationDeduper
-} from './wechat-notify-core'
-
-interface SqliteStatementLike {
-  get(...params: unknown[]): Record<string, unknown> | undefined
-  all(...params: unknown[]): Array<Record<string, unknown>>
-}
-
-interface SqliteDatabaseLike {
-  prepare(sql: string): SqliteStatementLike
-  exec?(sql: string): void
-  close(): void
-}
-
-type DatabaseSyncCtor = new (
-  location: string,
-  options?: { readOnly?: boolean; readBigInts?: boolean }
-) => SqliteDatabaseLike
+import type {
+  WechatNotifyAdapterCallbacks,
+  WechatNotifyPlatformAdapter,
+  WechatRawNotificationEvent
+} from './wechat-notify-adapter'
+import { formatWechatBubbleText, WechatNotificationDeduper } from './wechat-notify-core'
+import { createDarwinWechatNotifyAdapter } from './wechat-notify-darwin'
+import { createWin32WechatNotifyAdapter } from './wechat-notify-win32'
 
 interface WechatNotifyHooks {
   onIncomingWechatMessage: (payload: {
@@ -45,6 +28,35 @@ interface WechatNotifyHooks {
   }) => void
 }
 
+function createNoopAdapter(platform: NodeJS.Platform): WechatNotifyPlatformAdapter {
+  return {
+    platform,
+    getStatus: () => ({
+      platform,
+      supported: false,
+      dbAvailable: false,
+      running: false,
+      detectedWechatAumids: [],
+      detectedWechatExe: null
+    }),
+    discoverSources: async () => {},
+    start: () => {},
+    stop: () => {},
+    activateWechat: async () => ({ ok: false, error: `当前平台 (${platform}) 暂未实现微信唤起` }),
+    dispose: () => {}
+  }
+}
+
+function createPlatformAdapter(): WechatNotifyPlatformAdapter {
+  if (process.platform === 'win32') {
+    return createWin32WechatNotifyAdapter()
+  }
+  if (process.platform === 'darwin') {
+    return createDarwinWechatNotifyAdapter()
+  }
+  return createNoopAdapter(process.platform)
+}
+
 const DEFAULT_CONFIG: WechatNotifyConfig = {
   enabled: process.platform === 'win32',
   privacyMode: 'full',
@@ -53,40 +65,13 @@ const DEFAULT_CONFIG: WechatNotifyConfig = {
   extraAppIds: []
 }
 
-let cachedDatabaseSync: DatabaseSyncCtor | null | undefined = undefined
+const adapter: WechatNotifyPlatformAdapter = createPlatformAdapter()
 let hooks: WechatNotifyHooks | null = null
 let configCache: WechatNotifyConfig | null = null
-let detectedAumids: string[] = []
-let detectedAumidSet = new Set<string>()
-let detectedExePath: string | null = null
-let watcher: FSWatcher | null = null
-let pollTimer: ReturnType<typeof setInterval> | null = null
-let debounceTimer: ReturnType<typeof setTimeout> | null = null
-let isRunning = false
-let lastSeenOrder = 0
-let lastFileSig = ''
 let totalTriggeredCount = 0
 let lastTriggeredAt: number | undefined
-let lastError: string | undefined
 const recentObservedApps: WechatObservedAppInfo[] = []
 const deduper = new WechatNotificationDeduper(4000)
-
-function getDatabaseSyncCtor(): DatabaseSyncCtor | null {
-  if (cachedDatabaseSync !== undefined) return cachedDatabaseSync
-  try {
-    const req = createRequire(import.meta.url)
-    const mod = req('node:sqlite') as { DatabaseSync?: DatabaseSyncCtor }
-    cachedDatabaseSync = mod?.DatabaseSync ?? null
-  } catch {
-    cachedDatabaseSync = null
-  }
-  return cachedDatabaseSync
-}
-
-function getWpnDbPath(): string {
-  const localAppData = process.env.LOCALAPPDATA || ''
-  return path.join(localAppData, 'Microsoft', 'Windows', 'Notifications', 'wpndatabase.db')
-}
 
 function getConfigPath(): string {
   return path.join(app.getPath('userData'), 'wechat-notify-config.json')
@@ -132,109 +117,6 @@ function saveConfig(next: WechatNotifyConfig): void {
   writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf-8')
 }
 
-function findFallbackWechatExe(): string | null {
-  if (process.platform !== 'win32') return null
-  const pf = process.env['ProgramFiles'] || 'C:\\Program Files'
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-  const candidates = [
-    path.win32.join(pf, 'Tencent', 'Weixin', 'Weixin.exe'),
-    path.win32.join(pf, 'Tencent', 'WeChat', 'WeChat.exe'),
-    path.win32.join(pf86, 'Tencent', 'Weixin', 'Weixin.exe'),
-    path.win32.join(pf86, 'Tencent', 'WeChat', 'WeChat.exe')
-  ]
-  for (const p of candidates) {
-    if (existsSync(p)) return p
-  }
-  return null
-}
-
-async function discoverWechatRegistrySources(): Promise<void> {
-  if (process.platform !== 'win32') return
-
-  const regOutput = await new Promise<string>((resolve) => {
-    execFile(
-      'reg.exe',
-      ['query', 'HKCU\\Control Panel\\NotifyIconSettings', '/s', '/v', 'ExecutablePath'],
-      { windowsHide: true, timeout: 4000, maxBuffer: 2 * 1024 * 1024 },
-      (err, stdout) => {
-        if (err || !stdout) {
-          resolve('')
-          return
-        }
-        resolve(String(stdout))
-      }
-    )
-  })
-
-  const parsed = parseNotifyIconWechatMapping(regOutput, process.env)
-  detectedAumids = parsed.aumids
-  detectedAumidSet = new Set(parsed.aumids.map((id) => id.toLowerCase()))
-
-  // Prefer Weixin.exe (4.x) if installed, then WeChat.exe (3.x), then standard paths
-  const existingExes = parsed.exePaths.filter((p) => existsSync(p))
-  const weixinHit = existingExes.find((p) => /\\weixin\.exe$/i.test(p))
-  const wechatHit = existingExes.find((p) => /\\wechat\.exe$/i.test(p))
-  detectedExePath = weixinHit || wechatHit || findFallbackWechatExe()
-}
-
-function getDbFileSignature(dbPath: string): string {
-  const parts: string[] = []
-  for (const p of [dbPath, `${dbPath}-wal`]) {
-    try {
-      const st = statSync(p)
-      parts.push(`${st.size}:${Math.floor(st.mtimeMs)}`)
-    } catch {
-      parts.push('0:0')
-    }
-  }
-  return parts.join('|')
-}
-
-function withReadOnlyWpnDb<T>(fn: (db: SqliteDatabaseLike) => T): T | null {
-  const DatabaseSync = getDatabaseSyncCtor()
-  const dbPath = getWpnDbPath()
-  if (!DatabaseSync || !existsSync(dbPath)) return null
-
-  let db: SqliteDatabaseLike | null = null
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true })
-    if (typeof db.exec === 'function') {
-      try {
-        db.exec('PRAGMA busy_timeout = 250')
-      } catch {
-        // ignore pragma error in readOnly mode
-      }
-    }
-    return fn(db)
-  } finally {
-    if (db) {
-      try {
-        db.close()
-      } catch {
-        // ignore close error
-      }
-    }
-  }
-}
-
-function seedWatermark(): void {
-  try {
-    const maxOrder = withReadOnlyWpnDb((db) => {
-      const row = db
-        .prepare('SELECT COALESCE(MAX("Order"), 0) AS maxOrder FROM Notification')
-        .get()
-      return Number(row?.maxOrder ?? 0)
-    })
-    if (typeof maxOrder === 'number' && Number.isFinite(maxOrder)) {
-      lastSeenOrder = maxOrder
-    }
-    lastFileSig = getDbFileSignature(getWpnDbPath())
-    lastError = undefined
-  } catch (err) {
-    lastError = err instanceof Error ? err.message : String(err)
-  }
-}
-
 function recordObservedApp(appId: string, matchedWechat: boolean): void {
   const clean = String(appId || '').trim()
   if (!clean) return
@@ -255,143 +137,53 @@ function recordObservedApp(appId: string, matchedWechat: boolean): void {
   }
 }
 
-function pollNewNotifications(forceRead = false): void {
-  const cfg = loadConfig()
-  if (!cfg.enabled || !isRunning) return
-
-  const dbPath = getWpnDbPath()
-  const sig = getDbFileSignature(dbPath)
-  if (!forceRead && sig === lastFileSig) return
-  lastFileSig = sig
-
-  try {
-    const rows = withReadOnlyWpnDb((db) => {
-      return db
-        .prepare(
-          `SELECT n."Order" AS ord, n.Id AS nid, h.PrimaryId AS primaryId, n.Payload AS payload
-           FROM Notification n
-           JOIN NotificationHandler h ON n.HandlerId = h.RecordId
-           WHERE n."Order" > ?
-           ORDER BY n."Order" ASC
-           LIMIT 25`
-        )
-        .all(lastSeenOrder)
-    })
-
-    if (!rows || rows.length === 0) return
-
-    let observedChanged = false
-    for (const row of rows) {
-      const ord = Number(row.ord ?? 0)
-      const nid = Number(row.nid ?? 0)
-      if (Number.isFinite(ord) && ord > lastSeenOrder) {
-        lastSeenOrder = ord
-      }
-
-      const primaryId = String(row.primaryId || '').trim()
-      const matched = isWechatNotificationHandler(primaryId, detectedAumidSet, cfg.extraAppIds)
-      if (primaryId) {
-        recordObservedApp(primaryId, matched)
-        observedChanged = true
-      }
-
-      if (!matched) continue
-
-      const payload = row.payload as Buffer | Uint8Array | string | null | undefined
-      const parsed = parseWindowsToastPayload(payload)
-      if (!deduper.shouldEmit({ order: ord, id: nid, sender: parsed.sender, body: parsed.body })) {
-        continue
-      }
-
-      const formatted = formatWechatBubbleText(parsed, cfg.privacyMode)
-      totalTriggeredCount++
-      lastTriggeredAt = Date.now()
-      lastError = undefined
-
-      platformEventBus.emit('wechat:notification', {
-        appId: primaryId,
-        sender: parsed.sender,
-        body: parsed.body,
-        privacyMode: cfg.privacyMode,
-        timestamp: lastTriggeredAt
-      })
-
-      hooks?.onIncomingWechatMessage({
-        title: formatted.title,
-        text: formatted.text,
-        sender: parsed.sender,
-        body: parsed.body,
-        durationMs: cfg.durationMs,
-        triggerAnim: cfg.triggerAnim
-      })
-    }
-
-    if (observedChanged) {
-      broadcastSnapshot()
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    // Transient SQLite lock is normal while WpnUserService flushes WAL; retry silently next tick
-    if (!/locked|busy/i.test(msg)) {
-      lastError = msg
-    }
-  }
-}
-
-function stopWatcher(): void {
-  isRunning = false
-  if (debounceTimer) {
-    clearTimeout(debounceTimer)
-    debounceTimer = null
-  }
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-  if (watcher) {
-    try {
-      watcher.close()
-    } catch {
-      // ignore
-    }
-    watcher = null
-  }
-}
-
-function startWatcher(): void {
-  stopWatcher()
-  if (process.platform !== 'win32') return
+function handleIncomingEvent(event: WechatRawNotificationEvent): void {
   const cfg = loadConfig()
   if (!cfg.enabled) return
-  const dbPath = getWpnDbPath()
-  if (!getDatabaseSyncCtor() || !existsSync(dbPath)) {
-    lastError = '未检测到 Windows 通知数据库 (wpndatabase.db)'
+
+  if (
+    !deduper.shouldEmit({
+      order: event.order,
+      id: event.id,
+      sender: event.sender,
+      body: event.body
+    })
+  ) {
     return
   }
 
-  seedWatermark()
-  isRunning = true
+  const formatted = formatWechatBubbleText(
+    { sender: event.sender, body: event.body },
+    cfg.privacyMode
+  )
+  totalTriggeredCount++
+  lastTriggeredAt = Date.now()
 
-  const notifyDir = path.dirname(dbPath)
-  try {
-    watcher = watch(notifyDir, (_eventType, fileName) => {
-      if (fileName && !/wpndatabase\.db/i.test(String(fileName))) return
-      if (debounceTimer) clearTimeout(debounceTimer)
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null
-        pollNewNotifications(true)
-      }, 180)
-    })
-    watcher.on('error', () => {
-      // Fall back cleanly to interval polling
-    })
-  } catch {
-    // Fallback timer still covers polling cleanly
+  platformEventBus.emit('wechat:notification', {
+    appId: event.appId,
+    sender: event.sender,
+    body: event.body,
+    privacyMode: cfg.privacyMode,
+    timestamp: lastTriggeredAt
+  })
+
+  hooks?.onIncomingWechatMessage({
+    title: formatted.title,
+    text: formatted.text,
+    sender: event.sender,
+    body: event.body,
+    durationMs: cfg.durationMs,
+    triggerAnim: cfg.triggerAnim
+  })
+}
+
+function buildAdapterCallbacks(): WechatNotifyAdapterCallbacks {
+  return {
+    getExtraAppIds: () => loadConfig().extraAppIds,
+    onWechatMessage: handleIncomingEvent,
+    onObservedApp: recordObservedApp,
+    onStateChanged: broadcastSnapshot
   }
-
-  pollTimer = setInterval(() => {
-    pollNewNotifications(false)
-  }, 1200)
 }
 
 function broadcastSnapshot(): void {
@@ -404,38 +196,46 @@ function broadcastSnapshot(): void {
 }
 
 export function getWechatNotifySnapshot(): WechatNotifySnapshot {
-  const dbPath = getWpnDbPath()
-  const supported = process.platform === 'win32' && Boolean(getDatabaseSyncCtor())
+  const st = adapter.getStatus()
   return {
-    supported,
-    dbAvailable: supported && existsSync(dbPath),
-    running: isRunning,
+    platform: st.platform,
+    supported: st.supported,
+    dbAvailable: st.dbAvailable,
+    running: st.running,
     config: { ...loadConfig() },
-    detectedWechatAumids: [...detectedAumids],
-    detectedWechatExe: detectedExePath,
+    detectedWechatAumids: st.detectedWechatAumids,
+    detectedWechatExe: st.detectedWechatExe,
     recentObservedApps: [...recentObservedApps],
     totalTriggeredCount,
     lastTriggeredAt,
-    lastError
+    lastError: st.lastError
   }
 }
 
 export function initWechatNotifyService(nextHooks: WechatNotifyHooks): void {
   hooks = nextHooks
-  void discoverWechatRegistrySources().finally(() => {
+  const st = adapter.getStatus()
+  if (!st.supported) {
+    broadcastSnapshot()
+    return
+  }
+
+  void adapter.discoverSources().finally(() => {
     const cfg = loadConfig()
-    if (cfg.enabled) {
-      startWatcher()
+    if (cfg.enabled && adapter.getStatus().supported) {
+      adapter.start(buildAdapterCallbacks())
     }
     broadcastSnapshot()
   })
 }
 
 export async function refreshWechatNotifySources(): Promise<WechatNotifySnapshot> {
-  await discoverWechatRegistrySources()
-  const cfg = loadConfig()
-  if (cfg.enabled && !isRunning) {
-    startWatcher()
+  if (adapter.getStatus().supported) {
+    await adapter.discoverSources()
+    const cfg = loadConfig()
+    if (cfg.enabled && !adapter.getStatus().running) {
+      adapter.start(buildAdapterCallbacks())
+    }
   }
   const snap = getWechatNotifySnapshot()
   broadcastSnapshot()
@@ -461,15 +261,16 @@ export async function updateWechatNotifyConfig(
   }
   saveConfig(next)
 
-  if (next.enabled) {
-    if (detectedAumids.length === 0) {
-      await discoverWechatRegistrySources()
+  const st = adapter.getStatus()
+  if (st.supported && next.enabled) {
+    if (st.detectedWechatAumids.length === 0) {
+      await adapter.discoverSources()
     }
-    if (!isRunning) {
-      startWatcher()
+    if (!adapter.getStatus().running) {
+      adapter.start(buildAdapterCallbacks())
     }
   } else {
-    stopWatcher()
+    adapter.stop()
   }
 
   const snap = getWechatNotifySnapshot()
@@ -478,21 +279,7 @@ export async function updateWechatNotifyConfig(
 }
 
 export async function activateWechatWindow(): Promise<{ ok: boolean; error?: string }> {
-  if (process.platform !== 'win32') {
-    return { ok: false, error: '当前仅支持在 Windows 上自动唤起 PC 微信' }
-  }
-  if (!detectedExePath || !existsSync(detectedExePath)) {
-    await discoverWechatRegistrySources()
-  }
-  const exe = detectedExePath || findFallbackWechatExe()
-  if (!exe || !existsSync(exe)) {
-    return { ok: false, error: '未找到本机微信安装路径（Weixin.exe / WeChat.exe）' }
-  }
-  const errMsg = await shell.openPath(exe)
-  if (errMsg) {
-    return { ok: false, error: `唤起微信失败: ${errMsg}` }
-  }
-  return { ok: true }
+  return await adapter.activateWechat()
 }
 
 export function triggerTestWechatReminder(): { ok: boolean; error?: string } {
@@ -517,6 +304,6 @@ export function triggerTestWechatReminder(): { ok: boolean; error?: string } {
 }
 
 export function disposeWechatNotifyService(): void {
-  stopWatcher()
+  adapter.dispose()
   hooks = null
 }

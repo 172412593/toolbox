@@ -402,6 +402,7 @@ export interface WechatObservedAppInfo {
 }
 
 export interface WechatNotifySnapshot {
+  platform: string
   supported: boolean
   dbAvailable: boolean
   running: boolean

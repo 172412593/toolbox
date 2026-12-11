@@ -772,7 +772,9 @@ export function PetSettingsPanel({
                       ? `监听中 · 已识别 ${wechatSnap.detectedWechatAumids.length + wechatSnap.config.extraAppIds.length} 个通道`
                       : wechatSnap.supported
                         ? '未开启'
-                        : '仅支持 Windows'}
+                        : wechatSnap.platform === 'darwin'
+                          ? 'macOS 接口已预留（待适配）'
+                          : '当前平台暂不支持'}
                   </span>
                   {wechatSnap.totalTriggeredCount > 0 && (
                     <span className="font-mono text-[10px] text-[var(--text-3)]">
@@ -790,7 +792,11 @@ export function PetSettingsPanel({
               checked={wechatSnap.config.enabled}
               onChange={(checked) => {
                 if (!wechatSnap.supported) {
-                  flashTip('当前平台不支持 Windows 通知监听')
+                  flashTip(
+                    wechatSnap.platform === 'darwin'
+                      ? 'macOS 微信通知监听接口已预留（wechat-notify-darwin.ts），待 mac 端补充实现'
+                      : '当前平台不支持微信通知监听'
+                  )
                   return
                 }
                 void patchWechatConfig(
@@ -833,7 +839,15 @@ export function PetSettingsPanel({
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-[11px] text-[var(--text-2)]">
             <span>
-              使用前提：电脑微信「设置 → 通知」开启<strong>新消息系统通知</strong>（需显示正文请勾选“显示消息详情”）。
+              {wechatSnap.platform === 'darwin' && !wechatSnap.supported ? (
+                <>
+                  macOS 端已预留完整接口（<code>wechat-notify-darwin.ts</code>）与曼波提醒链路，待接入 macOS 微信监听实现；点击右侧按钮仍可预览气泡效果。
+                </>
+              ) : (
+                <>
+                  使用前提：电脑微信「设置 → 通知」开启<strong>新消息系统通知</strong>（需显示正文请勾选“显示消息详情”）。
+                </>
+              )}
             </span>
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <Button
@@ -848,31 +862,37 @@ export function PetSettingsPanel({
                 <Bell className="h-3 w-3" />
                 测试微信提醒
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={async () => {
-                  const res = await window.toolbox.pet.activateWechat()
-                  if (!res.ok) flashTip(res.error || '未找到微信窗口')
-                }}
-              >
-                <ExternalLink className="h-3 w-3" />
-                唤起微信
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => void window.toolbox.app.openExternal('ms-settings:notifications')}
-              >
-                系统通知设置
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => setShowWechatDiag((v) => !v)}
-              >
-                {showWechatDiag ? '收起诊断' : '通道诊断'}
-              </Button>
+              {wechatSnap.supported && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={async () => {
+                    const res = await window.toolbox.pet.activateWechat()
+                    if (!res.ok) flashTip(res.error || '未找到微信窗口')
+                  }}
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  唤起微信
+                </Button>
+              )}
+              {wechatSnap.platform === 'win32' && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => void window.toolbox.app.openExternal('ms-settings:notifications')}
+                >
+                  系统通知设置
+                </Button>
+              )}
+              {wechatSnap.supported && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setShowWechatDiag((v) => !v)}
+                >
+                  {showWechatDiag ? '收起诊断' : '通道诊断'}
+                </Button>
+              )}
             </div>
           </div>
 

@@ -8,6 +8,7 @@ import {
   parseWindowsToastPayload,
   WechatNotificationDeduper
 } from '../src/main/services/wechat-notify-core.ts'
+import { createDarwinWechatNotifyAdapter } from '../src/main/services/wechat-notify-darwin.ts'
 
 test('parseWindowsToastPayload extracts sender, body, and XML entities cleanly', () => {
   const xml = Buffer.from(
@@ -88,4 +89,25 @@ test('WechatNotificationDeduper deduplicates by order/id and content within cool
   assert.equal(deduper.shouldEmit({ order: 10, id: 1, sender: '张三', body: '在吗' }, 1500), false)
   assert.equal(deduper.shouldEmit({ order: 11, id: 2, sender: '张三', body: '在吗' }, 2500), false)
   assert.equal(deduper.shouldEmit({ order: 12, id: 3, sender: '张三', body: '在吗' }, 5000), true)
+})
+
+test('createDarwinWechatNotifyAdapter exposes clean macOS placeholder contract without throwing', async () => {
+  const darwin = createDarwinWechatNotifyAdapter()
+  assert.equal(darwin.platform, 'darwin')
+  const st = darwin.getStatus()
+  assert.equal(st.platform, 'darwin')
+  assert.equal(st.supported, false)
+  assert.equal(st.running, false)
+  await darwin.discoverSources()
+  darwin.start({
+    getExtraAppIds: () => [],
+    onWechatMessage: () => {},
+    onObservedApp: () => {},
+    onStateChanged: () => {}
+  })
+  const act = await darwin.activateWechat()
+  assert.equal(act.ok, false)
+  assert.match(act.error || '', /macOS|darwin/)
+  darwin.stop()
+  darwin.dispose()
 })
