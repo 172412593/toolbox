@@ -38,6 +38,7 @@ import { getPluginIcon } from '../lib/icons'
 import type { RegisteredPlugin } from '../lib/plugin-registry'
 import { AiSettingsPanel } from './AiSettingsPanel'
 import { AutomationPanel } from './AutomationPanel'
+import { BrowserPoolPanel } from './BrowserPoolPanel'
 import { McpSettingsPanel } from './McpSettingsPanel'
 import { PetSettingsPanel } from './PetSettingsPanel'
 import { StorageBackupPanel } from './StorageBackupPanel'
@@ -51,7 +52,15 @@ import {
   ToggleSwitch
 } from './ui'
 
-export type SettingsTab = 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'automation' | 'storage' | 'general'
+export type SettingsTab =
+  | 'pet'
+  | 'hotkeys'
+  | 'ai'
+  | 'mcp'
+  | 'automation'
+  | 'browser'
+  | 'storage'
+  | 'general'
 
 interface SettingsViewProps {
   plugins: RegisteredPlugin[]
@@ -535,6 +544,10 @@ export function SettingsView({
               label: '自动化'
             },
             {
+              value: 'browser',
+              label: '托管浏览器'
+            },
+            {
               value: 'storage',
               label: '存储与备份'
             },
@@ -618,6 +631,8 @@ export function SettingsView({
       )}
 
       {activeTab === 'automation' && <AutomationPanel />}
+
+      {activeTab === 'browser' && <BrowserPoolPanel />}
 
       {activeTab === 'storage' && <StorageBackupPanel />}
 

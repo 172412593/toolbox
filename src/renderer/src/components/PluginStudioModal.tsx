@@ -83,6 +83,11 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.ai.chat({ profileId?, model?, messages, temperature?, maxTokens?, reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh", responseFormat?: "text" | "json", tools?, toolChoice?, timeoutMs? })\` -> \`Promise<{ ok, content?, toolCalls?, model?, profileId?, profileName?, provider?, usage?, durationMs, error? }>\` 通过宿主主进程统一调用大模型（API Key 永不离开主进程，自动适配 \`openai-compatible\` / \`anthropic\` / \`gemini\` 三类协议及各厂商思考强度参数与 function calling，\`messages\` 支持标准 OpenAI 格式及多模态 \`{ type: "image_url", image_url: { url: "data:image/png;base64,..." } }\`）。
   - \`window.toolboxPlugin.ai.openSettings()\` -> \`Promise<boolean>\` 直接跳转到 ToolBox「设置 → AI 配置」页面，方便用户在未配置模型时一键添加。
   - \`window.toolboxPlugin.ai.onConfigChange(cb)\` -> \`unsubscribe\` 监听用户在设置中增删改全局 AI 配置，实时刷新插件内的模型下拉框。
+  - \`window.toolboxPlugin.secrets.{set(key, value), get(key), has(key), delete(key), listKeys()}\` -> 基于操作系统原生密钥库（Windows DPAPI / macOS Keychain）的插件隔离加密保险箱，适合存 Token / Cookie / 密码 / AK-SK（严禁再明文存 \`localStorage\`）。
+  - \`window.toolboxPlugin.storage.{get(key), set(key, value, meta?), delete(key), list(options?), search(query, options?)}\` -> 统一命名空间持久化 KV 数据层与全文检索（\`meta\` 支持 \`{ title?, tags?, searchableText? }\`）；存入的数据会自动纳入「设置 → 存储与备份」加密备份，并支持全局命令面板（\`Alt+Space\` 输入 \`kv 关键词\`）一键检索。
+  - \`window.toolboxPlugin.transfer.{listTargets(payload?), send(targetId, payload), onReceive(cb)}\` -> 跨插件「发送到（Send To）」数据总线，支持在插件间直接流转文本 / JSON / 图片 DataURL / 本地文件路径；若在 \`manifest.json\` 中声明 \`"accepts": ["text", "json", "file", "image", "url"]\`，本插件将自动出现在剪贴板、截图、命令面板与其他插件的「发送到」菜单中，并支持 \`toolbox://open/<pluginId>\` 深链唤起。
+  - \`window.toolboxPlugin.jobs.{create(input), update(jobId, patch), complete(jobId, result?), fail(jobId, error)}\` -> 将耗时批处理/下载/转换任务接入主窗口底栏统一的「后台任务中心」，展示进度条、阶段提示与可一键打开的产出文件。
+  - \`window.toolboxPlugin.browser.{listProfiles(), listTabs(profileId?), openPage(url, options?), readText(options?), evalJs(expression, options?), click(selector, options?), fill(selector, value, options?), screenshot(options?)}\` -> 复用 ToolBox「设置 → 托管浏览器」的共享持久化 Chromium/Edge CDP 会话池（零打包、无需安装 Playwright/Puppeteer，直接复用用户已登录的内网/办公系统 Cookie；\`options\` 均可传 \`profileId\` 默认 \`"default"\` 与 \`tabId\`）。
 
 ### 3. 强制约定：调用大模型的插件必须优先复用 ToolBox 全局 AI 配置
 如果本插件需要调用 LLM / 视觉多模态模型（如翻译、总结、润色、结构化提取、识图等），请**严格遵守以下约定**：
@@ -99,7 +104,11 @@ ${backendBridgeDoc}
 ### 5. 可选：向外部 AI 暴露 MCP 工具（\`manifest.mcpTools\`，仅 python / node 插件）
 ToolBox 内置本地 MCP Streamable HTTP 服务（\`127.0.0.1:17891/mcp\`）。若本插件有适合外部 AI（Cursor / Claude Code / Antigravity / Codex）直接调用的无头能力，可在 \`manifest.json\` 添加 \`mcpTools\` 数组：
 - 每项包含 \`name\`（英文下划线短名，宿主自动加前缀 \`<pluginSlug>__<name>\`）、\`title\`、\`description\`、\`inputSchema\`（标准 JSON Schema object；或表单插件可设 \`fromUiSchema: true\`）、可选 \`fixedInput\`（锁定如 \`{ "action": "list" }\` 防止 AI 篡改）、\`readOnly\`（\`true\` 只读默认开启，\`false\` 写操作需用户在设置勾选后放行）、可选 \`destructive\` / \`timeoutMs\`。
-- 后端脚本可直接复用现有 \`pythonScript\` / \`nodeScript\`，无需额外重写；若需返回图片给多模态 AI，可在 \`__TOOLBOX_RESULT__\` 对象中包含 \`_mcpContent: [{ type: "image", data: base64, mimeType: "image/png" }]\`。`
+- 后端脚本可直接复用现有 \`pythonScript\` / \`nodeScript\`，无需额外重写；若需返回图片给多模态 AI，可在 \`__TOOLBOX_RESULT__\` 对象中包含 \`_mcpContent: [{ type: "image", data: base64, mimeType: "image/png" }]\`。
+
+### 6. 可选：平台总线与全局命令面板集成（\`manifest.accepts\` & \`manifest.quickActions\`）
+- \`"accepts": ["text" | "json" | "url" | "file" | "image"]\`：声明后本插件会自动注册到全局「发送到（Send To）」目标清单，用户可在剪贴板、区域截图、命令面板或其他插件一键把数据送入本插件，并在 \`window.toolboxPlugin.transfer.onReceive(payload => ...)\` 中接收处理。
+- \`"quickActions": [{ "id": "...", "name": "...", "description": "...", "keywords": ["..."], "actionId": "..." }]\`：声明后会直接出现在全局命令面板（\`Alt+Space\`）的实时搜索结果中。`
 }
 
 function buildBackendSpec(kind: 'python' | 'node'): string {
@@ -398,7 +407,8 @@ function buildAiPluginPrompt(
   sections.push(`## 质量底线与安全规范
 - 完整实现所有交互、参数校验、加载态、错误提示与空状态，严禁留 TODO、伪数据或未绑定事件。
 - 界面布局适配 \`100vh\` 桌面工作区（无多余外层滚动条，左右分栏或顶部操作栏清晰克制），支持离线无外网运行，正确处理 Windows 路径与中文 UTF-8。
-- 若插件依赖大模型能力：优先接入 ToolBox 全局 AI 配置（\`window.toolboxPlugin.ai.*\` 托管调用，或 \`"usesAi": true\` 读取 \`TOOLBOX_AI_*\` 环境变量），提供全局模型下拉选择与 \`openSettings()\` 快捷引导，绝不在日志/界面/返回值中明文暴露 API Key。`)
+- 若插件依赖大模型能力：优先接入 ToolBox 全局 AI 配置（\`window.toolboxPlugin.ai.*\` 托管调用，或 \`"usesAi": true\` 读取 \`TOOLBOX_AI_*\` 环境变量），提供全局模型下拉选择与 \`openSettings()\` 快捷引导，绝不在日志/界面/返回值中明文暴露 API Key。
+- 若插件需保存凭据/Token/密码：优先使用 \`window.toolboxPlugin.secrets.*\` 加密存储，业务数据优先使用 \`window.toolboxPlugin.storage.*\` 以便纳入统一搜索与加密迁移；若需访问带登录态网页，优先使用 \`window.toolboxPlugin.browser.*\` 共享托管会话。`)
 
   return sections.join('\n\n---\n\n')
 }

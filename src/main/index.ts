@@ -18,6 +18,7 @@ import { disposeClipboardService } from './services/clipboard-service'
 import { getExternalPluginDirById } from './services/external-plugins'
 import { disposeHotkeyService } from './services/hotkey-service'
 import { disposeLauncherService } from './services/launcher-service'
+import { disposeManagedBrowserService } from './services/managed-browser-service'
 import { disposeMcpService } from './services/mcp-server'
 import { consumePendingCaptureSource, disposeAllMediaJobs } from './services/media-service'
 import { disposeAllActiveRuns } from './services/python-runner'
@@ -370,6 +371,16 @@ html, body {
       update: function (jobId, patch) { return callHost('jobs.update', { jobId: jobId, patch: patch || {} }); },
       complete: function (jobId, result) { return callHost('jobs.complete', { jobId: jobId, result: result || {} }); },
       fail: function (jobId, error) { return callHost('jobs.fail', { jobId: jobId, error: String(error || '') }); }
+    },
+    browser: {
+      listProfiles: function () { return callHost('browser.listProfiles', {}); },
+      listTabs: function (profileId) { return callHost('browser.listTabs', { profileId: profileId || 'default' }); },
+      openPage: function (url, options) { return callHost('browser.openPage', { url: String(url || ''), options: options || {} }); },
+      readText: function (options) { return callHost('browser.readText', options || {}); },
+      evalJs: function (expression, options) { return callHost('browser.evalJs', { expression: String(expression || ''), options: options || {} }); },
+      click: function (selector, options) { return callHost('browser.click', { selector: String(selector || ''), options: options || {} }); },
+      fill: function (selector, value, options) { return callHost('browser.fill', { selector: String(selector || ''), value: String(value ?? ''), options: options || {} }); },
+      screenshot: function (options) { return callHost('browser.screenshot', options || {}); }
     }
   };
 
@@ -782,6 +793,7 @@ app.on('will-quit', () => {
   disposeClipboardService()
   disposePetService()
   disposeLauncherService()
+  disposeManagedBrowserService()
   disposeScreenshotService()
   disposeSelectionService()
   disposeHotkeyService()

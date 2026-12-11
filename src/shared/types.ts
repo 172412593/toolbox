@@ -1427,6 +1427,68 @@ export interface FfmpegFrameResult {
   error?: string
 }
 
+export interface ManagedBrowserExecutableInfo {
+  label: string
+  path: string
+}
+
+export interface ManagedBrowserProfile {
+  id: string
+  name: string
+  description?: string
+  createdAt: number
+  lastUsedAt?: number
+  userDataDir: string
+  running: boolean
+  headless?: boolean
+  port?: number
+  pid?: number
+  tabsCount?: number
+}
+
+export interface ManagedBrowserTab {
+  id: string
+  title: string
+  url: string
+  type: string
+  webSocketDebuggerUrl?: string
+}
+
+export interface ManagedBrowserSnapshot {
+  executablePath: string | null
+  customExecutablePath: string
+  detectedExecutables: ManagedBrowserExecutableInfo[]
+  profiles: ManagedBrowserProfile[]
+}
+
+export interface ManagedBrowserEvalResult {
+  ok: boolean
+  value?: unknown
+  tabId?: string
+  url?: string
+  title?: string
+  error?: string
+}
+
+export interface ManagedBrowserTextResult {
+  ok: boolean
+  tabId?: string
+  url?: string
+  title?: string
+  text?: string
+  truncated?: boolean
+  error?: string
+}
+
+export interface ManagedBrowserScreenshotResult {
+  ok: boolean
+  tabId?: string
+  url?: string
+  title?: string
+  dataUrl?: string
+  error?: string
+}
+
 export interface ToolboxAPI {
   app: {
     getSystemInfo: () => Promise<SystemInfo>
@@ -1742,5 +1804,65 @@ export interface ToolboxAPI {
     runRule: (ruleId: string, sampleInput?: string) => Promise<AutomationRunLog | null>
     clearLogs: () => Promise<AutomationSnapshot>
     onChange: (listener: (snapshot: AutomationSnapshot) => void) => () => void
+  }
+  browser: {
+    getSnapshot: () => Promise<ManagedBrowserSnapshot>
+    updateConfig: (patch: { customExecutablePath?: string }) => Promise<ManagedBrowserSnapshot>
+    createProfile: (input: {
+      id?: string
+      name: string
+      description?: string
+    }) => Promise<{
+      ok: boolean
+      profile?: ManagedBrowserProfile
+      snapshot?: ManagedBrowserSnapshot
+      error?: string
+    }>
+    deleteProfile: (
+      profileId: string
+    ) => Promise<{ ok: boolean; snapshot?: ManagedBrowserSnapshot; error?: string }>
+    launchProfile: (
+      profileId: string,
+      options?: { headless?: boolean; url?: string }
+    ) => Promise<{
+      ok: boolean
+      port?: number
+      snapshot?: ManagedBrowserSnapshot
+      error?: string
+    }>
+    stopProfile: (profileId: string) => Promise<ManagedBrowserSnapshot>
+    listTabs: (
+      profileId?: string
+    ) => Promise<{ ok: boolean; tabs: ManagedBrowserTab[]; error?: string }>
+    openPage: (
+      profileId: string,
+      url: string,
+      options?: { headless?: boolean; waitMs?: number }
+    ) => Promise<{ ok: boolean; tab?: ManagedBrowserTab; error?: string }>
+    readText: (
+      profileId: string,
+      options?: { tabId?: string; url?: string; selector?: string; maxLength?: number }
+    ) => Promise<ManagedBrowserTextResult>
+    evalJs: (
+      profileId: string,
+      expression: string,
+      options?: { tabId?: string; awaitPromise?: boolean }
+    ) => Promise<ManagedBrowserEvalResult>
+    click: (
+      profileId: string,
+      selector: string,
+      options?: { tabId?: string }
+    ) => Promise<{ ok: boolean; matched?: boolean; error?: string }>
+    fill: (
+      profileId: string,
+      selector: string,
+      value: string,
+      options?: { tabId?: string }
+    ) => Promise<{ ok: boolean; matched?: boolean; error?: string }>
+    screenshot: (
+      profileId: string,
+      options?: { tabId?: string; fullPage?: boolean }
+    ) => Promise<ManagedBrowserScreenshotResult>
+    onChange: (listener: (snapshot: ManagedBrowserSnapshot) => void) => () => void
   }
 }

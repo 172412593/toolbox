@@ -52,6 +52,11 @@ ext-my-tool/
   - `onAction(cb)`：订阅用户在「应用设置 → 热键」或 `Ctrl+K` 触发的无参快捷动作（`cb(actionId, payload)`）
   - `onMcpDataChanged(cb)`：当外部 AI 通过 MCP 修改了本插件数据后触发实时刷新
   - `ai.listProfiles()` / `ai.chat(req)` / `ai.openSettings()` / `ai.onConfigChange(cb)`：直接复用 ToolBox「设置 → AI 配置」中的多组全局 AI 模型（API Key 永不离开主进程，自动兼容 OpenAI 兼容 / Anthropic / Gemini 协议）
+  - `secrets.set(key, val)` / `secrets.get(key)` / `secrets.has(key)` / `secrets.delete(key)` / `secrets.listKeys()`：基于 OS 原生加密（DPAPI / Keychain）的插件隔离凭据保险箱
+  - `storage.get(key)` / `storage.set(key, val, meta?)` / `storage.delete(key)` / `storage.list(opts?)` / `storage.search(query, opts?)`：统一命名空间持久化 KV 数据层与全文检索（自动支持加密备份和 `Alt+Space` 全局 `kv` 搜索）
+  - `transfer.listTargets(payload?)` / `transfer.send(targetId, payload)` / `transfer.onReceive(cb)`：跨插件「发送到（Send To）」数据流转总线
+  - `jobs.create(input)` / `jobs.update(jobId, patch)` / `jobs.complete(jobId, res?)` / `jobs.fail(jobId, err)`：向主窗口底栏「后台任务中心」上报长任务进度与产物文件
+  - `browser.listProfiles()` / `browser.listTabs(profileId?)` / `browser.openPage(url, opts?)` / `browser.readText(opts?)` / `browser.evalJs(expr, opts?)` / `browser.click(sel, opts?)` / `browser.fill(sel, val, opts?)` / `browser.screenshot(opts?)`：共享托管 Chromium/Edge CDP 浏览器会话池（复用已登录内网/办公态）
 
 ### 2.5 无参外部调用与全局热键协议（`manifest.actions`）
 任意插件（内置或外部）均可在 `manifest.json` 中声明 `actions` 数组，声明后会自动出现在 ToolBox「设置 → 热键与插件动作」与 `Ctrl+K` 中：
@@ -176,6 +181,44 @@ window.toolboxPlugin.ai.onConfigChange(() => refreshAiDropdown())
 3. **空状态友好**：当 `profiles.length === 0` 时，必须提供一键跳转 `window.toolboxPlugin.ai.openSettings()` 的引导按钮。
 
 参考示例：[plugins/weekly-report-analyzer/](plugins/weekly-report-analyzer/manifest.json)、[plugins/color-contrast-studio/](plugins/color-contrast-studio/manifest.json)。
+
+### 2.8 底层平台能力集成（密钥保险箱 / 统一存储 / Send To 总线 / 后台任务 / 托管浏览器）
+1. **OS 加密凭据保险箱（`window.toolboxPlugin.secrets`）**：
+   宿主以当前插件 `manifest.id` 作为隔离命名空间，所有密文经 Electron `safeStorage`（Windows DPAPI / macOS Keychain）落盘，支持在「设置 → 存储与备份」中加密导出与换机迁移：
+   ```js
+   await window.toolboxPlugin.secrets.set('access_token', token)
+   const saved = await window.toolboxPlugin.secrets.get('access_token')
+   ```
+2. **统一持久化数据与全局搜索（`window.toolboxPlugin.storage`）**：
+   支持写入任意 JSON 数据并附带 `meta: { title, tags, searchableText }`，自动进入全插件检索索引（用户按 `Alt+Space` 输入 `kv 关键词` 可全局直达）：
+   ```js
+   await window.toolboxPlugin.storage.set('snippet:nginx', { conf }, {
+     title: 'Nginx 反向代理模板',
+     tags: ['nginx', 'ops'],
+     searchableText: 'nginx proxy_pass websocket'
+   })
+   const hits = await window.toolboxPlugin.storage.search('nginx')
+   ```
+3. **跨插件「发送到（Send To）」总线与深链（`manifest.accepts` + `window.toolboxPlugin.transfer`）**：
+   在 `manifest.json` 声明 `"accepts": ["text", "json", "file", "image", "url"]` 后，即可被剪贴板、区域截图、命令面板与其他插件一键投递；通过 `toolbox://open/<pluginId>` 可从外部脚本或浏览器直达本插件：
+   ```js
+   window.toolboxPlugin.transfer.onReceive((payload) => {
+     if (payload.text) loadInputText(payload.text)
+     if (payload.filePaths?.length) loadFiles(payload.filePaths)
+   })
+   ```
+4. **统一后台任务中心（`window.toolboxPlugin.jobs`）**：
+   耗时批处理/上传/转换可上报到主窗口底栏的「后台任务」抽屉，实时显示进度、阶段与可点击打开的产物文件。
+5. **共享托管浏览器会话池（`window.toolboxPlugin.browser`）**：
+   零打包复用系统已安装的 Edge / Chrome，通过原生 CDP 协议读写页面与操作 DOM。用户只需在「设置 → 托管浏览器」点击一次 **「有头打开登录」** 登录公司内网/OA/文档，所有插件与桌面宠物曼波即可共享持久化登录态：
+   ```js
+   const page = await window.toolboxPlugin.browser.readText({
+     profileId: 'default',
+     url: 'https://internal.example.com/dashboard',
+     maxLength: 6000
+   })
+   if (page.ok) console.log(page.title, page.text)
+   ```
 
 ### 3. 打包为 `.tbplugin`
 `.tbplugin` 是根目录包含 `manifest.json` 的标准 ZIP 压缩包。可直接用应用右上角 **「AI 插件 → 导出插件包」**，或用一行 Python 命令打包：

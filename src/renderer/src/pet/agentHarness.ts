@@ -194,6 +194,50 @@ export const BUILTIN_AGENT_TOOLS: AiToolDefinition[] = [
       },
       required: ['text']
     }
+  },
+  {
+    name: 'agent_browser_list_tabs',
+    description:
+      '查看 ToolBox 共享托管浏览器（支持已登录的内网/办公会话）的可用配置与当前打开的标签页列表。',
+    parameters: {
+      type: 'object',
+      properties: {
+        profileId: {
+          type: 'string',
+          description: '可选：浏览器配置 ID，默认 "default"（默认办公账号）'
+        }
+      }
+    }
+  },
+  {
+    name: 'agent_browser_read_page',
+    description:
+      '使用 ToolBox 共享托管浏览器（自动复用已登录的 Cookie/会话）打开指定网址或读取已有标签页的可视文本正文。适合读取需要登录的内网文档、工单或网页内容。',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: '可选：要打开并读取的 http/https 网址（省略则读取当前活动标签页）'
+        },
+        profileId: {
+          type: 'string',
+          description: '可选：浏览器配置 ID，默认 "default"'
+        },
+        tabId: {
+          type: 'string',
+          description: '可选：指定要读取的标签页 ID'
+        },
+        selector: {
+          type: 'string',
+          description: '可选：仅提取匹配 CSS 选择器内的文本'
+        },
+        maxLength: {
+          type: 'number',
+          description: '可选：最大返回字符数（默认 6000）'
+        }
+      }
+    }
   }
 ]
 
@@ -835,7 +879,9 @@ export async function runManboAgentHarness(
           agent_read_file: '读取本地文件内容',
           agent_list_dir: '列出本地目录内容',
           agent_open_path: '打开文件或链接',
-          agent_copy_text: '复制到剪贴板'
+          agent_copy_text: '复制到剪贴板',
+          agent_browser_list_tabs: '查看托管浏览器标签页',
+          agent_browser_read_page: '读取托管浏览器网页内容'
         }
         const label = builtinLabels[tc.name] || tc.name
         const stepRec: AgentStepRecord = {
@@ -902,6 +948,41 @@ export async function runManboAgentHarness(
             const text = String(args.text ?? '')
             await window.toolbox.app.copyText(text)
             outObj = { ok: true, copiedLength: text.length }
+          } else if (tc.name === 'agent_browser_list_tabs') {
+            const profileId =
+              typeof args.profileId === 'string' && args.profileId.trim()
+                ? args.profileId.trim()
+                : 'default'
+            const [snap, tabsRes] = await Promise.all([
+              window.toolbox.browser.getSnapshot(),
+              window.toolbox.browser.listTabs(profileId)
+            ])
+            outObj = {
+              ok: tabsRes.ok,
+              executableAvailable: Boolean(snap.executablePath),
+              profileId,
+              profiles: snap.profiles.map((p) => ({
+                id: p.id,
+                name: p.name,
+                running: p.running,
+                headless: p.headless,
+                tabsCount: p.tabsCount ?? 0
+              })),
+              tabs: tabsRes.tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+              error: tabsRes.error
+            }
+          } else if (tc.name === 'agent_browser_read_page') {
+            const profileId =
+              typeof args.profileId === 'string' && args.profileId.trim()
+                ? args.profileId.trim()
+                : 'default'
+            const resRead = await window.toolbox.browser.readText(profileId, {
+              url: typeof args.url === 'string' ? args.url : undefined,
+              tabId: typeof args.tabId === 'string' ? args.tabId : undefined,
+              selector: typeof args.selector === 'string' ? args.selector : undefined,
+              maxLength: typeof args.maxLength === 'number' ? args.maxLength : 6000
+            })
+            outObj = resRead as unknown as Record<string, unknown>
           } else {
             outObj = { ok: false, error: `未知内置工具: ${tc.name}` }
           }

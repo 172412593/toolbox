@@ -21,6 +21,7 @@ import type {
   HotkeyTriggerEvent,
   JobsSnapshot,
   LauncherResultItem,
+  ManagedBrowserSnapshot,
   McpServerSnapshot,
   MediaProgressEvent,
   PetAnimState,
@@ -540,6 +541,47 @@ const api: ToolboxAPI = {
       ipcRenderer.on('automation:changed', wrapped)
       return () => {
         ipcRenderer.removeListener('automation:changed', wrapped)
+      }
+    }
+  },
+  browser: {
+    getSnapshot: () => ipcRenderer.invoke('browser:getSnapshot'),
+    updateConfig: (patch: { customExecutablePath?: string }) =>
+      ipcRenderer.invoke('browser:updateConfig', patch),
+    createProfile: (input: { id?: string; name: string; description?: string }) =>
+      ipcRenderer.invoke('browser:createProfile', input),
+    deleteProfile: (profileId: string) => ipcRenderer.invoke('browser:deleteProfile', profileId),
+    launchProfile: (profileId: string, options?: { headless?: boolean; url?: string }) =>
+      ipcRenderer.invoke('browser:launchProfile', profileId, options),
+    stopProfile: (profileId: string) => ipcRenderer.invoke('browser:stopProfile', profileId),
+    listTabs: (profileId?: string) => ipcRenderer.invoke('browser:listTabs', profileId),
+    openPage: (profileId: string, url: string, options?: { headless?: boolean; waitMs?: number }) =>
+      ipcRenderer.invoke('browser:openPage', profileId, url, options),
+    readText: (
+      profileId: string,
+      options?: { tabId?: string; url?: string; selector?: string; maxLength?: number }
+    ) => ipcRenderer.invoke('browser:readText', profileId, options),
+    evalJs: (
+      profileId: string,
+      expression: string,
+      options?: { tabId?: string; awaitPromise?: boolean }
+    ) => ipcRenderer.invoke('browser:evalJs', profileId, expression, options),
+    click: (profileId: string, selector: string, options?: { tabId?: string }) =>
+      ipcRenderer.invoke('browser:click', profileId, selector, options),
+    fill: (profileId: string, selector: string, value: string, options?: { tabId?: string }) =>
+      ipcRenderer.invoke('browser:fill', profileId, selector, value, options),
+    screenshot: (profileId: string, options?: { tabId?: string; fullPage?: boolean }) =>
+      ipcRenderer.invoke('browser:screenshot', profileId, options),
+    onChange: (listener: (snapshot: ManagedBrowserSnapshot) => void) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        payload: ManagedBrowserSnapshot
+      ): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('browser:changed', wrapped)
+      return () => {
+        ipcRenderer.removeListener('browser:changed', wrapped)
       }
     }
   }

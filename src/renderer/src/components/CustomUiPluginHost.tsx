@@ -392,6 +392,78 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
             String(args.error ?? '任务失败')
           )
         }
+        case 'browser.listProfiles': {
+          const snap = await window.toolbox.browser.getSnapshot()
+          return {
+            executableAvailable: Boolean(snap.executablePath),
+            profiles: snap.profiles.map((p) => ({
+              id: p.id,
+              name: p.name,
+              description: p.description,
+              running: p.running,
+              headless: p.headless,
+              tabsCount: p.tabsCount
+            }))
+          }
+        }
+        case 'browser.listTabs': {
+          return await window.toolbox.browser.listTabs(
+            typeof args.profileId === 'string' && args.profileId ? args.profileId : 'default'
+          )
+        }
+        case 'browser.openPage': {
+          const opts = (args.options as { profileId?: string; headless?: boolean; waitMs?: number } | undefined) || {}
+          return await window.toolbox.browser.openPage(
+            opts.profileId || 'default',
+            String(args.url ?? ''),
+            { headless: opts.headless, waitMs: opts.waitMs }
+          )
+        }
+        case 'browser.readText': {
+          const profileId =
+            typeof args.profileId === 'string' && args.profileId ? args.profileId : 'default'
+          return await window.toolbox.browser.readText(profileId, {
+            tabId: typeof args.tabId === 'string' ? args.tabId : undefined,
+            url: typeof args.url === 'string' ? args.url : undefined,
+            selector: typeof args.selector === 'string' ? args.selector : undefined,
+            maxLength: typeof args.maxLength === 'number' ? args.maxLength : undefined
+          })
+        }
+        case 'browser.evalJs': {
+          const opts =
+            (args.options as { profileId?: string; tabId?: string; awaitPromise?: boolean } | undefined) ||
+            {}
+          return await window.toolbox.browser.evalJs(
+            opts.profileId || 'default',
+            String(args.expression ?? ''),
+            { tabId: opts.tabId, awaitPromise: opts.awaitPromise }
+          )
+        }
+        case 'browser.click': {
+          const opts = (args.options as { profileId?: string; tabId?: string } | undefined) || {}
+          return await window.toolbox.browser.click(
+            opts.profileId || 'default',
+            String(args.selector ?? ''),
+            { tabId: opts.tabId }
+          )
+        }
+        case 'browser.fill': {
+          const opts = (args.options as { profileId?: string; tabId?: string } | undefined) || {}
+          return await window.toolbox.browser.fill(
+            opts.profileId || 'default',
+            String(args.selector ?? ''),
+            String(args.value ?? ''),
+            { tabId: opts.tabId }
+          )
+        }
+        case 'browser.screenshot': {
+          const profileId =
+            typeof args.profileId === 'string' && args.profileId ? args.profileId : 'default'
+          return await window.toolbox.browser.screenshot(profileId, {
+            tabId: typeof args.tabId === 'string' ? args.tabId : undefined,
+            fullPage: Boolean(args.fullPage)
+          })
+        }
         default:
           throw new Error(`未知的 toolboxPlugin 方法: ${method}`)
       }

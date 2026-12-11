@@ -33,6 +33,21 @@ import {
   getJobsSnapshot,
   updateBackgroundJob
 } from '../services/job-service'
+import {
+  captureBrowserScreenshot,
+  clickBrowserSelector,
+  createBrowserProfile,
+  deleteBrowserProfile,
+  evalBrowserScript,
+  fillBrowserSelector,
+  getManagedBrowserSnapshot,
+  launchBrowserProfile,
+  listBrowserTabs,
+  openBrowserPage,
+  readBrowserPageText,
+  stopBrowserProfile,
+  updateManagedBrowserConfig
+} from '../services/managed-browser-service'
 import { getPluginDataStore } from '../services/plugin-store-service'
 import {
   executeLauncherItem,
@@ -239,4 +254,69 @@ export function registerPlatformIpc(ctx: IpcContext): void {
     runAutomationRuleById(String(ruleId || ''), sampleInput)
   )
   ipcMain.handle('automation:clearLogs', () => clearAutomationLogs())
+
+  // ---- Shared Managed Chromium / Edge CDP Session Pool ----
+  ipcMain.handle('browser:getSnapshot', () => getManagedBrowserSnapshot())
+  ipcMain.handle('browser:updateConfig', (_e, patch: { customExecutablePath?: string }) =>
+    updateManagedBrowserConfig(patch || {})
+  )
+  ipcMain.handle(
+    'browser:createProfile',
+    (_e, input: { id?: string; name: string; description?: string }) =>
+      createBrowserProfile(input || { name: '' })
+  )
+  ipcMain.handle('browser:deleteProfile', (_e, profileId: string) =>
+    deleteBrowserProfile(String(profileId || ''))
+  )
+  ipcMain.handle(
+    'browser:launchProfile',
+    (_e, profileId: string, options?: { headless?: boolean; url?: string }) =>
+      launchBrowserProfile(String(profileId || 'default'), options)
+  )
+  ipcMain.handle('browser:stopProfile', (_e, profileId: string) =>
+    stopBrowserProfile(String(profileId || 'default'))
+  )
+  ipcMain.handle('browser:listTabs', (_e, profileId?: string) => listBrowserTabs(profileId))
+  ipcMain.handle(
+    'browser:openPage',
+    (_e, profileId: string, url: string, options?: { headless?: boolean; waitMs?: number }) =>
+      openBrowserPage(String(profileId || 'default'), String(url || ''), options)
+  )
+  ipcMain.handle(
+    'browser:readText',
+    (
+      _e,
+      profileId: string,
+      options?: { tabId?: string; url?: string; selector?: string; maxLength?: number }
+    ) => readBrowserPageText(String(profileId || 'default'), options)
+  )
+  ipcMain.handle(
+    'browser:evalJs',
+    (
+      _e,
+      profileId: string,
+      expression: string,
+      options?: { tabId?: string; awaitPromise?: boolean }
+    ) => evalBrowserScript(String(profileId || 'default'), String(expression || ''), options)
+  )
+  ipcMain.handle(
+    'browser:click',
+    (_e, profileId: string, selector: string, options?: { tabId?: string }) =>
+      clickBrowserSelector(String(profileId || 'default'), String(selector || ''), options)
+  )
+  ipcMain.handle(
+    'browser:fill',
+    (_e, profileId: string, selector: string, value: string, options?: { tabId?: string }) =>
+      fillBrowserSelector(
+        String(profileId || 'default'),
+        String(selector || ''),
+        String(value ?? ''),
+        options
+      )
+  )
+  ipcMain.handle(
+    'browser:screenshot',
+    (_e, profileId: string, options?: { tabId?: string; fullPage?: boolean }) =>
+      captureBrowserScreenshot(String(profileId || 'default'), options)
+  )
 }
