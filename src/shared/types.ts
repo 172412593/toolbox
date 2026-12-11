@@ -460,6 +460,143 @@ export interface PetChatHistoryItem {
   steps?: PetChatHistoryStep[]
 }
 
+export interface SecretKeyMeta {
+  scope: string
+  key: string
+  encrypted: boolean
+  updatedAt: number
+}
+
+export interface SecretScopeSummary {
+  scope: string
+  count: number
+  encryptedCount: number
+  updatedAt: number
+}
+
+export interface SecretVaultSnapshot {
+  encryptionAvailable: boolean
+  platform: string
+  totalKeys: number
+  scopes: SecretScopeSummary[]
+}
+
+export interface PluginStorageSetMeta {
+  title?: string
+  tags?: string[]
+  searchableText?: string
+}
+
+export interface PluginStorageEntry {
+  scope: string
+  key: string
+  value: unknown
+  title?: string
+  tags?: string[]
+  updatedAt: number
+  sizeBytes: number
+}
+
+export interface PluginStorageSearchHit {
+  scope: string
+  key: string
+  title: string
+  tags?: string[]
+  snippet: string
+  score: number
+  updatedAt: number
+}
+
+export interface PluginStorageScopeSummary {
+  scope: string
+  itemCount: number
+  totalBytes: number
+  updatedAt: number
+}
+
+export interface PluginStorageStats {
+  totalScopes: number
+  totalItems: number
+  totalBytes: number
+  scopes: PluginStorageScopeSummary[]
+}
+
+export interface BackupInstalledPluginRef {
+  id: string
+  name: string
+  version: string
+}
+
+export interface BackupCounts {
+  aiProfiles: number
+  secrets: number
+  storageItems: number
+  hotkeys: number
+  installedPlugins: number
+  hasPetConfig: boolean
+  hasMcpConfig: boolean
+  hasClipboardConfig: boolean
+}
+
+export interface BackupExportOptions {
+  includeSecrets: boolean
+  passphrase?: string
+}
+
+export interface BackupExportResult {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  sizeBytes?: number
+  encrypted?: boolean
+  sanitized?: boolean
+  counts?: BackupCounts
+  error?: string
+}
+
+export interface BackupInspectResult {
+  ok: boolean
+  filePath?: string
+  createdAt?: string
+  appVersion?: string
+  platform?: string
+  encrypted?: boolean
+  sanitized?: boolean
+  needsPassphrase?: boolean
+  counts?: BackupCounts
+  missingPlugins?: BackupInstalledPluginRef[]
+  error?: string
+}
+
+export interface BackupImportSections {
+  ai?: boolean
+  secrets?: boolean
+  pluginStorage?: boolean
+  hotkeys?: boolean
+  petConfig?: boolean
+  mcpConfig?: boolean
+  clipboardConfig?: boolean
+}
+
+export interface BackupImportOptions {
+  filePath: string
+  passphrase?: string
+  mergeMode?: 'merge' | 'overwrite'
+  sections?: BackupImportSections
+}
+
+export interface BackupImportResult {
+  ok: boolean
+  restored?: {
+    aiProfiles: number
+    secrets: number
+    storageItems: number
+    hotkeys: number
+  }
+  missingPlugins?: BackupInstalledPluginRef[]
+  error?: string
+}
+
 export type ClipboardItemKind = 'text' | 'code' | 'url' | 'color' | 'image' | 'files'
 
 export interface ClipboardFileRef {
@@ -1236,5 +1373,40 @@ export interface ToolboxAPI {
     ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>
     refreshFileStates: () => Promise<ClipboardSnapshot>
     onChange: (listener: (snapshot: ClipboardSnapshot) => void) => () => void
+  }
+  secrets: {
+    getSnapshot: () => Promise<SecretVaultSnapshot>
+    set: (scope: string, key: string, value: string) => Promise<{ ok: boolean; encrypted: boolean }>
+    get: (scope: string, key: string) => Promise<string | null>
+    has: (scope: string, key: string) => Promise<boolean>
+    delete: (scope: string, key: string) => Promise<boolean>
+    listKeys: (scope: string) => Promise<SecretKeyMeta[]>
+    clearScope: (scope: string) => Promise<boolean>
+  }
+  storage: {
+    getStats: () => Promise<PluginStorageStats>
+    get: (scope: string, key: string) => Promise<PluginStorageEntry | null>
+    set: (
+      scope: string,
+      key: string,
+      value: unknown,
+      meta?: PluginStorageSetMeta
+    ) => Promise<PluginStorageEntry>
+    delete: (scope: string, key: string) => Promise<boolean>
+    clearScope: (scope: string) => Promise<boolean>
+    list: (
+      scope: string,
+      options?: { prefix?: string; limit?: number }
+    ) => Promise<PluginStorageEntry[]>
+    search: (
+      query: string,
+      options?: { scope?: string; limit?: number }
+    ) => Promise<PluginStorageSearchHit[]>
+  }
+  backup: {
+    export: (options: BackupExportOptions) => Promise<BackupExportResult>
+    pickFile: () => Promise<string | null>
+    inspect: (filePath: string, passphrase?: string) => Promise<BackupInspectResult>
+    import: (options: BackupImportOptions) => Promise<BackupImportResult>
   }
 }

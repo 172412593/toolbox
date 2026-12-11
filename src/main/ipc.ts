@@ -14,6 +14,7 @@ import { registerClipboardIpc } from './ipc/clipboard-ipc'
 import { registerHubAndUpdaterIpc } from './ipc/hub-updater-ipc'
 import { registerMediaIpc } from './ipc/media-ipc'
 import { registerPetIpc } from './ipc/pet-ipc'
+import { registerPlatformIpc } from './ipc/platform-ipc'
 import { registerPluginsIpc } from './ipc/plugins-ipc'
 import type { IpcContext } from './ipc/shared'
 import { initAiService } from './services/ai-service'
@@ -74,4 +75,5 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   registerHubAndUpdaterIpc()
   registerAiAndMcpIpc()
   registerPetIpc()
+  registerPlatformIpc(ctx)
 }

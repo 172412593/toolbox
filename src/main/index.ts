@@ -325,6 +325,20 @@ html, body {
         aiConfigListeners.add(cb);
         return function () { aiConfigListeners.delete(cb); };
       }
+    },
+    secrets: {
+      set: function (key, value) { return callHost('secrets.set', { key: String(key || ''), value: String(value || '') }); },
+      get: function (key) { return callHost('secrets.get', { key: String(key || '') }); },
+      has: function (key) { return callHost('secrets.has', { key: String(key || '') }); },
+      delete: function (key) { return callHost('secrets.delete', { key: String(key || '') }); },
+      listKeys: function () { return callHost('secrets.listKeys', {}); }
+    },
+    storage: {
+      get: function (key) { return callHost('storage.get', { key: String(key || '') }); },
+      set: function (key, value, meta) { return callHost('storage.set', { key: String(key || ''), value: value, meta: meta || undefined }); },
+      delete: function (key) { return callHost('storage.delete', { key: String(key || '') }); },
+      list: function (options) { return callHost('storage.list', options || {}); },
+      search: function (query, options) { return callHost('storage.search', { query: String(query || ''), options: options || {} }); }
     }
   };
 

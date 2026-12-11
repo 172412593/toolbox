@@ -5,6 +5,8 @@ import type {
   AiConfigSnapshot,
   AiProfileUpsertInput,
   AudioExtractRequest,
+  BackupExportOptions,
+  BackupImportOptions,
   ClipboardConfig,
   ClipboardSnapshot,
   ExternalPluginRunRequest,
@@ -26,6 +28,7 @@ import type {
   PetSnapshot,
   PetUiState,
   PluginActionRunRequest,
+  PluginStorageSetMeta,
   PythonRunRequest,
   PythonStreamEvent,
   SaveBinaryFileRequest,
@@ -388,6 +391,35 @@ const api: ToolboxAPI = {
         ipcRenderer.removeListener('clipboard:changed', wrapped)
       }
     }
+  },
+  secrets: {
+    getSnapshot: () => ipcRenderer.invoke('secrets:getSnapshot'),
+    set: (scope: string, key: string, value: string) =>
+      ipcRenderer.invoke('secrets:set', scope, key, value),
+    get: (scope: string, key: string) => ipcRenderer.invoke('secrets:get', scope, key),
+    has: (scope: string, key: string) => ipcRenderer.invoke('secrets:has', scope, key),
+    delete: (scope: string, key: string) => ipcRenderer.invoke('secrets:delete', scope, key),
+    listKeys: (scope: string) => ipcRenderer.invoke('secrets:listKeys', scope),
+    clearScope: (scope: string) => ipcRenderer.invoke('secrets:clearScope', scope)
+  },
+  storage: {
+    getStats: () => ipcRenderer.invoke('storage:getStats'),
+    get: (scope: string, key: string) => ipcRenderer.invoke('storage:get', scope, key),
+    set: (scope: string, key: string, value: unknown, meta?: PluginStorageSetMeta) =>
+      ipcRenderer.invoke('storage:set', scope, key, value, meta),
+    delete: (scope: string, key: string) => ipcRenderer.invoke('storage:delete', scope, key),
+    clearScope: (scope: string) => ipcRenderer.invoke('storage:clearScope', scope),
+    list: (scope: string, options?: { prefix?: string; limit?: number }) =>
+      ipcRenderer.invoke('storage:list', scope, options),
+    search: (query: string, options?: { scope?: string; limit?: number }) =>
+      ipcRenderer.invoke('storage:search', query, options)
+  },
+  backup: {
+    export: (options: BackupExportOptions) => ipcRenderer.invoke('backup:export', options),
+    pickFile: () => ipcRenderer.invoke('backup:pickFile'),
+    inspect: (filePath: string, passphrase?: string) =>
+      ipcRenderer.invoke('backup:inspect', filePath, passphrase),
+    import: (options: BackupImportOptions) => ipcRenderer.invoke('backup:import', options)
   }
 }
 

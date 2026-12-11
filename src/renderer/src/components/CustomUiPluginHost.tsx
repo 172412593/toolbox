@@ -277,6 +277,52 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           await window.toolbox.app.focusWindow()
           return true
         }
+        case 'secrets.set': {
+          return await window.toolbox.secrets.set(
+            manifest.id,
+            String(args.key ?? ''),
+            String(args.value ?? '')
+          )
+        }
+        case 'secrets.get': {
+          return await window.toolbox.secrets.get(manifest.id, String(args.key ?? ''))
+        }
+        case 'secrets.has': {
+          return await window.toolbox.secrets.has(manifest.id, String(args.key ?? ''))
+        }
+        case 'secrets.delete': {
+          return await window.toolbox.secrets.delete(manifest.id, String(args.key ?? ''))
+        }
+        case 'secrets.listKeys': {
+          return await window.toolbox.secrets.listKeys(manifest.id)
+        }
+        case 'storage.get': {
+          return await window.toolbox.storage.get(manifest.id, String(args.key ?? ''))
+        }
+        case 'storage.set': {
+          return await window.toolbox.storage.set(
+            manifest.id,
+            String(args.key ?? ''),
+            args.value,
+            (args.meta as { title?: string; tags?: string[]; searchableText?: string } | undefined)
+          )
+        }
+        case 'storage.delete': {
+          return await window.toolbox.storage.delete(manifest.id, String(args.key ?? ''))
+        }
+        case 'storage.list': {
+          return await window.toolbox.storage.list(manifest.id, {
+            prefix: typeof args.prefix === 'string' ? args.prefix : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined
+          })
+        }
+        case 'storage.search': {
+          const opts = (args.options as { limit?: number } | undefined) || {}
+          return await window.toolbox.storage.search(String(args.query ?? ''), {
+            scope: manifest.id,
+            limit: typeof opts.limit === 'number' ? opts.limit : undefined
+          })
+        }
         default:
           throw new Error(`未知的 toolboxPlugin 方法: ${method}`)
       }
