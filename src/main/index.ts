@@ -131,7 +131,8 @@ const MEDIA_MIME_MAP: Record<string, string> = {
   '.m4a': 'audio/mp4',
   '.flac': 'audio/flac',
   '.ogg': 'audio/ogg',
-  '.aac': 'audio/aac'
+  '.aac': 'audio/aac',
+  '.glb': 'model/gltf-binary'
 }
 
 function registerMediaProtocol(): void {

@@ -8,6 +8,23 @@ import type {
 } from '@shared/types'
 import { PET_DANCE_META } from './animations/manboDanceLoader'
 import { ManboEngine } from './manboEngine'
+import type { PetModelDescriptor } from './models'
+
+function resolveModelDescriptor(snap: PetSnapshot): PetModelDescriptor {
+  const activeId = snap.config.activeModelId
+  if (activeId) {
+    const entry = (snap.customModels || []).find((m) => m.id === activeId)
+    if (entry?.filePath) {
+      return {
+        kind: 'custom-glb',
+        id: entry.id,
+        url: `toolbox-media://local?path=${encodeURIComponent(entry.filePath)}`,
+        name: entry.name
+      }
+    }
+  }
+  return { kind: 'builtin-manbo' }
+}
 
 const PAT_QUOTES = [
   '曼波~ 主人找我有什么事呀？',
@@ -51,13 +68,16 @@ export function PetApp() {
     window.toolbox.pet.setIgnoreMouseEvents(ignore)
   }, [])
 
-  const applyConfigToEngine = useCallback((cfg: PetConfig) => {
+  const applySnapshotToEngine = useCallback((snap: PetSnapshot) => {
     const engine = engineRef.current
     if (!engine) return
+    const cfg = snap.config
     engine.setScale(cfg.scale)
     engine.setShaderMode(cfg.shaderMode)
     engine.setHeadFollowsCursor(cfg.headFollowsCursor)
+    engine.setCustomModelYawDeg(cfg.customModelYawDeg ?? 0)
     void engine.loadDance(cfg.defaultDance)
+    void engine.switchModel(resolveModelDescriptor(snap))
   }, [])
 
   const handleDroppedFilePaths = useCallback(
@@ -106,6 +126,10 @@ export function PetApp() {
         setLoading(false)
         setLoadError(msg)
       },
+      onModelFallback: (reason) => {
+        if (!alive) return
+        window.toolbox.pet.showBubble(reason, 5200)
+      },
       onAnimStateChange: (st) => {
         if (!alive) return
         window.toolbox.pet.syncRuntimeState({ animState: st })
@@ -126,7 +150,9 @@ export function PetApp() {
           scale: snap.config.scale,
           shaderMode: snap.config.shaderMode,
           defaultDance: snap.config.defaultDance,
-          headFollowsCursor: snap.config.headFollowsCursor
+          headFollowsCursor: snap.config.headFollowsCursor,
+          customModelYawDeg: snap.config.customModelYawDeg ?? 0,
+          model: resolveModelDescriptor(snap)
         })
       } catch (err) {
         if (!alive) return
@@ -140,7 +166,7 @@ export function PetApp() {
 
     const offState = window.toolbox.pet.onStateChange((snap: PetSnapshot) => {
       setConfig(snap.config)
-      applyConfigToEngine(snap.config)
+      applySnapshotToEngine(snap)
     })
 
     const offHeld = window.toolbox.pet.onHeldFilesChange((ev) => {
@@ -204,7 +230,7 @@ export function PetApp() {
       engine.dispose()
       engineRef.current = null
     }
-  }, [applyConfigToEngine, handleDroppedFilePaths])
+  }, [applySnapshotToEngine, handleDroppedFilePaths])
 
   // Pixel-accurate mouse hit-testing & drag pipeline
   useEffect(() => {

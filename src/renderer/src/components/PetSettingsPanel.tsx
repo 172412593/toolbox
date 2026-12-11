@@ -22,6 +22,7 @@ import type {
   PetSnapshot
 } from '@shared/types'
 import { cn } from '../lib/cn'
+import { PetModelLibraryCard } from './PetModelLibraryCard'
 import { Button, Card, DropdownSelect, Input, SegmentedControl, ToggleSwitch } from './ui'
 
 interface PetSettingsPanelProps {
@@ -277,6 +278,14 @@ export function PetSettingsPanel({
           </div>
         )}
       </Card>
+
+      {/* Custom GLB Model Upload & Cached Library */}
+      <PetModelLibraryCard
+        config={cfg}
+        customModels={snapshot?.customModels ?? []}
+        onPatchConfig={patchConfig}
+        onNotify={flashTip}
+      />
 
       {/* AI Binding Card (reuses ToolBox Global AI API Config) */}
       <Card className="p-4 space-y-4">

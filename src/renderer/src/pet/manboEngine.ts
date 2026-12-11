@@ -1,5 +1,4 @@
 import * as THREE from 'three'
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import type {
   PetAnimState,
   PetDanceId,
@@ -7,47 +6,47 @@ import type {
   PetExpressionId,
   PetShaderMode
 } from '@shared/types'
-import { ManboAnimator } from './animations/manboAnimator'
-import { loadManboDance } from './animations/manboDanceLoader'
 import {
-  createGenshinToonMaterial,
-  createStandardPetMaterial,
-  isFaceMaterialName,
-  shouldSkipOutlineForMaterial
-} from './shaders/genshinToon'
-
-interface ManagedMesh {
-  mesh: THREE.SkinnedMesh
-  origMat: THREE.Material | THREE.Material[] | null
-  diffuseMap: THREE.Texture | null
-  toonMat: THREE.ShaderMaterial
-  stdMat: THREE.MeshStandardMaterial
-  outlineMesh: THREE.SkinnedMesh | null
-}
+  createPetModelDriverRegistry,
+  type PetDriverInitOptions,
+  type PetModelDescriptor,
+  type PetModelDriver,
+  type PetModelDriverRegistry
+} from './models'
 
 export interface ManboEngineCallbacks {
   onLoaded?: () => void
   onError?: (err: string) => void
+  onModelFallback?: (reason: string) => void
   onAnimStateChange?: (state: PetAnimState) => void
   onExpressionChange?: (expr: PetExpressionId) => void
 }
 
+function getDescriptorKey(desc: PetModelDescriptor): string {
+  return desc.kind === 'builtin-manbo' ? 'builtin-manbo' : `custom-glb:${desc.id}`
+}
+
+/**
+ * Facade & WebGL Scene Host for the 3D Desktop Pet.
+ * Delegates all character-specific loading, shading, rigging, and animation to a
+ * pluggable `PetModelDriver` Strategy created via `PetModelDriverRegistry`, while
+ * managing the shared renderer, camera, lighting, held-file 3D prop, hit-testing,
+ * and race-safe atomic model hot-swapping.
+ */
 export class ManboEngine {
   private canvas: HTMLCanvasElement
   private renderer: THREE.WebGLRenderer
   private scene: THREE.Scene
   private camera: THREE.PerspectiveCamera
-  private animator = new ManboAnimator()
   private callbacks: ManboEngineCallbacks
+  private readonly driverRegistry: PetModelDriverRegistry<PetModelDriver, PetDriverInitOptions>
 
-  private modelRoot = new THREE.Group()
-  private fbxGroup: THREE.Group | null = null
-  private managedMeshes: ManagedMesh[] = []
-  private headBone: THREE.Bone | null = null
-  private wristLBone: THREE.Bone | null = null
-  private wristRBone: THREE.Bone | null = null
+  private readonly modelAnchor = new THREE.Group()
+  private activeDriver: PetModelDriver | null = null
+  private activeModelKey = ''
+  private loadEpoch = 0
 
-  // 3D held file prop floated right between Manbo's cupped hands
+  // 3D held file prop floated right between the pet's hands (or in front of chest)
   private heldFileGroup = new THREE.Group()
   private heldFileCardMesh: THREE.Mesh | null = null
   private heldFileCardTex: THREE.CanvasTexture | null = null
@@ -62,6 +61,7 @@ export class ManboEngine {
   private userScale = 1.0
   private headFollowsCursor = true
   private activeDanceId: PetDanceId = 'shakeit'
+  private customModelYawDeg = 0
 
   private rafId: number | null = null
   private lastTimeMs = 0
@@ -79,9 +79,17 @@ export class ManboEngine {
   private hitPixelBuf = new Uint8Array(3 * 3 * 4)
   private headProjVec = new THREE.Vector3()
 
-  constructor(canvas: HTMLCanvasElement, callbacks: ManboEngineCallbacks = {}) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    callbacks: ManboEngineCallbacks = {},
+    driverRegistry: PetModelDriverRegistry<
+      PetModelDriver,
+      PetDriverInitOptions
+    > = createPetModelDriverRegistry()
+  ) {
     this.canvas = canvas
     this.callbacks = callbacks
+    this.driverRegistry = driverRegistry
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -97,7 +105,7 @@ export class ManboEngine {
 
     this.scene = new THREE.Scene()
 
-    // Balanced lighting for Standard PBR mode
+    // Balanced lighting for Standard PBR & custom GLB models
     const hemiLight = new THREE.HemisphereLight(0xfff9f0, 0x8ea2c8, 1.55)
     hemiLight.position.set(0, 4, 0)
     this.scene.add(hemiLight)
@@ -114,14 +122,14 @@ export class ManboEngine {
     this.camera.position.set(0, 0.03, 1.71)
     this.camera.lookAt(0, 0, 0)
 
-    this.scene.add(this.modelRoot)
+    this.scene.add(this.modelAnchor)
     this.initHeldFileProp()
     this.resize()
   }
 
   private updateCameraFraming(w: number, h: number): void {
     // Keep pixels-per-world-unit identical to the legacy 500px / z=3.1 frustum (~221.6 px/unit)
-    // regardless of how tightly the pet window hugs Manbo at any userScale (0.6..1.6).
+    // regardless of how tightly the pet window hugs the character at any userScale (0.6..1.6).
     const cameraZ = Math.max(0.75, (h / 500) * 3.1)
     this.camera.aspect = w / h
     this.camera.position.set(0, 0.03 * this.userScale, cameraZ)
@@ -133,7 +141,6 @@ export class ManboEngine {
     this.heldFileGroup.visible = false
     this.heldFileGroup.renderOrder = 8
 
-    // Soft warm amber aura halo behind the cradled file
     const glowCanvas = document.createElement('canvas')
     glowCanvas.width = 128
     glowCanvas.height = 128
@@ -158,11 +165,17 @@ export class ManboEngine {
     this.heldFileGlowMesh = glowMesh
     this.heldFileGroup.add(glowMesh)
 
-    // 3D rounded-look file card sized proportionally to Manbo's chibi hands
     const sideMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b })
     const faceMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true })
     const cardGeom = new THREE.BoxGeometry(0.12, 0.138, 0.014)
-    const cardMesh = new THREE.Mesh(cardGeom, [sideMat, sideMat, sideMat, sideMat, faceMat, faceMat])
+    const cardMesh = new THREE.Mesh(cardGeom, [
+      sideMat,
+      sideMat,
+      sideMat,
+      sideMat,
+      faceMat,
+      faceMat
+    ])
     this.heldFileCardMesh = cardMesh
     this.heldFileGroup.add(cardMesh)
 
@@ -181,7 +194,6 @@ export class ManboEngine {
       ? 'DIR'
       : (primary?.ext || '').replace(/^\./, '').toUpperCase().slice(0, 5) || 'FILE'
 
-    // Color-code header badge by file category
     let accent = '#f59e0b'
     let accentDark = '#b45309'
     if (primary?.isDirectory) {
@@ -201,7 +213,6 @@ export class ManboEngine {
       accentDark = '#0369a1'
     }
 
-    // Crisp rounded paper card with folded top-right dog-ear
     ctx.clearRect(0, 0, 256, 296)
     const pad = 10
     const fold = 44
@@ -222,7 +233,6 @@ export class ManboEngine {
     ctx.fill()
     ctx.stroke()
 
-    // Dog-ear flap
     ctx.fillStyle = '#fde68a'
     ctx.beginPath()
     ctx.moveTo(256 - pad - fold, pad)
@@ -232,7 +242,6 @@ export class ManboEngine {
     ctx.fill()
     ctx.stroke()
 
-    // Decorative document lines
     ctx.fillStyle = '#e4e4e7'
     ctx.beginPath()
     ctx.roundRect(34, 48, 120, 12, 6)
@@ -241,7 +250,6 @@ export class ManboEngine {
     ctx.roundRect(34, 232, 130, 10, 5)
     ctx.fill()
 
-    // Colored file-type ribbon badge
     const grad = ctx.createLinearGradient(28, 106, 228, 178)
     grad.addColorStop(0, accent)
     grad.addColorStop(1, accentDark)
@@ -256,14 +264,12 @@ export class ManboEngine {
     ctx.textBaseline = 'middle'
     ctx.fillText(ext, 128, 146)
 
-    // Short filename caption at bottom
     const rawName = primary?.name || 'File'
     const shortName = rawName.length > 13 ? `${rawName.slice(0, 11)}…` : rawName
     ctx.fillStyle = '#27272a'
     ctx.font = 'bold 20px "Microsoft YaHei", sans-serif'
     ctx.fillText(shortName, 128, 264)
 
-    // Multi-file count pill badge in top-left if >1 file
     if (extraCount > 0) {
       ctx.fillStyle = '#ef4444'
       ctx.beginPath()
@@ -309,6 +315,8 @@ export class ManboEngine {
     shaderMode?: PetShaderMode
     defaultDance?: PetDanceId
     headFollowsCursor?: boolean
+    customModelYawDeg?: number
+    model?: PetModelDescriptor
   }): Promise<void> {
     if (initial?.scale !== undefined) this.userScale = initial.scale
     if (initial?.shaderMode) this.shaderMode = initial.shaderMode
@@ -316,145 +324,109 @@ export class ManboEngine {
     if (initial?.headFollowsCursor !== undefined) {
       this.headFollowsCursor = initial.headFollowsCursor
     }
+    if (initial?.customModelYawDeg !== undefined) {
+      this.customModelYawDeg = initial.customModelYawDeg
+    }
+
+    const descriptor: PetModelDescriptor = initial?.model ?? { kind: 'builtin-manbo' }
+    await this.switchModel(descriptor, true)
+  }
+
+  /**
+   * Race-safe atomic model hot-swap: loads the incoming driver completely before
+   * swapping the scene and disposing the outgoing driver. Falls back to built-in
+   * Manbo if a custom GLB fails to parse.
+   */
+  public async switchModel(
+    descriptor: PetModelDescriptor,
+    isInitialLoad = false
+  ): Promise<void> {
+    if (this.disposed) return
+    const nextKey = getDescriptorKey(descriptor)
+    if (!isInitialLoad && this.activeDriver && nextKey === this.activeModelKey) {
+      return
+    }
+
+    const myEpoch = ++this.loadEpoch
+    const initOpts: PetDriverInitOptions = {
+      scale: this.userScale,
+      shaderMode: this.shaderMode,
+      defaultDance: this.activeDanceId,
+      customModelYawDeg: this.customModelYawDeg
+    }
 
     try {
-      const loader = new FBXLoader()
-      const fbx = await loader.loadAsync('./pet/model2.fbx')
-      if (this.disposed) return
+      const driver = await this.driverRegistry.create(descriptor, initOpts)
+      if (this.disposed || myEpoch !== this.loadEpoch) {
+        driver.dispose()
+        return
+      }
 
-      this.setupModel(fbx)
-      this.loaded = true
-
-      // Preload default dance asynchronously without delaying first frame
-      void this.loadDance(this.activeDanceId)
-
-      this.startLoop()
-      this.callbacks.onLoaded?.()
+      this.mountDriver(driver, nextKey)
+      if (!this.loaded) {
+        this.loaded = true
+        this.startLoop()
+        this.callbacks.onLoaded?.()
+      }
     } catch (err) {
+      if (this.disposed || myEpoch !== this.loadEpoch) return
       const msg = err instanceof Error ? err.message : String(err)
+
+      if (descriptor.kind !== 'builtin-manbo') {
+        this.callbacks.onModelFallback?.(`自定义 GLB 模型加载失败，已自动切回默认曼波：${msg}`)
+        if (!this.activeDriver || this.activeModelKey !== 'builtin-manbo') {
+          await this.switchModel({ kind: 'builtin-manbo' }, isInitialLoad)
+        }
+        return
+      }
+
       this.callbacks.onError?.(msg)
     }
   }
 
-  private setupModel(fbx: THREE.Group): void {
-    this.fbxGroup = fbx
-    fbx.updateMatrixWorld(true)
+  private mountDriver(nextDriver: PetModelDriver, nextKey: string): void {
+    const prevDriver = this.activeDriver
+    const prevAnim = prevDriver?.getAnimation()
 
-    const box = new THREE.Box3().setFromObject(fbx)
-    const center = new THREE.Vector3()
-    box.getCenter(center)
-
-    // Center FBX at local origin and apply exact 0.01 normalization (matches manbo-pet)
-    fbx.position.set(-center.x, -center.y, -center.z)
-    this.modelRoot.add(fbx)
-    this.applyScale()
-
-    // Upgrade materials to Genshin Toon + optional Outline mesh sharing exact skeleton
-    const skinnedMeshes: THREE.SkinnedMesh[] = []
-    fbx.traverse((obj) => {
-      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-        skinnedMeshes.push(obj as THREE.SkinnedMesh)
-      }
-      if ((obj as THREE.Bone).isBone && obj.parent?.name !== obj.name) {
-        if (obj.name === 'Head' && !this.headBone) this.headBone = obj as THREE.Bone
-        else if (obj.name === 'Wrist_L' && !this.wristLBone) this.wristLBone = obj as THREE.Bone
-        else if (obj.name === 'Wrist_R' && !this.wristRBone) this.wristRBone = obj as THREE.Bone
-      }
-    })
-
-    for (const mesh of skinnedMeshes) {
-      mesh.frustumCulled = false
-      const origMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
-      const diffuseMap =
-        origMat && 'map' in origMat && origMat.map ? (origMat.map as THREE.Texture) : null
-      const matName = origMat?.name || mesh.name
-
-      const isFace = isFaceMaterialName(matName) || isFaceMaterialName(mesh.name)
-      const isFacialOverlay =
-        shouldSkipOutlineForMaterial(matName) || shouldSkipOutlineForMaterial(mesh.name)
-      const toonMat = createGenshinToonMaterial(diffuseMap, {
-        isOutline: false,
-        isFace,
-        isFacialOverlay
-      })
-      toonMat.name = matName
-      const stdMat = createStandardPetMaterial(diffuseMap, { isFacialOverlay })
-      stdMat.name = matName
-      mesh.userData.materialName = matName
-      mesh.userData.toonMat = toonMat
-      mesh.userData.stdMat = stdMat
-
-      mesh.material = this.shaderMode === 'toon' ? toonMat : stdMat
-      if (isFacialOverlay) {
-        mesh.renderOrder = 2
-      }
-
-      let outlineMesh: THREE.SkinnedMesh | null = null
-      if (!isFacialOverlay && mesh.parent && mesh.skeleton) {
-        const outlineMat = createGenshinToonMaterial(diffuseMap, {
-          isOutline: true,
-          outlineWidth: 0.0038 * this.userScale
-        })
-        outlineMesh = new THREE.SkinnedMesh(mesh.geometry, outlineMat)
-        outlineMesh.name = `${mesh.name}_outline`
-        outlineMesh.frustumCulled = false
-        outlineMesh.position.copy(mesh.position)
-        outlineMesh.quaternion.copy(mesh.quaternion)
-        outlineMesh.scale.copy(mesh.scale)
-        outlineMesh.bind(mesh.skeleton, mesh.bindMatrix)
-        outlineMesh.renderOrder = -1
-        outlineMesh.visible = this.shaderMode === 'toon'
-        mesh.parent.add(outlineMesh)
-      }
-
-      this.managedMeshes.push({
-        mesh,
-        origMat: mesh.material === origMat ? null : origMat,
-        diffuseMap,
-        toonMat,
-        stdMat,
-        outlineMesh
-      })
+    if (prevDriver) {
+      this.modelAnchor.remove(prevDriver.root)
     }
 
-    this.animator.bindModel(fbx)
-    this.animator.setState('idle', { loop: true })
-  }
+    this.activeDriver = nextDriver
+    this.activeModelKey = nextKey
+    this.modelAnchor.add(nextDriver.root)
 
-  private applyScale(): void {
-    const s = 0.0074 * this.userScale
-    this.modelRoot.scale.set(s, s, s)
-    for (const item of this.managedMeshes) {
-      if (item.outlineMesh) {
-        const mat = item.outlineMesh.material as THREE.ShaderMaterial
-        if (mat.uniforms?.uOutlineWidth) {
-          mat.uniforms.uOutlineWidth.value = 0.0038 * this.userScale
-        }
-      }
+    if (prevAnim && prevAnim !== 'idle') {
+      nextDriver.setAnimation(prevAnim, { loop: prevAnim === 'hold_file' || prevAnim === 'dance' })
+    }
+
+    if (prevDriver) {
+      prevDriver.dispose()
     }
   }
 
   public setScale(scale: number): void {
     this.userScale = Math.max(0.6, Math.min(1.6, scale))
-    this.applyScale()
+    this.activeDriver?.setScale(this.userScale)
     this.resize()
   }
 
   public setShaderMode(mode: PetShaderMode): void {
     if (this.shaderMode === mode) return
     this.shaderMode = mode
-    for (const item of this.managedMeshes) {
-      item.mesh.material = mode === 'toon' ? item.toonMat : item.stdMat
-      if (item.outlineMesh) {
-        item.outlineMesh.visible = mode === 'toon'
-      }
-    }
+    this.activeDriver?.setShaderMode(mode)
+  }
+
+  public setCustomModelYawDeg(deg: number): void {
+    const clamped = Number.isFinite(deg) ? Math.max(-180, Math.min(180, deg)) : 0
+    this.customModelYawDeg = clamped
+    this.activeDriver?.setBaseYawDeg(clamped)
   }
 
   public setHeadFollowsCursor(enabled: boolean): void {
     this.headFollowsCursor = enabled
     if (!enabled) {
-      this.animator.clearHeadLookTarget()
+      this.activeDriver?.clearHeadLookTarget()
       this.targetYaw = this.baseYaw
     }
   }
@@ -471,48 +443,38 @@ export class ManboEngine {
     if (Math.abs(dx) < 12) yaw = 0
     if (Math.abs(dy) < 12) pitch = 0
 
-    this.animator.setHeadLookTarget(yaw, pitch)
-    // Gentle body turn cue toward cursor
+    this.activeDriver?.setHeadLookTarget(yaw, pitch)
     this.targetYaw = this.baseYaw + Math.max(-0.22, Math.min(0.22, yaw * 0.35))
   }
 
   public setAnimation(state: PetAnimState, options?: { loop?: boolean; duration?: number }): void {
-    this.animator.setState(state, options)
+    this.activeDriver?.setAnimation(state, options)
     this.lastReportedState = state
     this.callbacks.onAnimStateChange?.(state)
   }
 
   public getAnimation(): PetAnimState {
-    return this.animator.currentState
+    return this.activeDriver?.getAnimation() ?? 'idle'
   }
 
   public setExpression(expr: PetExpressionId | null, durationSec = 9.0): void {
-    this.animator.setExpression(expr, durationSec)
-    const effective = this.animator.getExpression()
+    this.activeDriver?.setExpression(expr, durationSec)
+    const effective = this.activeDriver?.getExpression() ?? 'normal'
     this.lastReportedExpr = effective
     this.callbacks.onExpressionChange?.(effective)
   }
 
   public getExpression(): PetExpressionId {
-    return this.animator.getExpression()
+    return this.activeDriver?.getExpression() ?? 'normal'
   }
 
   public async loadDance(danceId: PetDanceId): Promise<void> {
     this.activeDanceId = danceId
-    try {
-      const parsed = await loadManboDance(danceId)
-      if (!this.disposed && this.activeDanceId === danceId) {
-        this.animator.setExternalDance(parsed)
-      }
-    } catch {
-      if (!this.disposed && this.activeDanceId === danceId) {
-        this.animator.setExternalDance(null)
-      }
-    }
+    await this.activeDriver?.loadDance(danceId)
   }
 
   public forceBlink(): void {
-    this.animator.forceBlink()
+    this.activeDriver?.forceBlink()
   }
 
   public resize(): void {
@@ -564,15 +526,13 @@ export class ManboEngine {
     return false
   }
 
-  /** Projected screen-space anchor cleanly above Manbo's horse ears & hat for speech bubbles */
+  /** Projected screen-space anchor cleanly above the pet's head for speech bubbles */
   public getHeadScreenAnchor(): { x: number; y: number } {
     const w = this.canvas.clientWidth || 440
     const h = this.canvas.clientHeight || 500
-    if (!this.headBone) {
+    if (!this.activeDriver || !this.activeDriver.getHeadWorldPosition(this.headProjVec)) {
       return { x: w * 0.5, y: Math.max(96, h * 0.28) }
     }
-    this.headBone.getWorldPosition(this.headProjVec)
-    this.headProjVec.y += 0.48 * this.userScale
     this.headProjVec.project(this.camera)
     return {
       x: Math.max(138, Math.min(w - 138, (this.headProjVec.x * 0.5 + 0.5) * w)),
@@ -589,29 +549,29 @@ export class ManboEngine {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastTimeMs) / 1000))
       this.lastTimeMs = nowMs
 
-      this.animator.update(dt, this.headFollowsCursor)
-
-      if (this.animator.currentState !== this.lastReportedState) {
-        this.lastReportedState = this.animator.currentState
-        this.callbacks.onAnimStateChange?.(this.lastReportedState)
+      let yOff = 0
+      if (this.activeDriver) {
+        const frame = this.activeDriver.update({
+          dt,
+          headFollowsCursor: this.headFollowsCursor
+        })
+        yOff = frame.wholeBodyYOffset
+        if (frame.animState !== this.lastReportedState) {
+          this.lastReportedState = frame.animState
+          this.callbacks.onAnimStateChange?.(this.lastReportedState)
+        }
+        if (frame.expression !== this.lastReportedExpr) {
+          this.lastReportedExpr = frame.expression
+          this.callbacks.onExpressionChange?.(this.lastReportedExpr)
+        }
       }
-      const curExpr = this.animator.getExpression()
-      if (curExpr !== this.lastReportedExpr) {
-        this.lastReportedExpr = curExpr
-        this.callbacks.onExpressionChange?.(curExpr)
-      }
 
-      // Smoothly update body yaw & vertical offset
       const yawLerp = 1 - Math.exp(-dt * 6)
       this.currentYaw += (this.targetYaw - this.currentYaw) * yawLerp
-      this.modelRoot.rotation.y = this.currentYaw
+      this.modelAnchor.rotation.y = this.currentYaw
+      this.modelAnchor.position.y = -0.1 * this.userScale + yOff * this.userScale
 
-      const yOff = this.animator.getWholeBodyYOffset()
-      this.modelRoot.position.y = -0.10 * this.userScale + yOff * 0.74 * this.userScale
-
-      // Update 3D cradled file prop smoothly floating between Manbo's cupped hands
       this.updateHeldFileProp(dt)
-
       this.renderer.render(this.scene, this.camera)
     }
     this.rafId = requestAnimationFrame(tick)
@@ -628,19 +588,21 @@ export class ManboEngine {
     this.heldFileGroup.visible = true
     this.heldFilePhase += dt
 
-    this.modelRoot.updateMatrixWorld(true)
-    if (this.wristLBone && this.wristRBone) {
-      this.wristLBone.getWorldPosition(this.wristLPos)
-      this.wristRBone.getWorldPosition(this.wristRPos)
+    this.modelAnchor.updateMatrixWorld(true)
+    if (this.activeDriver?.getHandWorldPositions(this.wristLPos, this.wristRPos)) {
       this.heldFileGroup.position
         .copy(this.wristLPos)
         .add(this.wristRPos)
         .multiplyScalar(0.5)
-      // Center right between her cupped hands at waist/chest level so her face stays 100% visible
-      this.heldFileGroup.position.y += 0.006 * this.userScale + Math.sin(this.heldFilePhase * 3.0) * 0.008
+      this.heldFileGroup.position.y +=
+        0.006 * this.userScale + Math.sin(this.heldFilePhase * 3.0) * 0.008
       this.heldFileGroup.position.z += 0.068 * this.userScale
     } else {
-      this.heldFileGroup.position.set(0, -0.35, 0.25)
+      this.heldFileGroup.position.set(
+        0,
+        -0.14 * this.userScale + Math.sin(this.heldFilePhase * 3.0) * 0.01,
+        0.28 * this.userScale
+      )
     }
 
     const s = this.heldFileScale * this.userScale
@@ -658,6 +620,7 @@ export class ManboEngine {
 
   public dispose(): void {
     this.disposed = true
+    this.loadEpoch += 1
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
@@ -676,39 +639,11 @@ export class ManboEngine {
       ;(this.heldFileGlowMesh.material as THREE.MeshBasicMaterial).map?.dispose()
       ;(this.heldFileGlowMesh.material as THREE.Material).dispose()
     }
-    this.animator.dispose()
-    const disposedTextures = new Set<THREE.Texture>()
-    const disposedMaterials = new Set<THREE.Material>()
-    const disposedGeometries = new Set<THREE.BufferGeometry>()
-    for (const item of this.managedMeshes) {
-      if (item.diffuseMap && !disposedTextures.has(item.diffuseMap)) {
-        disposedTextures.add(item.diffuseMap)
-        item.diffuseMap.dispose()
-      }
-      if (item.origMat) {
-        const origList = Array.isArray(item.origMat) ? item.origMat : [item.origMat]
-        for (const m of origList) {
-          if (m && !disposedMaterials.has(m)) {
-            disposedMaterials.add(m)
-            m.dispose()
-          }
-        }
-      }
-      item.toonMat.dispose()
-      item.stdMat.dispose()
-      if (item.outlineMesh) {
-        ;(item.outlineMesh.material as THREE.Material).dispose()
-      }
-      if (!disposedGeometries.has(item.mesh.geometry)) {
-        disposedGeometries.add(item.mesh.geometry)
-        item.mesh.geometry.dispose()
-      }
+    if (this.activeDriver) {
+      this.modelAnchor.remove(this.activeDriver.root)
+      this.activeDriver.dispose()
+      this.activeDriver = null
     }
-    this.managedMeshes = []
-    this.fbxGroup = null
-    this.headBone = null
-    this.wristLBone = null
-    this.wristRBone = null
     this.renderer.dispose()
   }
 }

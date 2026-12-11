@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen } from 'electron'
+import { app, BrowserWindow, dialog, screen } from 'electron'
 import {
   closeSync,
   existsSync,
@@ -19,6 +19,7 @@ import type {
   PetCommandEvent,
   PetConfig,
   PetCursorEvent,
+  PetCustomModelEntry,
   PetDanceId,
   PetDirEntryInfo,
   PetDirListResult,
@@ -26,6 +27,7 @@ import type {
   PetExpressionId,
   PetFileReadResult,
   PetHeldFilesEvent,
+  PetModelImportResult,
   PetPromptEvent,
   PetShaderMode,
   PetSnapshot,
@@ -45,6 +47,7 @@ import {
   loadPetChatHistoryFromFile,
   savePetChatHistoryToFile
 } from './pet-chat-store'
+import { PetModelRepository } from './pet-model-store'
 
 export const PET_ONBOARDING_VERSION = '1'
 const PET_BOUNDS_VERSION = 2
@@ -116,6 +119,15 @@ let reminderTimer: NodeJS.Timeout | null = null
 let prewarmTimer: NodeJS.Timeout | null = null
 let displayListenersAttached = false
 
+let modelRepo: PetModelRepository | null = null
+
+function getModelRepository(): PetModelRepository {
+  if (!modelRepo) {
+    modelRepo = new PetModelRepository(path.join(app.getPath('userData'), 'pet-models'))
+  }
+  return modelRepo
+}
+
 function getConfigPath(): string {
   return path.join(app.getPath('userData'), 'pet-config.json')
 }
@@ -138,6 +150,8 @@ function defaultPetConfig(): PetConfig {
     reminderEnabled: false,
     reminderIntervalMinutes: 45,
     reminderMessage: '休息一下、喝口水啦~',
+    activeModelId: null,
+    customModelYawDeg: 0,
     windowBoundsVersion: PET_BOUNDS_VERSION
   }
 }
@@ -226,6 +240,14 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
       typeof raw.reminderMessage === 'string' && raw.reminderMessage.trim()
         ? raw.reminderMessage.trim().slice(0, 120)
         : base.reminderMessage,
+    activeModelId:
+      typeof raw.activeModelId === 'string' && raw.activeModelId.trim()
+        ? raw.activeModelId.trim()
+        : null,
+    customModelYawDeg:
+      typeof raw.customModelYawDeg === 'number' && Number.isFinite(raw.customModelYawDeg)
+        ? clamp(Math.round(raw.customModelYawDeg), -180, 180)
+        : base.customModelYawDeg,
     windowX,
     windowY,
     windowBoundsVersion: PET_BOUNDS_VERSION
@@ -340,10 +362,16 @@ function resolveInitialWindowBounds(cfg: PetConfig): RectLike {
 
 export function getPetSnapshot(): PetSnapshot {
   const cfg = loadConfig()
+  const customModels = getModelRepository().list()
+  if (cfg.activeModelId && !customModels.some((item) => item.id === cfg.activeModelId)) {
+    cfg.activeModelId = null
+    saveConfig()
+  }
   return {
     config: { ...cfg },
     windowOpen: Boolean(petWindow && !petWindow.isDestroyed()),
-    needsOnboarding: cfg.onboardingPromptedVersion !== PET_ONBOARDING_VERSION
+    needsOnboarding: cfg.onboardingPromptedVersion !== PET_ONBOARDING_VERSION,
+    customModels
   }
 }
 
@@ -1521,4 +1549,76 @@ export function savePetChatHistory(items: PetChatHistoryItem[]): boolean {
 
 export function clearPetChatHistory(): boolean {
   return clearPetChatHistoryFile(getChatHistoryPath())
+}
+
+export function listPetCustomModels(): PetCustomModelEntry[] {
+  return getModelRepository().list()
+}
+
+function finalizeImportedModel(
+  outcome: ReturnType<PetModelRepository['importFromBuffer']>
+): PetModelImportResult {
+  if (!outcome.ok) {
+    return { ok: false, error: outcome.error }
+  }
+  const snapshot = updatePetConfig({ activeModelId: outcome.entry.id })
+  return {
+    ok: true,
+    deduplicated: outcome.deduplicated,
+    entry: outcome.entry,
+    snapshot
+  }
+}
+
+export async function pickAndImportPetGlbModel(): Promise<PetModelImportResult> {
+  const mainWin = callbacks?.getMainWindow()
+  const dialogOptions: Electron.OpenDialogOptions = {
+    title: '选择 3D 桌宠模型 (.glb)',
+    properties: ['openFile'],
+    filters: [{ name: 'glTF Binary 3D 模型', extensions: ['glb'] }]
+  }
+  const picked =
+    mainWin && !mainWin.isDestroyed()
+      ? await dialog.showOpenDialog(mainWin, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions)
+
+  if (picked.canceled || picked.filePaths.length === 0) {
+    return { ok: false, canceled: true }
+  }
+  return importPetGlbFromPath(picked.filePaths[0])
+}
+
+export function importPetGlbFromPath(
+  filePath: string,
+  displayName?: string
+): PetModelImportResult {
+  const outcome = getModelRepository().importFromPath(filePath, displayName)
+  return finalizeImportedModel(outcome)
+}
+
+export function importPetGlbFromBytes(
+  rawBytes: Uint8Array,
+  fileName: string
+): PetModelImportResult {
+  const outcome = getModelRepository().importFromBuffer(rawBytes, fileName)
+  return finalizeImportedModel(outcome)
+}
+
+export function selectPetModel(modelId: string | null): PetSnapshot {
+  if (!modelId) {
+    return updatePetConfig({ activeModelId: null })
+  }
+  const found = getModelRepository().resolveById(modelId)
+  return updatePetConfig({ activeModelId: found ? found.id : null })
+}
+
+export function deletePetCustomModel(modelId: string): PetSnapshot {
+  const repo = getModelRepository()
+  const cfg = loadConfig()
+  repo.delete(modelId)
+  if (cfg.activeModelId === modelId) {
+    return updatePetConfig({ activeModelId: null })
+  }
+  broadcastState()
+  return getPetSnapshot()
 }

@@ -16,11 +16,14 @@ import {
   clearPetChatHistory,
   closePetMenuWindow,
   completePetOnboarding,
+  deletePetCustomModel,
   dismissPetBubbleWindow,
   endPetDrag,
   getPetBubbleState,
   getPetSnapshot,
   getPetUiState,
+  importPetGlbFromBytes,
+  importPetGlbFromPath,
   inspectDroppedFiles,
   listPetDirectory,
   loadPetChatHistory,
@@ -28,12 +31,14 @@ import {
   notifyPetPointerHeartbeat,
   openPetMenuWindow,
   openPetSettingsInMain,
+  pickAndImportPetGlbModel,
   readPetFileSnippet,
   resetPetPosition,
   resizePetBubbleWindow,
   resizePetChatWindow,
   resizePetMenuWindow,
   savePetChatHistory,
+  selectPetModel,
   sendPetCommand,
   setPetChatOpen,
   setPetHeldFiles,
@@ -191,4 +196,22 @@ export function registerPetIpc(): void {
   })
 
   ipcMain.handle('pet:clearChatHistory', () => clearPetChatHistory())
+
+  ipcMain.handle('pet:pickAndImportGlb', () => pickAndImportPetGlbModel())
+
+  ipcMain.handle('pet:importGlbFromPath', (_e, filePath: string, displayName?: string) => {
+    return importPetGlbFromPath(String(filePath || ''), displayName)
+  })
+
+  ipcMain.handle('pet:importGlbFromBytes', (_e, rawBytes: Uint8Array, fileName: string) => {
+    return importPetGlbFromBytes(rawBytes, String(fileName || 'custom.glb'))
+  })
+
+  ipcMain.handle('pet:selectModel', (_e, modelId: string | null) => {
+    return selectPetModel(typeof modelId === 'string' && modelId.trim() ? modelId.trim() : null)
+  })
+
+  ipcMain.handle('pet:deleteModel', (_e, modelId: string) => {
+    return deletePetCustomModel(String(modelId || ''))
+  })
 }

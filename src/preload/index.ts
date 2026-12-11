@@ -326,6 +326,13 @@ const api: ToolboxAPI = {
     saveChatHistory: (items: PetChatHistoryItem[]) =>
       ipcRenderer.invoke('pet:saveChatHistory', items),
     clearChatHistory: () => ipcRenderer.invoke('pet:clearChatHistory'),
+    pickAndImportGlb: () => ipcRenderer.invoke('pet:pickAndImportGlb'),
+    importGlbFromPath: (filePath: string, displayName?: string) =>
+      ipcRenderer.invoke('pet:importGlbFromPath', filePath, displayName),
+    importGlbFromBytes: (bytes: Uint8Array, fileName: string) =>
+      ipcRenderer.invoke('pet:importGlbFromBytes', bytes, fileName),
+    selectModel: (modelId: string | null) => ipcRenderer.invoke('pet:selectModel', modelId),
+    deleteModel: (modelId: string) => ipcRenderer.invoke('pet:deleteModel', modelId),
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, payload: PetSnapshot): void => {
         listener(payload)

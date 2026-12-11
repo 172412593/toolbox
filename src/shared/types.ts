@@ -291,6 +291,25 @@ export type PetExpressionId =
 
 export type PetShaderMode = 'toon' | 'standard'
 
+export interface PetCustomModelEntry {
+  id: string
+  name: string
+  fileName: string
+  filePath: string
+  sizeBytes: number
+  sha256: string
+  addedAt: string
+}
+
+export interface PetModelImportResult {
+  ok: boolean
+  canceled?: boolean
+  deduplicated?: boolean
+  entry?: PetCustomModelEntry
+  snapshot?: PetSnapshot
+  error?: string
+}
+
 export interface PetConfig {
   enabled: boolean
   /** Bumped when introducing desktop pet so users receive a one-time opt-in prompt */
@@ -311,6 +330,10 @@ export interface PetConfig {
   reminderEnabled: boolean
   reminderIntervalMinutes: number
   reminderMessage: string
+  /** null = built-in Manbo (model2.fbx); string = cached custom GLB model id */
+  activeModelId: string | null
+  /** Horizontal orientation offset in degrees (-180..180) for custom GLB models */
+  customModelYawDeg: number
   windowX?: number
   windowY?: number
   /** Internal schema version for migrating legacy 440x500 window bounds to tight dynamic sizing */
@@ -321,6 +344,7 @@ export interface PetSnapshot {
   config: PetConfig
   windowOpen: boolean
   needsOnboarding: boolean
+  customModels: PetCustomModelEntry[]
 }
 
 export interface PetCommandEvent {
@@ -1688,6 +1712,11 @@ export interface ToolboxAPI {
     loadChatHistory: () => Promise<PetChatHistoryItem[]>
     saveChatHistory: (items: PetChatHistoryItem[]) => Promise<boolean>
     clearChatHistory: () => Promise<boolean>
+    pickAndImportGlb: () => Promise<PetModelImportResult>
+    importGlbFromPath: (filePath: string, displayName?: string) => Promise<PetModelImportResult>
+    importGlbFromBytes: (bytes: Uint8Array, fileName: string) => Promise<PetModelImportResult>
+    selectModel: (modelId: string | null) => Promise<PetSnapshot>
+    deleteModel: (modelId: string) => Promise<PetSnapshot>
     onStateChange: (listener: (snapshot: PetSnapshot) => void) => () => void
     onUiStateChange: (listener: (state: PetUiState) => void) => () => void
     onBubbleChange: (listener: (bubble: PetBubbleState | null) => void) => () => void
