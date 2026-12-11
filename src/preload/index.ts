@@ -258,6 +258,8 @@ const api: ToolboxAPI = {
     setIgnoreMouseEvents: (ignore: boolean) => ipcRenderer.send('pet:setIgnoreMouseEvents', ignore),
     notifyPointerHeartbeat: () => ipcRenderer.send('pet:pointerHeartbeat'),
     setOverlayActive: (active: boolean) => ipcRenderer.send('pet:setOverlayActive', active),
+    setPopupOpen: (open: boolean, mode?: 'bubble' | 'chat' | 'full') =>
+      ipcRenderer.send('pet:setPopupOpen', open, mode),
     startDrag: () => ipcRenderer.send('pet:startDrag'),
     moveDrag: () => ipcRenderer.send('pet:moveDrag'),
     endDrag: () => ipcRenderer.send('pet:endDrag'),

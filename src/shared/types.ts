@@ -1150,6 +1150,7 @@ export interface ToolboxAPI {
     setIgnoreMouseEvents: (ignore: boolean) => void
     notifyPointerHeartbeat: () => void
     setOverlayActive: (active: boolean) => void
+    setPopupOpen: (open: boolean, mode?: 'bubble' | 'chat' | 'full') => void
     startDrag: () => void
     moveDrag: () => void
     endDrag: () => void

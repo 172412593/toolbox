@@ -25,6 +25,7 @@ import type {
   PetShaderMode,
   PetSnapshot
 } from '@shared/types'
+import { clampWindowToSingleDisplay } from './pet-bounds'
 import {
   clearPetChatHistoryFile,
   loadPetChatHistoryFromFile,
@@ -57,6 +58,9 @@ let isDragging = false
 let dragOffsetX = 0
 let dragOffsetY = 0
 let overlayActive = false
+type PetPopupMode = 'none' | 'bubble' | 'chat' | 'full'
+let popupMode: PetPopupMode = 'none'
+let prePopupPos: { x: number; y: number } | null = null
 let lastIgnored = true
 let lastCursorX = -99999
 let lastCursorY = -99999
@@ -342,6 +346,8 @@ function createPetWindow(): void {
   petReady = false
   isDragging = false
   overlayActive = false
+  popupMode = 'none'
+  prePopupPos = null
   lastIgnored = true
 
   const win = new BrowserWindow({
@@ -400,6 +406,8 @@ function createPetWindow(): void {
       petReady = false
       isDragging = false
       overlayActive = false
+      popupMode = 'none'
+      prePopupPos = null
       stopCursorLoop()
       rescheduleReminderTimer()
       broadcastState()
@@ -428,6 +436,8 @@ function destroyPetWindow(): void {
   petReady = false
   isDragging = false
   overlayActive = false
+  popupMode = 'none'
+  prePopupPos = null
   if (petWindow && !petWindow.isDestroyed()) {
     const win = petWindow
     petWindow = null
@@ -487,6 +497,7 @@ export function resetPetPosition(): PetSnapshot {
   cfg.windowX = pos.x
   cfg.windowY = pos.y
   saveConfig()
+  prePopupPos = null
 
   if (petWindow && !petWindow.isDestroyed()) {
     petWindow.setBounds({
@@ -495,6 +506,12 @@ export function resetPetPosition(): PetSnapshot {
       width: PET_WIN_WIDTH,
       height: PET_WIN_HEIGHT
     })
+    if (popupMode !== 'none') {
+      const moved = clampPetWindowIntoSingleDisplay(popupMode)
+      if (moved.changed) {
+        prePopupPos = pos
+      }
+    }
   }
   broadcastState()
   return getPetSnapshot()
@@ -697,6 +714,85 @@ export function listPetDirectory(dirPath: string, limit = 80): PetDirListResult 
   }
 }
 
+function resolvePopupVisibleHeight(mode: Exclude<PetPopupMode, 'none'>): number {
+  if (mode === 'bubble') return 360
+  if (mode === 'chat') return 408
+  return PET_WIN_HEIGHT
+}
+
+function clampPetWindowIntoSingleDisplay(
+  mode: Exclude<PetPopupMode, 'none'> = 'full'
+): {
+  prev: { x: number; y: number }
+  next: { x: number; y: number }
+  changed: boolean
+} {
+  if (!petWindow || petWindow.isDestroyed()) {
+    return { prev: { x: 0, y: 0 }, next: { x: 0, y: 0 }, changed: false }
+  }
+  const bounds = petWindow.getBounds()
+  const workAreas = screen.getAllDisplays().map((d) => d.workArea)
+  const clamped = clampWindowToSingleDisplay(
+    { x: bounds.x, y: bounds.y, width: PET_WIN_WIDTH, height: PET_WIN_HEIGHT },
+    workAreas,
+    4,
+    360,
+    resolvePopupVisibleHeight(mode)
+  )
+  if (clamped.changed) {
+    petWindow.setBounds({
+      x: clamped.x,
+      y: clamped.y,
+      width: PET_WIN_WIDTH,
+      height: PET_WIN_HEIGHT
+    })
+  }
+  return {
+    prev: { x: bounds.x, y: bounds.y },
+    next: { x: clamped.x, y: clamped.y },
+    changed: clamped.changed
+  }
+}
+
+export function setPetPopupOpen(
+  open: boolean,
+  mode: 'bubble' | 'chat' | 'full' = 'full'
+): void {
+  const nextMode: PetPopupMode = open
+    ? mode === 'bubble' || mode === 'chat'
+      ? mode
+      : 'full'
+    : 'none'
+  if (!petWindow || petWindow.isDestroyed()) {
+    popupMode = nextMode
+    prePopupPos = null
+    return
+  }
+  if (nextMode !== 'none') {
+    popupMode = nextMode
+    if (isDragging) return
+    const moved = clampPetWindowIntoSingleDisplay(nextMode)
+    if (moved.changed && !prePopupPos) {
+      prePopupPos = moved.prev
+    }
+    return
+  }
+
+  popupMode = 'none'
+  if (prePopupPos && !isDragging) {
+    const restore = prePopupPos
+    prePopupPos = null
+    petWindow.setBounds({
+      x: restore.x,
+      y: restore.y,
+      width: PET_WIN_WIDTH,
+      height: PET_WIN_HEIGHT
+    })
+  } else {
+    prePopupPos = null
+  }
+}
+
 export function setPetOverlayActive(active: boolean): void {
   overlayActive = Boolean(active)
   if (overlayActive) {
@@ -711,6 +807,7 @@ export function startPetDrag(): void {
   const pt = screen.getCursorScreenPoint()
   const bounds = petWindow.getBounds()
   isDragging = true
+  prePopupPos = null
   dragOffsetX = pt.x - bounds.x
   dragOffsetY = pt.y - bounds.y
   applyIgnoreMouse(false)
@@ -733,6 +830,9 @@ export function endPetDrag(): void {
   if (!isDragging) return
   isDragging = false
   if (petWindow && !petWindow.isDestroyed()) {
+    if (popupMode !== 'none') {
+      clampPetWindowIntoSingleDisplay(popupMode)
+    }
     const bounds = petWindow.getBounds()
     const cfg = loadConfig()
     cfg.windowX = bounds.x

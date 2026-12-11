@@ -990,10 +990,10 @@ body,
 /* Custom Context Menu */
 .pet-menu {
   position: absolute;
-  width: 210px;
-  max-height: 455px;
+  width: 248px;
+  max-height: calc(100% - 16px);
   overflow-y: auto;
-  padding: 5px;
+  padding: 4px;
   border-radius: 12px;
   background: rgba(18, 18, 24, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.15);
@@ -1018,12 +1018,13 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 9px;
+  padding: 4.5px 8px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: #e4e4e7;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
 }
@@ -1043,12 +1044,12 @@ body,
 
 .pet-menu-sep {
   height: 1px;
-  margin: 4px 6px;
+  margin: 3px 6px;
   background: rgba(255, 255, 255, 0.09);
 }
 
 .pet-menu-section {
-  padding: 3px 9px 2px;
+  padding: 2px 8px 1px;
   font-size: 10px;
   color: #71717a;
   font-weight: 600;
@@ -1058,8 +1059,8 @@ body,
 .pet-menu-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 7px 6px;
+  gap: 3px;
+  padding: 3px 6px 4px;
 }
 
 .pet-mini-pill {
@@ -1067,8 +1068,9 @@ body,
   background: rgba(255, 255, 255, 0.05);
   color: #d4d4d8;
   border-radius: 6px;
-  padding: 2px 6px;
+  padding: 2px 5.5px;
   font-size: 10.5px;
+  line-height: 1.3;
   cursor: pointer;
 }
 

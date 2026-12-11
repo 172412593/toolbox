@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   AiProfilePublic,
   AiToolCall,
@@ -259,6 +259,8 @@ export function PetApp() {
   const engineRef = useRef<ManboEngine | null>(null)
   const chatScrollRef = useRef<HTMLDivElement | null>(null)
   const chatInputRef = useRef<HTMLInputElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const chatOpenedAtRef = useRef<number>(0)
 
   const [config, setConfig] = useState<PetConfig | null>(null)
   const configRef = useRef<PetConfig | null>(null)
@@ -325,7 +327,7 @@ export function PetApp() {
   const dragDepthRef = useRef(0)
 
   // Context menu state
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number; maxHeight?: number } | null>(null)
 
   // Pointer & drag tracking refs
   const isDraggingRef = useRef(false)
@@ -767,6 +769,7 @@ export function PetApp() {
   // Auto-scroll chat log & focus input when opened
   useEffect(() => {
     if (chatOpen) {
+      chatOpenedAtRef.current = Date.now()
       setBubbleText(null)
       if (chatFocusTimerRef.current) clearTimeout(chatFocusTimerRef.current)
       chatFocusTimerRef.current = setTimeout(() => {
@@ -777,6 +780,50 @@ export function PetApp() {
       cancelChatAutoHide()
     }
   }, [chatOpen, cancelChatAutoHide])
+
+  // Keep popups 100% inside a single monitor and above the OS taskbar
+  const popupMode: 'none' | 'bubble' | 'chat' | 'full' =
+    menuPos || dragOverFile
+      ? 'full'
+      : chatOpen
+        ? 'chat'
+        : bubbleText
+          ? 'bubble'
+          : 'none'
+
+  useEffect(() => {
+    if (popupMode === 'none') {
+      window.toolbox.pet.setPopupOpen?.(false)
+    } else {
+      window.toolbox.pet.setPopupOpen?.(true, popupMode)
+    }
+  }, [popupMode])
+
+  useEffect(() => {
+    return () => {
+      window.toolbox.pet.setPopupOpen?.(false)
+    }
+  }, [])
+
+  // Measure rendered context menu height before paint so bottom items are never clipped
+  useLayoutEffect(() => {
+    if (!menuPos) return
+    const el = menuRef.current
+    if (!el) return
+    const margin = 8
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    // Use offsetWidth/scrollHeight instead of getBoundingClientRect so entrance scale() animation doesn't skew bounds
+    const menuW = Math.ceil(el.offsetWidth || 248)
+    const naturalH = Math.ceil(Math.max(el.scrollHeight, el.offsetHeight || 0))
+    const cappedH = Math.min(naturalH, Math.max(160, vh - margin * 2))
+    const nextX = Math.max(margin, Math.min(vw - menuW - margin, menuPos.x))
+    const nextY = Math.max(margin, Math.min(vh - cappedH - margin, menuPos.y))
+    const nextMaxH = Math.max(160, vh - nextY - margin)
+    if (nextX !== menuPos.x || nextY !== menuPos.y || nextMaxH !== menuPos.maxHeight) {
+      setMenuPos({ x: nextX, y: nextY, maxHeight: nextMaxH })
+    }
+  }, [menuPos])
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -920,7 +967,11 @@ export function PetApp() {
       if (!isDraggingRef.current) {
         setHoverOnPet(false)
         setIgnoreMouse(true, true)
-        if (chatAutoHideRef.current && chatOpenRef.current) {
+        if (
+          chatAutoHideRef.current &&
+          chatOpenRef.current &&
+          Date.now() - chatOpenedAtRef.current > 900
+        ) {
           scheduleChatAutoHide()
         }
       }
@@ -966,8 +1017,8 @@ export function PetApp() {
       setMenuPos(null)
       return
     }
-    const menuW = 208
-    const menuH = 420
+    const menuW = 248
+    const menuH = 440
     const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX))
     const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY - 24))
     setMenuPos({ x, y })
@@ -1648,9 +1699,14 @@ export function PetApp() {
       {/* Right-Click Context Menu */}
       {menuPos && (
         <div
+          ref={menuRef}
           className="pet-menu"
           data-pet-interactive="true"
-          style={{ left: `${menuPos.x}px`, top: `${menuPos.y}px` }}
+          style={{
+            left: `${menuPos.x}px`,
+            top: `${menuPos.y}px`,
+            ...(menuPos.maxHeight ? { maxHeight: `${menuPos.maxHeight}px` } : {})
+          }}
           onMouseEnter={() => setIgnoreMouse(false, true)}
           onContextMenu={(e) => e.preventDefault()}
         >

@@ -22,6 +22,7 @@ import {
   sendPetCommand,
   setPetIgnoreMouseEvents,
   setPetOverlayActive,
+  setPetPopupOpen,
   startPetDrag,
   updatePetConfig
 } from '../services/pet-service'
@@ -53,6 +54,10 @@ export function registerPetIpc(): void {
 
   ipcMain.on('pet:setOverlayActive', (_e, active: boolean) => {
     setPetOverlayActive(Boolean(active))
+  })
+
+  ipcMain.on('pet:setPopupOpen', (_e, open: boolean, mode?: 'bubble' | 'chat' | 'full') => {
+    setPetPopupOpen(Boolean(open), mode)
   })
 
   ipcMain.on('pet:startDrag', () => startPetDrag())
