@@ -207,7 +207,11 @@ const api: ToolboxAPI = {
     publishLocalPlugin: (payload) => ipcRenderer.invoke('hub:publishLocalPlugin', payload),
     publishPackageFile: (payload) => ipcRenderer.invoke('hub:publishPackageFile', payload),
     installMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:installMarketPlugin', pluginId),
-    deleteMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:deleteMarketPlugin', pluginId)
+    deleteMarketPlugin: (pluginId) => ipcRenderer.invoke('hub:deleteMarketPlugin', pluginId),
+    listMarketPets: (params) => ipcRenderer.invoke('hub:listMarketPets', params),
+    publishMarketPet: (payload) => ipcRenderer.invoke('hub:publishMarketPet', payload),
+    installMarketPet: (petId, options) => ipcRenderer.invoke('hub:installMarketPet', petId, options),
+    deleteMarketPet: (petId) => ipcRenderer.invoke('hub:deleteMarketPet', petId)
   },
   mcp: {
     getSnapshot: () => ipcRenderer.invoke('mcp:getSnapshot'),

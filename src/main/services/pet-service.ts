@@ -1610,12 +1610,24 @@ export function listPetCustomModels(): PetCustomModelEntry[] {
 }
 
 function finalizeImportedModel(
-  outcome: ReturnType<PetModelRepository['importFromBuffer']>
+  outcome: ReturnType<PetModelRepository['importFromBuffer']>,
+  options?: { activate?: boolean; yawOffsetDeg?: number }
 ): PetModelImportResult {
   if (!outcome.ok) {
     return { ok: false, error: outcome.error }
   }
-  const snapshot = updatePetConfig({ activeModelId: outcome.entry.id })
+  const shouldActivate = options?.activate !== false
+  let snapshot: PetSnapshot
+  if (shouldActivate) {
+    const patch: Partial<PetConfig> = { activeModelId: outcome.entry.id }
+    if (typeof options?.yawOffsetDeg === 'number' && Number.isFinite(options.yawOffsetDeg)) {
+      patch.customModelYawDeg = Math.max(-180, Math.min(180, Math.round(options.yawOffsetDeg)))
+    }
+    snapshot = updatePetConfig(patch)
+  } else {
+    broadcastState()
+    snapshot = getPetSnapshot()
+  }
   return {
     ok: true,
     deduplicated: outcome.deduplicated,
@@ -1652,10 +1664,11 @@ export function importPetGlbFromPath(
 
 export function importPetGlbFromBytes(
   rawBytes: Uint8Array,
-  fileName: string
+  fileName: string,
+  options?: { activate?: boolean; yawOffsetDeg?: number }
 ): PetModelImportResult {
   const outcome = getModelRepository().importFromBuffer(rawBytes, fileName)
-  return finalizeImportedModel(outcome)
+  return finalizeImportedModel(outcome, options)
 }
 
 export function selectPetModel(modelId: string | null): PetSnapshot {

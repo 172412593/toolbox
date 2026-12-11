@@ -1,16 +1,21 @@
 import { ipcMain } from 'electron'
 import {
+  deleteMarketPet,
   deleteMarketPlugin,
   getHubAuth,
+  installMarketPet,
   installMarketPlugin,
+  listMarketPets,
   listMarketPlugins,
   loginHubAccount,
   logoutHubAccount,
   publishLocalPluginToMarket,
+  publishMarketPet,
   publishPackageFileToMarket,
   registerHubAccount,
   updateHubProfile
 } from '../services/hub-service'
+import type { MarketPetPublishInput } from '@shared/types'
 import { notifyMcpPluginsChanged } from '../services/mcp-server'
 import {
   checkForUpdates,
@@ -110,5 +115,36 @@ export function registerHubAndUpdaterIpc(): void {
 
   ipcMain.handle('hub:deleteMarketPlugin', async (_e, pluginId: string) => {
     return await deleteMarketPlugin(pluginId)
+  })
+
+  // 3D Pet Marketplace
+  ipcMain.handle(
+    'hub:listMarketPets',
+    async (
+      _e,
+      params?: {
+        q?: string
+        tag?: string
+        sort?: 'popular' | 'newest'
+        authorId?: string
+      }
+    ) => {
+      return await listMarketPets(params)
+    }
+  )
+
+  ipcMain.handle('hub:publishMarketPet', async (_e, payload: MarketPetPublishInput) => {
+    return await publishMarketPet(payload)
+  })
+
+  ipcMain.handle(
+    'hub:installMarketPet',
+    async (_e, petId: string, options?: { activate?: boolean }) => {
+      return await installMarketPet(String(petId || ''), options)
+    }
+  )
+
+  ipcMain.handle('hub:deleteMarketPet', async (_e, petId: string) => {
+    return await deleteMarketPet(String(petId || ''))
   })
 }

@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { zipSync } from 'fflate'
 import crypto from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
@@ -13,6 +13,11 @@ import type {
   HubPublishResult,
   HubUser,
   MarketListResult,
+  MarketPetInstallResult,
+  MarketPetItem,
+  MarketPetListResult,
+  MarketPetPublishInput,
+  MarketPetPublishResult,
   MarketPluginItem,
   PluginInstallResult
 } from '@shared/types'
@@ -21,6 +26,8 @@ import {
   inspectPluginPackagePath,
   installPluginFromPath
 } from './external-plugins'
+import { MAX_PET_GLB_BYTES, validateGlbBuffer } from './pet-model-store'
+import { importPetGlbFromBytes, listPetCustomModels } from './pet-service'
 import { getUpdateStatus } from './updater-service'
 
 interface StoredSession {
@@ -430,6 +437,289 @@ export async function deleteMarketPlugin(
       return { ok: true }
     }
     return { ok: false, error: data.error || `下架失败 (HTTP ${status})` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// ============================================================================
+// 3D Desktop Pet Marketplace Client
+// ============================================================================
+
+function normalizeMarketPetUrls(item: MarketPetItem, serverUrl: string): MarketPetItem {
+  if (!item.thumbnailUrl) return item
+  const thumb = item.thumbnailUrl.startsWith('http')
+    ? item.thumbnailUrl
+    : `${serverUrl}${item.thumbnailUrl.startsWith('/') ? '' : '/'}${item.thumbnailUrl}`
+  return { ...item, thumbnailUrl: thumb }
+}
+
+function hubStreamUploadFile<T>(
+  endpoint: string,
+  filePath: string,
+  token: string
+): Promise<{ status: number; data: T }> {
+  return new Promise((resolve, reject) => {
+    const base = getHubBaseUrl()
+    const target = new URL(endpoint, `${base}/`)
+    const client = target.protocol === 'https:' ? https : http
+    const size = statSync(filePath).size
+
+    const req = client.request(
+      target,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(size)
+        },
+        timeout: 120_000
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf-8')
+          try {
+            const data = raw ? (JSON.parse(raw) as T) : ({} as T)
+            resolve({ status: res.statusCode ?? 500, data })
+          } catch {
+            resolve({
+              status: res.statusCode ?? 500,
+              data: { error: raw || `HTTP ${res.statusCode}` } as unknown as T
+            })
+          }
+        })
+      }
+    )
+
+    req.on('timeout', () => req.destroy(new Error('上传宠物模型超时')))
+    req.on('error', reject)
+    const src = createReadStream(filePath)
+    src.on('error', (err) => {
+      req.destroy(err)
+      reject(err)
+    })
+    src.pipe(req)
+  })
+}
+
+function hubDownloadBinaryWithHeaders(endpoint: string): Promise<{
+  status: number
+  buffer: Buffer
+  headers: http.IncomingHttpHeaders
+}> {
+  return new Promise((resolve, reject) => {
+    const base = getHubBaseUrl()
+    const target = new URL(endpoint, `${base}/`)
+    const client = target.protocol === 'https:' ? https : http
+
+    const req = client.get(target, { timeout: 120_000 }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (c: Buffer) => chunks.push(c))
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode ?? 500,
+          buffer: Buffer.concat(chunks),
+          headers: res.headers
+        })
+      })
+    })
+    req.on('timeout', () => req.destroy(new Error('下载宠物模型超时')))
+    req.on('error', reject)
+  })
+}
+
+export async function listMarketPets(params?: {
+  q?: string
+  tag?: string
+  sort?: 'popular' | 'newest'
+  authorId?: string
+}): Promise<MarketPetListResult> {
+  const serverUrl = getHubBaseUrl()
+  const qs = new URLSearchParams()
+  if (params?.q) qs.set('q', params.q)
+  if (params?.tag && params.tag !== 'all') qs.set('tag', params.tag)
+  if (params?.sort) qs.set('sort', params.sort)
+  if (params?.authorId) qs.set('authorId', params.authorId)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+
+  try {
+    const { status, data } = await hubRequest<{ pets?: MarketPetItem[]; error?: string }>(
+      'GET',
+      `/api/market/pets${suffix}`,
+      { timeoutMs: 10_000 }
+    )
+    if (status === 200 && Array.isArray(data.pets)) {
+      return {
+        ok: true,
+        serverUrl,
+        pets: data.pets.map((p) => normalizeMarketPetUrls(p, serverUrl))
+      }
+    }
+    return {
+      ok: false,
+      serverUrl,
+      pets: [],
+      error: data.error || `拉取宠物市场失败 (HTTP ${status})`
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      serverUrl,
+      pets: [],
+      error: `无法连接团队宠物市场 (${serverUrl}): ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+}
+
+export async function publishMarketPet(
+  payload: MarketPetPublishInput
+): Promise<MarketPetPublishResult> {
+  const sess = loadSession()
+  if (!sess.token) return { ok: false, error: '请先登录团队账号后再发布宠物' }
+
+  const name = String(payload.name || '').trim()
+  if (!name) return { ok: false, error: '请填写宠物名称' }
+
+  let srcPath = String(payload.filePath || '').trim()
+  if (!srcPath && payload.modelId) {
+    const found = listPetCustomModels().find((m) => m.id === payload.modelId)
+    if (found) srcPath = found.filePath
+  }
+  if (!srcPath || !existsSync(srcPath)) {
+    return { ok: false, error: '找不到要发布的 .glb 模型文件' }
+  }
+
+  try {
+    const st = statSync(srcPath)
+    if (!st.isFile()) return { ok: false, error: '所选路径不是有效文件' }
+    if (st.size > MAX_PET_GLB_BYTES) {
+      return { ok: false, error: '模型文件超过 100 MB 上限' }
+    }
+    const checkBuf = await readFile(srcPath)
+    const valid = validateGlbBuffer(checkBuf)
+    if (!valid.ok) {
+      return { ok: false, error: valid.error }
+    }
+
+    const qs = new URLSearchParams()
+    qs.set('name', name)
+    if (payload.description?.trim()) qs.set('description', payload.description.trim())
+    if (Array.isArray(payload.tags) && payload.tags.length > 0) {
+      qs.set('tags', payload.tags.map((t) => t.trim()).filter(Boolean).join(','))
+    }
+    if (typeof payload.yawOffsetDeg === 'number' && Number.isFinite(payload.yawOffsetDeg)) {
+      qs.set('yawOffsetDeg', String(Math.round(payload.yawOffsetDeg)))
+    }
+    if (payload.petId?.trim()) qs.set('petId', payload.petId.trim())
+
+    const { status, data } = await hubStreamUploadFile<{
+      ok?: boolean
+      pet?: MarketPetItem
+      error?: string
+    }>(`/api/market/pets/publish?${qs.toString()}`, srcPath, sess.token)
+
+    if (status !== 200 || !data.ok || !data.pet) {
+      return { ok: false, error: data.error || `发布宠物失败 (HTTP ${status})` }
+    }
+
+    let finalPet = data.pet
+    if (payload.thumbnailDataUrl && payload.thumbnailDataUrl.startsWith('data:image/')) {
+      try {
+        const thumbRes = await hubRequest<{
+          ok?: boolean
+          pet?: MarketPetItem
+          error?: string
+        }>('POST', `/api/market/pets/${encodeURIComponent(finalPet.id)}/thumbnail`, {
+          token: sess.token,
+          body: { dataUrl: payload.thumbnailDataUrl },
+          timeoutMs: 25_000
+        })
+        if (thumbRes.status === 200 && thumbRes.data.ok && thumbRes.data.pet) {
+          finalPet = thumbRes.data.pet
+        }
+      } catch {
+        // Non-fatal: model itself already published cleanly
+      }
+    }
+
+    return { ok: true, pet: normalizeMarketPetUrls(finalPet, getHubBaseUrl()) }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export async function installMarketPet(
+  petId: string,
+  options?: { activate?: boolean }
+): Promise<MarketPetInstallResult> {
+  try {
+    const { status, buffer, headers } = await hubDownloadBinaryWithHeaders(
+      `/api/market/pets/${encodeURIComponent(petId)}/download`
+    )
+    if (status !== 200 || buffer.length === 0) {
+      return { ok: false, error: `下载宠物模型失败 (HTTP ${status})` }
+    }
+
+    const shaHeader = typeof headers['x-pet-sha256'] === 'string' ? headers['x-pet-sha256'] : null
+    if (shaHeader) {
+      const actual = crypto.createHash('sha256').update(buffer).digest('hex')
+      if (actual.toLowerCase() !== shaHeader.toLowerCase()) {
+        return { ok: false, error: '宠物模型 SHA-256 校验失败，已中止导入' }
+      }
+    }
+
+    const rawNameHeader =
+      typeof headers['x-pet-name'] === 'string' ? headers['x-pet-name'] : `${petId}.glb`
+    let displayName = rawNameHeader
+    try {
+      displayName = decodeURIComponent(rawNameHeader)
+    } catch {
+      // keep raw
+    }
+    if (!displayName.toLowerCase().endsWith('.glb')) {
+      displayName = `${displayName}.glb`
+    }
+
+    const yawHeader = typeof headers['x-pet-yaw'] === 'string' ? Number(headers['x-pet-yaw']) : NaN
+    const imported = importPetGlbFromBytes(buffer, displayName, {
+      activate: options?.activate !== false,
+      yawOffsetDeg: Number.isFinite(yawHeader) ? yawHeader : undefined
+    })
+
+    if (!imported.ok) {
+      return { ok: false, error: imported.error || '导入宠物模型失败' }
+    }
+
+    return {
+      ok: true,
+      deduplicated: imported.deduplicated,
+      entry: imported.entry,
+      snapshot: imported.snapshot
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export async function deleteMarketPet(
+  petId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const sess = loadSession()
+  if (!sess.token) return { ok: false, error: '请先登录账号' }
+
+  try {
+    const { status, data } = await hubRequest<{ ok?: boolean; error?: string }>(
+      'DELETE',
+      `/api/market/pets/${encodeURIComponent(petId)}`,
+      { token: sess.token }
+    )
+    if (status === 200 && data.ok) {
+      return { ok: true }
+    }
+    return { ok: false, error: data.error || `下架宠物失败 (HTTP ${status})` }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }

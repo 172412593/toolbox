@@ -12,13 +12,15 @@ import {
   RefreshCw,
   RotateCcw,
   Sliders,
-  Sparkles
+  Sparkles,
+  Store
 } from 'lucide-react'
 import type {
   AiConfigSnapshot,
   McpServerSnapshot,
   PetAnimState,
   PetConfig,
+  PetCustomModelEntry,
   PetDanceId,
   PetExpressionId,
   PetShaderMode,
@@ -28,6 +30,7 @@ import type {
   WechatNotifySnapshot
 } from '@shared/types'
 import { cn } from '../lib/cn'
+import { PetMarketModal } from './PetMarketModal'
 import { PetModelLibraryCard } from './PetModelLibraryCard'
 import { Button, Card, DropdownSelect, Input, SegmentedControl, ToggleSwitch } from './ui'
 
@@ -97,6 +100,15 @@ export function PetSettingsPanel({
   const [tip, setTip] = useState<string | null>(null)
   const [wechatSnap, setWechatSnap] = useState<WechatNotifySnapshot | null>(null)
   const [showWechatDiag, setShowWechatDiag] = useState(false)
+  const [marketOpen, setMarketOpen] = useState(false)
+  const [marketInitialTab, setMarketInitialTab] = useState<'browse' | 'publish'>('browse')
+  const [marketPublishTarget, setMarketPublishTarget] = useState<PetCustomModelEntry | null>(null)
+
+  const openPetMarket = (mode: 'browse' | 'publish' = 'browse', target?: PetCustomModelEntry) => {
+    setMarketInitialTab(mode)
+    setMarketPublishTarget(target ?? null)
+    setMarketOpen(true)
+  }
 
   useEffect(() => {
     let alive = true
@@ -258,6 +270,10 @@ export function PetSettingsPanel({
           </div>
 
           <div className="flex items-center gap-3">
+            <Button size="xs" variant="secondary" onClick={() => openPetMarket('browse')}>
+              <Store className="h-3.5 w-3.5 text-amber-400" />
+              宠物市场
+            </Button>
             <span className="text-xs font-medium text-[var(--text-2)]">
               {cfg.enabled ? '启用中' : '开启桌宠'}
             </span>
@@ -331,6 +347,8 @@ export function PetSettingsPanel({
         customModels={snapshot?.customModels ?? []}
         onPatchConfig={patchConfig}
         onNotify={flashTip}
+        onOpenMarket={() => openPetMarket('browse')}
+        onPublishModel={(entry) => openPetMarket('publish', entry)}
       />
 
       {/* AI Binding Card (reuses ToolBox Global AI API Config) */}
@@ -959,6 +977,16 @@ export function PetSettingsPanel({
           )}
         </Card>
       )}
+
+      <PetMarketModal
+        open={marketOpen}
+        initialTab={marketInitialTab}
+        initialPublishModel={marketPublishTarget}
+        config={cfg}
+        customModels={snapshot?.customModels ?? []}
+        onClose={() => setMarketOpen(false)}
+        onNotify={flashTip}
+      />
     </div>
   )
 }

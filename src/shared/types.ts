@@ -1209,6 +1209,55 @@ export interface MarketListResult {
   error?: string
 }
 
+export interface MarketPetItem {
+  id: string
+  name: string
+  description: string
+  tags: string[]
+  authorId: string
+  authorUsername: string
+  authorName: string
+  downloads: number
+  sizeBytes: number
+  sha256: string
+  yawOffsetDeg: number
+  thumbnailUrl?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MarketPetListResult {
+  ok: boolean
+  serverUrl: string
+  pets: MarketPetItem[]
+  error?: string
+}
+
+export interface MarketPetPublishInput {
+  modelId?: string
+  filePath?: string
+  name: string
+  description?: string
+  tags?: string[]
+  yawOffsetDeg?: number
+  thumbnailDataUrl?: string
+  petId?: string
+}
+
+export interface MarketPetPublishResult {
+  ok: boolean
+  pet?: MarketPetItem
+  error?: string
+}
+
+export interface MarketPetInstallResult {
+  ok: boolean
+  deduplicated?: boolean
+  entry?: PetCustomModelEntry
+  snapshot?: PetSnapshot
+  error?: string
+}
+
 export interface HubAuthResult {
   ok: boolean
   user?: HubUser
@@ -1663,6 +1712,18 @@ export interface ToolboxAPI {
     }) => Promise<HubPublishResult>
     installMarketPlugin: (pluginId: string) => Promise<PluginInstallResult>
     deleteMarketPlugin: (pluginId: string) => Promise<{ ok: boolean; error?: string }>
+    listMarketPets: (params?: {
+      q?: string
+      tag?: string
+      sort?: 'popular' | 'newest'
+      authorId?: string
+    }) => Promise<MarketPetListResult>
+    publishMarketPet: (payload: MarketPetPublishInput) => Promise<MarketPetPublishResult>
+    installMarketPet: (
+      petId: string,
+      options?: { activate?: boolean }
+    ) => Promise<MarketPetInstallResult>
+    deleteMarketPet: (petId: string) => Promise<{ ok: boolean; error?: string }>
   }
   mcp: {
     getSnapshot: () => Promise<McpServerSnapshot>

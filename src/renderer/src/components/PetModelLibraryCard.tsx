@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Box, Check, Compass, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react'
+import { Box, Check, Compass, RotateCcw, Share2, Sparkles, Store, Trash2, Upload } from 'lucide-react'
 import type { PetConfig, PetCustomModelEntry, PetModelImportResult } from '@shared/types'
 import { cn } from '../lib/cn'
 import { Button, Card } from './ui'
@@ -9,6 +9,8 @@ interface PetModelLibraryCardProps {
   customModels: PetCustomModelEntry[]
   onPatchConfig: (patch: Partial<PetConfig>, toastMsg?: string) => Promise<void>
   onNotify: (msg: string) => void
+  onOpenMarket: () => void
+  onPublishModel: (entry: PetCustomModelEntry) => void
 }
 
 function formatFileSize(bytes: number): string {
@@ -34,7 +36,9 @@ export function PetModelLibraryCard({
   config,
   customModels,
   onPatchConfig,
-  onNotify
+  onNotify,
+  onOpenMarket,
+  onPublishModel
 }: PetModelLibraryCardProps) {
   const [importing, setImporting] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -172,15 +176,21 @@ export function PetModelLibraryCard({
           </div>
         </div>
 
-        <Button
-          size="xs"
-          variant="primary"
-          disabled={importing}
-          onClick={() => void handlePickGlb()}
-        >
-          <Upload className="h-3 w-3" />
-          {importing ? '导入中...' : '上传 .glb 模型'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="xs" variant="secondary" onClick={onOpenMarket}>
+            <Store className="h-3 w-3 text-amber-400" />
+            宠物市场
+          </Button>
+          <Button
+            size="xs"
+            variant="primary"
+            disabled={importing}
+            onClick={() => void handlePickGlb()}
+          >
+            <Upload className="h-3 w-3" />
+            {importing ? '导入中...' : '上传 .glb 模型'}
+          </Button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -283,7 +293,7 @@ export function PetModelLibraryCard({
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 pr-6">
+                <div className="flex items-center gap-1.5 pr-12">
                   <span
                     className="truncate text-xs font-semibold text-[var(--text-1)]"
                     title={entry.name}
@@ -306,18 +316,32 @@ export function PetModelLibraryCard({
                 </div>
               </div>
 
-              <button
-                type="button"
-                title={`删除缓存模型「${entry.name}」`}
-                aria-label={`删除 ${entry.name}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void handleDeleteModel(entry)
-                }}
-                className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] opacity-60 transition-colors hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="absolute right-2 top-2 flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title={`发布「${entry.name}」到宠物市场`}
+                  aria-label={`发布 ${entry.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onPublishModel(entry)
+                  }}
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] opacity-60 transition-colors hover:bg-amber-500/15 hover:text-amber-400 hover:opacity-100 cursor-pointer"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title={`删除缓存模型「${entry.name}」`}
+                  aria-label={`删除 ${entry.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void handleDeleteModel(entry)
+                  }}
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] opacity-60 transition-colors hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )
         })}

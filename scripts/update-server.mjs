@@ -44,18 +44,26 @@ const HOST = parseArg('--host', process.env.HOST || '0.0.0.0')
 const DIST_DIR = path.resolve(parseArg('--dir', process.env.UPDATE_DIR || 'dist'))
 const DATA_DIR = path.resolve(parseArg('--data', process.env.DATA_DIR || 'server-data'))
 const PACKAGES_DIR = path.join(DATA_DIR, 'packages')
+const PET_MODELS_DIR = path.join(DATA_DIR, 'pet-models')
+const PET_THUMBS_DIR = path.join(DATA_DIR, 'pet-models', 'thumbs')
 const AVATARS_DIR = path.join(DATA_DIR, 'uploads', 'avatars')
 const USERS_FILE = path.join(DATA_DIR, 'users.json')
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
 const MARKET_FILE = path.join(DATA_DIR, 'marketplace.json')
+const PET_MARKET_FILE = path.join(DATA_DIR, 'pet-marketplace.json')
 const CONTRIBUTORS_FILE = path.join(DATA_DIR, 'contributors.json')
 const ADMIN_CONFIG_FILE = path.join(DATA_DIR, 'admin-config.json')
 
 mkdirSync(PACKAGES_DIR, { recursive: true })
+mkdirSync(PET_MODELS_DIR, { recursive: true })
+mkdirSync(PET_THUMBS_DIR, { recursive: true })
 mkdirSync(AVATARS_DIR, { recursive: true })
 
 const shaCache = new Map()
 const MAX_BODY_BYTES = 25 * 1024 * 1024 // 25 MB
+const MAX_PET_GLB_BYTES = 100 * 1024 * 1024 // 100 MiB
+const MAX_PET_THUMB_BYTES = 4 * 1024 * 1024 // 4 MiB
+const GLB_MAGIC_UINT32 = 0x46546c67 // 'glTF'
 
 // ============================================================================
 // Persistent JSON Store Helpers
@@ -78,6 +86,7 @@ function writeJsonStore(filePath, data) {
 let usersStore = readJsonStore(USERS_FILE, [])
 let sessionsStore = readJsonStore(SESSIONS_FILE, {})
 let marketStore = readJsonStore(MARKET_FILE, [])
+let petMarketStore = readJsonStore(PET_MARKET_FILE, [])
 
 const VALID_ACCENTS = new Set(['amber', 'emerald', 'sky', 'violet', 'rose'])
 const AVATAR_MIME_TO_EXT = {
@@ -149,6 +158,29 @@ function saveSessions() {
 }
 function saveMarket() {
   writeJsonStore(MARKET_FILE, marketStore)
+}
+function savePetMarket() {
+  writeJsonStore(PET_MARKET_FILE, petMarketStore)
+}
+function toPublicPetItem(item) {
+  return {
+    id: item.id,
+    name: item.name,
+    description: item.description || '',
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    authorId: item.authorId,
+    authorUsername: item.authorUsername,
+    authorName: item.authorName,
+    downloads: Number(item.downloads) || 0,
+    sizeBytes: Number(item.sizeBytes) || 0,
+    sha256: item.sha256,
+    yawOffsetDeg: Number.isFinite(Number(item.yawOffsetDeg)) ? Number(item.yawOffsetDeg) : 0,
+    thumbnailUrl: item.thumbFile
+      ? `/api/market/pets/${encodeURIComponent(item.id)}/thumbnail?v=${encodeURIComponent(item.updatedAt || '')}`
+      : '',
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt
+  }
 }
 function saveContributors() {
   writeJsonStore(CONTRIBUTORS_FILE, contributorsStore)
@@ -1157,7 +1189,7 @@ const server = http.createServer(async (req, res) => {
       auth.user.bio = bio
       saveUsers()
 
-      // Sync authorName on user's published plugins
+      // Sync authorName on user's published plugins & pets
       let changed = false
       for (const p of marketStore) {
         if (p.authorId === auth.user.id) {
@@ -1166,6 +1198,15 @@ const server = http.createServer(async (req, res) => {
         }
       }
       if (changed) saveMarket()
+
+      let petChanged = false
+      for (const pet of petMarketStore) {
+        if (pet.authorId === auth.user.id) {
+          pet.authorName = auth.user.displayName
+          petChanged = true
+        }
+      }
+      if (petChanged) savePetMarket()
 
       return sendJson(res, 200, { user: publicUser(auth.user) })
     }
@@ -1351,6 +1392,348 @@ const server = http.createServer(async (req, res) => {
       }
       marketStore.splice(idx, 1)
       saveMarket()
+      return sendJson(res, 200, { ok: true })
+    }
+
+    // ======================================================================
+    // 3D Desktop Pet Marketplace Endpoints (/api/market/pets/*)
+    // ======================================================================
+    if (pathname === '/api/market/pets' && req.method === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+      const tag = (url.searchParams.get('tag') || '').trim().toLowerCase()
+      const authorId = (url.searchParams.get('authorId') || '').trim()
+      const sort = url.searchParams.get('sort') || 'newest'
+
+      let list = petMarketStore.map(toPublicPetItem)
+      if (tag && tag !== 'all') {
+        list = list.filter((p) => p.tags.some((t) => String(t).toLowerCase() === tag))
+      }
+      if (authorId) {
+        list = list.filter((p) => p.authorId === authorId)
+      }
+      if (q) {
+        list = list.filter((p) =>
+          [p.id, p.name, p.description, p.authorName, p.authorUsername, ...p.tags]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      }
+
+      if (sort === 'popular') {
+        list.sort((a, b) => b.downloads - a.downloads || b.updatedAt.localeCompare(a.updatedAt))
+      } else {
+        list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      }
+
+      return sendJson(res, 200, { pets: list, total: list.length })
+    }
+
+    if (pathname === '/api/market/pets/publish' && req.method === 'POST') {
+      const auth = authenticateRequest(req)
+      if (!auth) return sendJson(res, 401, { error: '请先登录账号后再发布宠物模型' })
+
+      const name = String(url.searchParams.get('name') || '').trim().slice(0, 48)
+      const description = String(url.searchParams.get('description') || '').trim().slice(0, 300)
+      const rawTags = String(url.searchParams.get('tags') || '')
+      const tags = Array.from(
+        new Set(
+          rawTags
+            .split(/[,，、;；]/)
+            .map((t) => t.trim().slice(0, 20))
+            .filter(Boolean)
+        )
+      ).slice(0, 6)
+      const rawYaw = Number(url.searchParams.get('yawOffsetDeg') || 0)
+      const yawOffsetDeg = Number.isFinite(rawYaw)
+        ? Math.max(-180, Math.min(180, Math.round(rawYaw)))
+        : 0
+      const requestedPetId = String(url.searchParams.get('petId') || '').trim()
+
+      if (!name) {
+        return sendJson(res, 400, { error: '请填写宠物名称' })
+      }
+
+      const contentLen = Number(req.headers['content-length'] || 0)
+      if (Number.isFinite(contentLen) && contentLen > MAX_PET_GLB_BYTES) {
+        return sendJson(res, 413, { error: '宠物模型文件过大，单文件上限为 100 MB' })
+      }
+
+      const tmpFile = path.join(
+        PET_MODELS_DIR,
+        `.upload-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.glb.tmp`
+      )
+      const cleanupTmp = () => {
+        try {
+          if (existsSync(tmpFile)) unlinkSync(tmpFile)
+        } catch {
+          // ignore
+        }
+      }
+
+      try {
+        const uploaded = await new Promise((resolve, reject) => {
+          const out = createWriteStream(tmpFile)
+          const hash = crypto.createHash('sha256')
+          const headerBuf = Buffer.alloc(12)
+          let headerFilled = 0
+          let bytes = 0
+          let aborted = false
+
+          const fail = (err) => {
+            if (aborted) return
+            aborted = true
+            out.destroy()
+            cleanupTmp()
+            reject(err)
+          }
+
+          req.on('data', (chunk) => {
+            if (aborted) return
+            bytes += chunk.length
+            if (bytes > MAX_PET_GLB_BYTES) {
+              req.destroy()
+              fail(new Error('宠物模型文件过大，单文件上限为 100 MB'))
+              return
+            }
+            if (headerFilled < 12) {
+              const take = Math.min(12 - headerFilled, chunk.length)
+              chunk.copy(headerBuf, headerFilled, 0, take)
+              headerFilled += take
+            }
+            hash.update(chunk)
+            if (!out.write(chunk)) {
+              req.pause()
+              out.once('drain', () => req.resume())
+            }
+          })
+          req.on('error', fail)
+          req.on('aborted', () => fail(new Error('上传连接已中断')))
+          out.on('error', fail)
+          req.on('end', () => {
+            if (!aborted) out.end()
+          })
+          out.on('finish', () => {
+            if (!aborted) {
+              resolve({
+                sizeBytes: bytes,
+                sha256: hash.digest('hex'),
+                headerBuf,
+                headerFilled
+              })
+            }
+          })
+        })
+
+        // Validate glTF 2.0 binary (.glb) container header
+        if (uploaded.sizeBytes < 12 || uploaded.headerFilled < 12) {
+          cleanupTmp()
+          return sendJson(res, 400, { error: '文件为空或长度不足，不是有效的 .glb 模型文件' })
+        }
+        const magic = uploaded.headerBuf.readUInt32LE(0)
+        const glbVersion = uploaded.headerBuf.readUInt32LE(4)
+        const declaredLen = uploaded.headerBuf.readUInt32LE(8)
+        if (magic !== GLB_MAGIC_UINT32 || glbVersion !== 2 || declaredLen < 12 || declaredLen > uploaded.sizeBytes) {
+          cleanupTmp()
+          return sendJson(res, 400, { error: '无效的 glTF 2.0 二进制 .glb 文件，请重新导出后发布' })
+        }
+
+        let existingIdx = -1
+        if (requestedPetId) {
+          existingIdx = petMarketStore.findIndex((p) => p.id === requestedPetId)
+          if (existingIdx === -1) {
+            cleanupTmp()
+            return sendJson(res, 404, { error: '要更新的宠物条目不存在' })
+          }
+          const target = petMarketStore[existingIdx]
+          if (target.authorId !== auth.user.id && !isAdminUser(auth.user)) {
+            cleanupTmp()
+            return sendJson(res, 403, { error: `该宠物由 @${target.authorUsername} 发布，无权覆盖` })
+          }
+        } else {
+          const sameShaIdx = petMarketStore.findIndex((p) => p.sha256 === uploaded.sha256)
+          if (sameShaIdx !== -1) {
+            const dup = petMarketStore[sameShaIdx]
+            if (dup.authorId !== auth.user.id && !isAdminUser(auth.user)) {
+              cleanupTmp()
+              return sendJson(res, 409, {
+                error: `该 3D 宠物模型已由 @${dup.authorUsername} 发布为「${dup.name}」`
+              })
+            }
+            existingIdx = sameShaIdx
+          }
+        }
+
+        const prev = existingIdx !== -1 ? petMarketStore[existingIdx] : null
+        const petId = prev ? prev.id : `pet_${crypto.randomBytes(6).toString('hex')}`
+        const modelFile = `${petId}.glb`
+        const finalPath = path.join(PET_MODELS_DIR, modelFile)
+        renameSync(tmpFile, finalPath)
+
+        const now = new Date().toISOString()
+        const record = {
+          id: petId,
+          name,
+          description: description || `${auth.user.displayName} 分享的 3D 桌面宠物`,
+          tags,
+          authorId: prev ? prev.authorId : auth.user.id,
+          authorUsername: prev ? prev.authorUsername : auth.user.username,
+          authorName: prev ? prev.authorName : auth.user.displayName,
+          downloads: prev ? prev.downloads : 0,
+          sizeBytes: uploaded.sizeBytes,
+          sha256: uploaded.sha256,
+          yawOffsetDeg,
+          modelFile,
+          thumbFile: prev ? prev.thumbFile || '' : '',
+          createdAt: prev ? prev.createdAt : now,
+          updatedAt: now
+        }
+
+        if (existingIdx !== -1) {
+          petMarketStore[existingIdx] = record
+        } else {
+          petMarketStore.unshift(record)
+        }
+        savePetMarket()
+
+        return sendJson(res, 200, { ok: true, pet: toPublicPetItem(record) })
+      } catch (err) {
+        cleanupTmp()
+        return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) })
+      }
+    }
+
+    const petThumbMatch = pathname.match(/^\/api\/market\/pets\/([^/]+)\/thumbnail$/)
+    if (petThumbMatch && req.method === 'POST') {
+      const auth = authenticateRequest(req)
+      if (!auth) return sendJson(res, 401, { error: '请先登录' })
+      const petId = decodeURIComponent(petThumbMatch[1])
+      const item = petMarketStore.find((p) => p.id === petId)
+      if (!item) return sendJson(res, 404, { error: '宠物条目不存在' })
+      if (item.authorId !== auth.user.id && !isAdminUser(auth.user)) {
+        return sendJson(res, 403, { error: '只能修改自己发布的宠物封面' })
+      }
+
+      const body = await readJsonBody(req)
+      const dataUrl = String(body.dataUrl || '').trim()
+      const m = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/)
+      if (!m) {
+        return sendJson(res, 400, { error: '仅支持 PNG / JPG / WebP 格式的封面图' })
+      }
+      const ext = AVATAR_MIME_TO_EXT[m[1]] || 'png'
+      const buf = Buffer.from(m[2], 'base64')
+      if (buf.length === 0 || buf.length > MAX_PET_THUMB_BYTES) {
+        return sendJson(res, 400, { error: '封面图片大小需在 4 MB 以内' })
+      }
+
+      const nextThumbFile = `${item.id}.${ext}`
+      if (item.thumbFile && item.thumbFile !== nextThumbFile) {
+        const oldPath = path.join(PET_THUMBS_DIR, item.thumbFile)
+        try {
+          if (existsSync(oldPath)) unlinkSync(oldPath)
+        } catch {
+          // ignore
+        }
+      }
+      writeFileSync(path.join(PET_THUMBS_DIR, nextThumbFile), buf)
+      item.thumbFile = nextThumbFile
+      item.updatedAt = new Date().toISOString()
+      savePetMarket()
+
+      const pub = toPublicPetItem(item)
+      return sendJson(res, 200, { ok: true, thumbnailUrl: pub.thumbnailUrl, pet: pub })
+    }
+
+    if (petThumbMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const petId = decodeURIComponent(petThumbMatch[1])
+      const item = petMarketStore.find((p) => p.id === petId)
+      if (!item || !item.thumbFile) {
+        res.writeHead(404)
+        res.end('Not Found')
+        return
+      }
+      const thumbPath = path.join(PET_THUMBS_DIR, path.basename(item.thumbFile))
+      if (!existsSync(thumbPath)) {
+        res.writeHead(404)
+        res.end('Not Found')
+        return
+      }
+      const st = statSync(thumbPath)
+      const mime = ASSET_MIME_MAP[path.extname(thumbPath).toLowerCase()] || 'image/png'
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': String(st.size),
+        'Cache-Control': 'public, max-age=3600'
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(thumbPath).pipe(res)
+      return
+    }
+
+    const petDownloadMatch = pathname.match(/^\/api\/market\/pets\/([^/]+)\/download$/)
+    if (petDownloadMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const petId = decodeURIComponent(petDownloadMatch[1])
+      const item = petMarketStore.find((p) => p.id === petId)
+      if (!item) return sendJson(res, 404, { error: '宠物模型不存在' })
+      const modelPath = path.join(PET_MODELS_DIR, path.basename(item.modelFile))
+      if (!existsSync(modelPath)) return sendJson(res, 404, { error: '宠物模型文件丢失' })
+
+      const st = statSync(modelPath)
+      if (req.method === 'GET') {
+        item.downloads = (Number(item.downloads) || 0) + 1
+        savePetMarket()
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'model/gltf-binary',
+        'Content-Length': String(st.size),
+        'X-Pet-Sha256': item.sha256,
+        'X-Pet-Name': encodeURIComponent(item.name || item.id),
+        'X-Pet-Yaw': String(Number.isFinite(Number(item.yawOffsetDeg)) ? Number(item.yawOffsetDeg) : 0),
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(item.modelFile)}"`
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(modelPath).pipe(res)
+      return
+    }
+
+    const petDeleteMatch = pathname.match(/^\/api\/market\/pets\/([^/]+)$/)
+    if (petDeleteMatch && req.method === 'DELETE') {
+      const auth = authenticateRequest(req)
+      if (!auth) return sendJson(res, 401, { error: '请先登录' })
+      const petId = decodeURIComponent(petDeleteMatch[1])
+      const idx = petMarketStore.findIndex((p) => p.id === petId)
+      if (idx === -1) return sendJson(res, 404, { error: '宠物条目不存在' })
+      const item = petMarketStore[idx]
+      if (item.authorId !== auth.user.id && !isAdminUser(auth.user)) {
+        return sendJson(res, 403, { error: '只能下架自己发布的宠物模型' })
+      }
+      const modelPath = path.join(PET_MODELS_DIR, path.basename(item.modelFile))
+      if (existsSync(modelPath)) {
+        try {
+          unlinkSync(modelPath)
+        } catch {
+          // ignore
+        }
+      }
+      if (item.thumbFile) {
+        const thumbPath = path.join(PET_THUMBS_DIR, path.basename(item.thumbFile))
+        if (existsSync(thumbPath)) {
+          try {
+            unlinkSync(thumbPath)
+          } catch {
+            // ignore
+          }
+        }
+      }
+      petMarketStore.splice(idx, 1)
+      savePetMarket()
       return sendJson(res, 200, { ok: true })
     }
 
