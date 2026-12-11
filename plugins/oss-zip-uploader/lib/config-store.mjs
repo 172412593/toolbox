@@ -255,6 +255,10 @@ export function resolveCredentials(override = {}, profileId = '') {
       override.customDomain !== undefined
         ? String(override.customDomain).trim()
         : saved.customDomain || '',
+    defaultPrefix:
+      override.defaultPrefix !== undefined
+        ? String(override.defaultPrefix).trim()
+        : saved.defaultPrefix || '',
     accelerate:
       typeof override.accelerate === 'boolean' ? override.accelerate : Boolean(saved.accelerate)
   }

@@ -325,7 +325,8 @@ export function buildHeldFilesContextBlock(files: PetDroppedFileInfo[]): string 
 function buildAgentSystemPrompt(
   basePrompt: string,
   mcpTools: McpExposedToolInfo[],
-  mcpEnabled: boolean
+  mcpEnabled: boolean,
+  recentToolMemory: string[] = []
 ): string {
   const nowStr = formatNowLocal()
 
@@ -351,6 +352,11 @@ function buildAgentSystemPrompt(
       '\n\n[ToolBox 插件 MCP 状态] 当前宠物 MCP 工具权限已关闭（用户可在「设置 → 桌面宠物」开启）。'
   }
 
+  const recentMemorySection =
+    recentToolMemory.length > 0
+      ? `\n\n[历史工具调用记忆（仅作内部参考，严禁在回复中复述或粘贴此段）]\n${recentToolMemory.slice(-6).map((line) => `- ${line}`).join('\n')}`
+      : ''
+
   return `${basePrompt}
 
 [当前运行环境]
@@ -362,8 +368,8 @@ function buildAgentSystemPrompt(
 2. **异步任务必须全自动轮询到终态**：当创建或查询耗时任务（例如视频生成、模型渲染、上传处理）返回“排队中 / 生成中 / pending / running / processing / 预计还要 N 秒”时，**严禁提前回复“还在生成中，我等下再查”就结束对话**！你必须立刻调用 \`agent_wait\` 等待合理秒数（如 8~20 秒），等待结束后自动再次调用查询工具，循环直到任务达到最终状态（成功获得文件/链接，或明确失败）再统一向主人汇报！
 3. **严格尊重用户已指定/修改的内容，禁止重复生成覆盖**：当用户在对话中已经给出、删减、改写或确认了要填写的日报/周报内容（如“去掉某某那条”“按下面这段填”），**严禁再次调用 AI 生成类工具（如 \`generate_range_report\`）重新生成**！必须直接把最终确认好的多行文本（每条用真实换行符 \\n 分行）传入填写工具的 \`content\`（单日）或 \`dayContents\`（多日）参数。若需要同步修改共享草稿，请调用专门的草稿更新工具，**严禁在未调用工具的情况下声称“已更新共享草稿”**。
 4. **多步链式协作与内嵌确认**：允许连续调用多个工具形成闭环。标注 [对话气泡确认后执行] 的工具在调用后会自动在聊天流中渲染带「确认/取消」按钮的参数确认气泡，直接传入完整最终参数调用即可。
-5. **绝对诚实与精准交付**：未通过真实工具回执确认前，严禁编造任务成功、草稿已更新、文件路径或 URL；交付成果时把本地绝对路径或完整 URL 清楚写出。若确实缺少对应工具，明确说明并提示去「设置 → MCP 服务」开启。
-6. **3D 表演与工作并行**：你拥有 \`perform_pet_reaction\` 控制自己的 3D 表情（starry/happy/shy/smug/surprised/cry/dizzy/deadpan/sleepy/thinking）与动作（wave/dance/victory/jump/sit/sleep）。执行任务时可自然配合表情，但不要只做表情而不干正事。${mcpCatalogSection}`
+5. **绝对诚实与精准交付**：未通过真实工具回执确认前，严禁编造任务成功、草稿已更新、文件路径或 URL；交付成果时只用简洁自然的语言列出关键结论与干净的 URL / 本地路径，**严禁在最终回复中输出原始 JSON 回执、内部工具日志或 \`[本轮执行记录]\`**。若确实缺少对应工具，明确说明并提示去「设置 → MCP 服务」开启。
+6. **3D 表演与工作并行**：你拥有 \`perform_pet_reaction\` 控制自己的 3D 表情（starry/happy/shy/smug/surprised/cry/dizzy/deadpan/sleepy/thinking）与动作（wave/dance/victory/jump/sit/sleep）。执行任务时可自然配合表情，但不要只做表情而不干正事。${mcpCatalogSection}${recentMemorySection}`
 }
 
 export function looksLikePendingAsyncResult(text: string): boolean {
@@ -414,37 +420,111 @@ function detectMediaKind(val: string): DeliveredArtifact['mediaKind'] {
   return undefined
 }
 
-export function extractDeliveredArtifacts(texts: string[]): DeliveredArtifact[] {
+export function sanitizeAgentReply(raw: string): string {
+  if (!raw) return ''
+  // Strip any echoed internal execution memory block (full or streaming partial prefix)
+  const cleaned = raw
+    .replace(/\r?\n*\[本轮执行记录\][\s\S]*$/g, '')
+    .replace(/\r?\n*\[历史工具调用记忆[\s\S]*$/g, '')
+    .replace(/\r?\n*\[本轮执[^\]]*$/g, '')
+  return cleaned.trim()
+}
+
+function formatArtifactFilename(name: string, maxLen = 36): string {
+  if (name.length <= maxLen) return name
+  const dotIdx = name.lastIndexOf('.')
+  const ext = dotIdx > 0 && name.length - dotIdx <= 8 ? name.slice(dotIdx) : ''
+  const stem = ext ? name.slice(0, dotIdx) : name
+  const keepBudget = Math.max(8, maxLen - ext.length - 1)
+  const head = Math.ceil(keepBudget * 0.55)
+  const tail = Math.floor(keepBudget * 0.45)
+  return `${stem.slice(0, head)}…${stem.slice(-tail)}${ext}`
+}
+
+function normalizeUrlDedupKey(rawUrl: string): string {
+  try {
+    const decoded = decodeURI(rawUrl)
+    return decoded.replace(/\/+$/, '').toLowerCase()
+  } catch {
+    return rawUrl.replace(/\/+$/, '').toLowerCase()
+  }
+}
+
+export function extractDeliveredArtifacts(
+  texts: string[],
+  options?: { excludePaths?: string[]; allowBareDomain?: boolean }
+): DeliveredArtifact[] {
   const out: DeliveredArtifact[] = []
-  const seen = new Set<string>()
+  const seenUrls = new Set<string>()
+  const seenPaths = new Set<string>()
+  const excludedPathSet = new Set(
+    (options?.excludePaths ?? []).map((p) => p.replace(/[/\\]+$/, '').toLowerCase())
+  )
   const combined = texts.join('\n')
 
-  // 1. Extract http(s) URLs (prioritize media / downloadable links)
-  const urlRe = /https?:\/\/[^\s"'<>`)\]]+/gi
+  const richUrls: DeliveredArtifact[] = []
+  const bareDomainUrls: DeliveredArtifact[] = []
+
+  // 1. Extract http(s) URLs (stop before backslashes & JSON escape quotes)
+  const urlRe = /https?:\/\/[^\s"'<>`)\]\\]+/gi
   for (const m of combined.matchAll(urlRe)) {
-    const rawUrl = m[0].replace(/[.,;!?，。；！？]+$/, '')
-    if (!rawUrl || seen.has(rawUrl)) continue
-    seen.add(rawUrl)
-    const mediaKind = detectMediaKind(rawUrl)
+    const rawUrl = m[0].replace(/[.,;!?，。；！？\\]+$/, '')
+    if (!rawUrl) continue
+    const dedupKey = normalizeUrlDedupKey(rawUrl)
+    if (seenUrls.has(dedupKey)) continue
+
     let label = rawUrl
+    let isBareDomain = false
     try {
       const u = new URL(rawUrl)
-      const tail = u.pathname.split('/').filter(Boolean).pop()
-      label = tail && tail.length <= 36 ? tail : u.hostname
+      const segments = u.pathname.split('/').filter(Boolean)
+      isBareDomain = segments.length === 0 && !u.search && !u.hash
+      const rawTail = segments.pop()
+      let decodedTail = rawTail || ''
+      try {
+        if (decodedTail) decodedTail = decodeURIComponent(decodedTail)
+      } catch {
+        // keep rawTail
+      }
+      label = decodedTail ? formatArtifactFilename(decodedTail, 36) : u.hostname
     } catch {
       label = rawUrl.slice(0, 32)
     }
-    out.push({ kind: 'url', value: rawUrl, label, mediaKind })
+
+    seenUrls.add(dedupKey)
+    const item: DeliveredArtifact = {
+      kind: 'url',
+      value: rawUrl,
+      label,
+      mediaKind: detectMediaKind(rawUrl)
+    }
+    if (isBareDomain) {
+      bareDomainUrls.push(item)
+    } else {
+      richUrls.push(item)
+    }
+  }
+
+  for (const item of richUrls) {
+    out.push(item)
     if (out.length >= 6) break
+  }
+  if (out.length === 0 && options?.allowBareDomain !== false) {
+    for (const item of bareDomainUrls) {
+      out.push(item)
+      if (out.length >= 4) break
+    }
   }
 
   // 2. Extract Windows local absolute file paths (e.g. C:\Users\...\video.mp4)
   const winPathRe = /[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n`]+\\)*[^\\/:*?"<>|\r\n`\s,，。；;]+?\.[a-zA-Z0-9]{2,6}\b/g
   for (const m of combined.matchAll(winPathRe)) {
-    const rawPath = m[0].replace(/[.,;!?，。；！？)"']+$/, '')
-    if (!rawPath || seen.has(rawPath)) continue
-    seen.add(rawPath)
-    const label = rawPath.split('\\').pop() || rawPath
+    const rawPath = m[0].replace(/[.,;!?，。；！？)"'\\]+$/, '')
+    if (!rawPath) continue
+    const pathKey = rawPath.toLowerCase()
+    if (seenPaths.has(pathKey) || excludedPathSet.has(pathKey)) continue
+    seenPaths.add(pathKey)
+    const label = formatArtifactFilename(rawPath.split('\\').pop() || rawPath, 36)
     out.push({
       kind: 'file',
       value: rawPath,
@@ -514,7 +594,7 @@ async function callAiStepWithStream(
     } else if (evt.kind === 'delta' && evt.delta) {
       streamedText += evt.delta
       if (!sawToolCallStart) {
-        callbacks.onStreamText?.(streamedText)
+        callbacks.onStreamText?.(sanitizeAgentReply(streamedText))
       }
     } else if (evt.kind === 'tool_call_start') {
       sawToolCallStart = true
@@ -568,15 +648,33 @@ export async function runManboAgentHarness(
     ...convertMcpToolsToAiDefs(liveMcpTools)
   ]
 
-  const historyMsgs: AiChatMessage[] = options.history
-    .slice(-options.maxHistory)
-    .map((m) => ({
+  const recentHistory = options.history.slice(-options.maxHistory)
+  const recentToolMemory: string[] = []
+  const historyMsgs: AiChatMessage[] = recentHistory.map((m) => {
+    if (m.role === 'assistant' && m.memorySummary) {
+      const cleanMem = m.memorySummary.replace(/^\[本轮执行记录\]\s*/, '').trim()
+      if (cleanMem) recentToolMemory.push(cleanMem.slice(0, 320))
+    }
+    return {
       role: m.role,
-      content:
-        m.role === 'assistant' && m.memorySummary
-          ? `${m.content}\n\n${m.memorySummary}`
-          : m.content
-    }))
+      content: m.role === 'assistant' ? sanitizeAgentReply(m.content) : m.content
+    }
+  })
+
+  const heldPaths = options.heldFiles.map((f) => f.path).filter(Boolean)
+  const resolveFinalArtifacts = (cleanReply: string): DeliveredArtifact[] => {
+    if (cleanReply) {
+      const fromReply = extractDeliveredArtifacts([cleanReply], {
+        excludePaths: heldPaths,
+        allowBareDomain: true
+      })
+      if (fromReply.length > 0) return fromReply
+    }
+    return extractDeliveredArtifacts(deliveredSources, {
+      excludePaths: heldPaths,
+      allowBareDomain: false
+    })
+  }
 
   const apiUserText =
     options.heldFiles.length > 0
@@ -586,7 +684,12 @@ export async function runManboAgentHarness(
   let convo: AiChatMessage[] = [
     {
       role: 'system',
-      content: buildAgentSystemPrompt(options.baseSystemPrompt, liveMcpTools, options.mcpEnabled)
+      content: buildAgentSystemPrompt(
+        options.baseSystemPrompt,
+        liveMcpTools,
+        options.mcpEnabled,
+        recentToolMemory
+      )
     },
     ...historyMsgs,
     { role: 'user', content: apiUserText }
@@ -615,9 +718,9 @@ export async function runManboAgentHarness(
         badges: Array.from(new Set(badges)),
         appliedAnim,
         appliedPetExpr,
-        artifacts: extractDeliveredArtifacts(deliveredSources),
+        artifacts: resolveFinalArtifacts(sanitizeAgentReply(reply)),
         memorySummary:
-          memoryEntries.length > 0 ? `[本轮执行记录] ${memoryEntries.slice(-8).join(' | ')}` : undefined,
+          memoryEntries.length > 0 ? memoryEntries.slice(-8).join(' | ') : undefined,
         totalDurationMs: Date.now() - runStart
       }
     }
@@ -647,7 +750,7 @@ export async function runManboAgentHarness(
         badges: Array.from(new Set(badges)),
         appliedAnim,
         appliedPetExpr,
-        artifacts: extractDeliveredArtifacts(deliveredSources),
+        artifacts: resolveFinalArtifacts(''),
         totalDurationMs: Date.now() - runStart
       }
     }
@@ -1213,9 +1316,9 @@ export async function runManboAgentHarness(
         badges: Array.from(new Set(badges)),
         appliedAnim,
         appliedPetExpr,
-        artifacts: extractDeliveredArtifacts(deliveredSources),
+        artifacts: resolveFinalArtifacts(sanitizeAgentReply(reply)),
         memorySummary:
-          memoryEntries.length > 0 ? `[本轮执行记录] ${memoryEntries.slice(-8).join(' | ')}` : undefined,
+          memoryEntries.length > 0 ? memoryEntries.slice(-8).join(' | ') : undefined,
         totalDurationMs: Date.now() - runStart
       }
     }
@@ -1257,19 +1360,19 @@ export async function runManboAgentHarness(
   }
 
   callbacks.onStatusChange(null)
-  if (reply) deliveredSources.unshift(reply)
+  const cleanReply = sanitizeAgentReply(reply)
 
   return {
     ok: lastResOk,
-    reply,
+    reply: cleanReply,
     error: lastError,
     steps,
     badges: Array.from(new Set(badges)),
     appliedAnim,
     appliedPetExpr,
-    artifacts: extractDeliveredArtifacts(deliveredSources),
+    artifacts: resolveFinalArtifacts(cleanReply),
     memorySummary:
-      memoryEntries.length > 0 ? `[本轮执行记录] ${memoryEntries.slice(-10).join(' | ')}` : undefined,
+      memoryEntries.length > 0 ? memoryEntries.slice(-10).join(' | ') : undefined,
     totalDurationMs: Date.now() - runStart
   }
 }

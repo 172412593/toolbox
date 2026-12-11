@@ -14,6 +14,7 @@ import type {
 } from '@shared/types'
 import {
   runManboAgentHarness,
+  sanitizeAgentReply,
   type AgentStepRecord,
   type DeliveredArtifact,
   type PendingToolConfirmation
@@ -511,7 +512,7 @@ export function PetChatWindow() {
           const restored: ChatItem[] = saved.map((item) => ({
             id: item.id,
             role: item.role,
-            content: item.content,
+            content: item.role === 'assistant' ? sanitizeAgentReply(item.content) : item.content,
             reactionBadge: item.reactionBadge,
             attachedLabel: item.attachedLabel,
             memorySummary: item.memorySummary,

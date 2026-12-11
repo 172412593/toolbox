@@ -6,7 +6,8 @@ import {
   looksLikeFirstTurnHesitation,
   looksLikePendingAsyncResult,
   looksLikePromiseToCheckLater,
-  runManboAgentHarness
+  runManboAgentHarness,
+  sanitizeAgentReply
 } from '../src/renderer/src/pet/agentHarness.ts'
 
 describe('agentHarness helpers & loop', () => {
@@ -184,6 +185,95 @@ describe('agentHarness helpers & loop', () => {
       assert.equal(res.ok, true)
       assert.equal(res.aborted, true)
       assert.equal(cancelledIds.length, 1)
+    } finally {
+      ;(globalThis as unknown as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('sanitizeAgentReply strips echoed internal memory blocks and partial stream prefixes', () => {
+    const polluted =
+      '上传成功啦！\nhttps://cdn.metaso.cn/a.png\n\n[本轮执行记录] oss_zip_uploader__upload_zip()=>{"ok":true}'
+    assert.equal(sanitizeAgentReply(polluted), '上传成功啦！\nhttps://cdn.metaso.cn/a.png')
+    assert.equal(sanitizeAgentReply('上传成功！\n[本轮执'), '上传成功！')
+  })
+
+  it('extractDeliveredArtifacts deduplicates JSON-escaped URLs, skips bare domains & excluded input paths, and preserves UUID filenames', () => {
+    const items = extractDeliveredArtifacts(
+      [
+        '上传成功：\nhttps://cdn.metaso.cn/8a422e78-c750-471c-acb4-cc2a0e2db888.png\nhttps://cdn.metaso.cn/minimax-h3-1796961987166931.mp4',
+        '{"domain":"https://cdn.metaso.cn","url":"https://cdn.metaso.cn/8a422e78-c750-471c-acb4-cc2a0e2db888.png\\"","zipPath":"C:\\\\tmp\\\\48.zip"}'
+      ],
+      { excludePaths: ['C:\\tmp\\48.zip'], allowBareDomain: false }
+    )
+    assert.equal(items.length, 2)
+    assert.equal(items[0].value, 'https://cdn.metaso.cn/8a422e78-c750-471c-acb4-cc2a0e2db888.png')
+    assert.ok(items[0].label.endsWith('.png') && !items[0].label.includes('cdn.metaso.cn'))
+    assert.equal(items[1].value, 'https://cdn.metaso.cn/minimax-h3-1796961987166931.mp4')
+    assert.equal(items[1].label, 'minimax-h3-1796961987166931.mp4')
+  })
+
+  it('runManboAgentHarness keeps assistant history clean and strips leaked memory blocks from model output', async () => {
+    const capturedMessages: Array<Array<{ role: string; content: unknown }>> = []
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window
+    ;(globalThis as unknown as { window: unknown }).window = {
+      toolbox: {
+        ai: {
+          async chat(req: { messages: Array<{ role: string; content: unknown }> }) {
+            capturedMessages.push(req.messages)
+            return {
+              ok: true,
+              content:
+                '已完成上传：\nhttps://cdn.metaso.cn/demo.png\n\n[本轮执行记录] oss_zip_uploader__upload()=>{"giant":"json"}',
+              durationMs: 12
+            }
+          }
+        },
+        app: {
+          copyText: async () => undefined,
+          openPath: async () => ''
+        }
+      }
+    }
+
+    try {
+      const res = await runManboAgentHarness(
+        {
+          userInput: '再传一个',
+          heldFiles: [],
+          history: [
+            { role: 'user', content: '上传 47.zip' },
+            {
+              role: 'assistant',
+              content: '上传好了！\n\n[本轮执行记录] old_leak=>{"x":1}',
+              memorySummary: '[本轮执行记录] oss_zip_uploader__upload(zip=47.zip)=>ok'
+            }
+          ],
+          baseSystemPrompt: '你是曼波',
+          temperature: 0.7,
+          maxHistory: 10,
+          mcpEnabled: false,
+          petReactionTool: {
+            name: 'perform_pet_reaction',
+            description: 'react',
+            parameters: { type: 'object', properties: {} }
+          },
+          signal: new AbortController().signal
+        },
+        {
+          onStepsChange: () => undefined,
+          onStatusChange: () => undefined,
+          onPetReaction: async () => ({ appliedAnim: false }),
+          onRefreshMcpTools: async () => []
+        }
+      )
+
+      assert.equal(res.reply, '已完成上传：\nhttps://cdn.metaso.cn/demo.png')
+      assert.equal(res.artifacts.length, 1)
+      assert.equal(res.artifacts[0].label, 'demo.png')
+      const assistantHist = capturedMessages[0].find((m) => m.role === 'assistant')
+      assert.equal(assistantHist?.content, '上传好了！')
+      const sysMsg = String(capturedMessages[0][0].content)
+      assert.match(sysMsg, /oss_zip_uploader__upload\(zip=47\.zip\)=>ok/)
     } finally {
       ;(globalThis as unknown as { window?: unknown }).window = prevWindow
     }

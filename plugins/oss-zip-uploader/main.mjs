@@ -117,7 +117,7 @@ async function handleUpload(payload) {
     sourceType,
     zipPath = '',
     sourcePaths = [],
-    folder = '',
+    folder,
     customDomain,
     profileId = '',
     selectedFileIds,
@@ -128,6 +128,7 @@ async function handleUpload(payload) {
     cacheControl = '',
     forbidOverwrite = false,
     dryRun = false,
+    mcpCompact = false,
     credentials = {}
   } = payload
 
@@ -176,7 +177,8 @@ async function handleUpload(payload) {
     throw new Error('没有选中任何可上传的文件')
   }
 
-  const folderPrefix = normalizeFolderPrefix(folder)
+  const rawFolder = folder !== undefined ? folder : creds.defaultPrefix || ''
+  const folderPrefix = normalizeFolderPrefix(rawFolder)
   const stripRootFolder = stripRoot ? inspection.commonRootFolder || '' : ''
   const limit = Math.max(1, Math.min(10, Number(concurrency) || 5))
   const plannedCount = queue.length
@@ -380,6 +382,31 @@ async function handleUpload(payload) {
     dryRun: batchResult.dryRun
   })
 
+  if (mcpCompact) {
+    return {
+      ok: batchResult.ok,
+      zipName: batchResult.zipName,
+      profileName: batchResult.profileName,
+      region: batchResult.region,
+      bucket: batchResult.bucket,
+      folder: batchResult.folder,
+      dryRun: batchResult.dryRun,
+      total: batchResult.total,
+      succeededCount: batchResult.succeededCount,
+      failedCount: batchResult.failedCount,
+      durationMs: batchResult.durationMs,
+      files: succeeded.map((f) => ({
+        name: f.name,
+        path: f.path,
+        url: f.url,
+        size: f.size,
+        contentType: f.contentType
+      })),
+      urls: batchResult.urls,
+      failed: batchResult.failed
+    }
+  }
+
   return {
     ...batchResult,
     ...(history ? { history } : {})
@@ -393,10 +420,28 @@ async function main() {
   let result
   switch (action) {
     case 'get_config': {
-      result = {
-        ok: true,
-        ...getPublicConfigState(),
-        history: loadHistory()
+      const pub = getPublicConfigState()
+      if (payload.mcpCompact) {
+        result = {
+          ok: true,
+          activeProfileId: pub.activeProfileId,
+          config: pub.config,
+          profiles: pub.profiles.map((p) => ({
+            id: p.id,
+            name: p.name,
+            region: p.region,
+            bucket: p.bucket,
+            customDomain: p.customDomain,
+            defaultPrefix: p.defaultPrefix,
+            hasAccessKeySecret: p.hasAccessKeySecret
+          }))
+        }
+      } else {
+        result = {
+          ok: true,
+          ...pub,
+          history: loadHistory()
+        }
       }
       break
     }
