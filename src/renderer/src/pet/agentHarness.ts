@@ -318,7 +318,9 @@ export function buildHeldFilesContextBlock(files: PetDroppedFileInfo[]): string 
       lines.push(`   文本预览:\n\`\`\`\n${clipped}\n\`\`\``)
     }
   })
-  lines.push('请直接使用上述准确路径调用相关工具，如需查看更多内容可调用 agent_read_file / agent_list_dir。')
+  lines.push(
+    '⚠️ 重要：以上为本轮新拖入的本地文件，尚未经过任何工具读取、上传或处理。严禁模仿历史对话编造成功结果或虚构 URL，必须先真实调用对应工具（如 oss_zip_uploader__upload_zip / file_transfer_hub / agent_read_file 等）！'
+  )
   return lines.join('\n')
 }
 
@@ -354,7 +356,7 @@ function buildAgentSystemPrompt(
 
   const recentMemorySection =
     recentToolMemory.length > 0
-      ? `\n\n[历史工具调用记忆（仅作内部参考，严禁在回复中复述或粘贴此段）]\n${recentToolMemory.slice(-6).map((line) => `- ${line}`).join('\n')}`
+      ? `\n\n[历史工具调用记忆（仅作内部参考，严禁在回复中复述或粘贴此段）]\n注意：以下历史成功结果均来自当时真实的 tool_call；新的一轮即使指令相同，也绝对必须重新调用工具执行，严禁照抄或改写历史结果！\n${recentToolMemory.slice(-6).map((line) => `- ${line}`).join('\n')}`
       : ''
 
   return `${basePrompt}
@@ -409,6 +411,60 @@ export function looksLikeFirstTurnHesitation(reply: string): boolean {
   return /没看到.*(通道|参数|工具|回执)|先确认下|再发一次.*开始|确认.*能不能.*开工|把.*接口接进来|尚未收到.*回执/i.test(
     reply
   )
+}
+
+export function looksLikeExplicitFileAction(userInput: string): boolean {
+  const q = String(userInput || '').trim()
+  if (!q) return false
+  if (/如何处理|怎么处理|是什么|介绍一下|随便聊/.test(q)) return false
+  return /(?:上传|传到|oss|中转站|存入|待办|todo|ocr|识别|提取文字|抠图|去背景|压缩|解压|周报|日报)/i.test(
+    q
+  )
+}
+
+export function looksLikeFabricatedExecution(
+  reply: string,
+  userInput: string,
+  knownUrls: Set<string>,
+  hasHeldFiles: boolean
+): boolean {
+  const text = String(reply || '').trim()
+  if (!text) return false
+
+  // 1. Model invented a brand-new URL that never existed in user input or history, without calling any tool!
+  const urlRe = /https?:\/\/[^\s"'<>`)\]\\]+/gi
+  for (const m of text.matchAll(urlRe)) {
+    const rawUrl = m[0].replace(/[.,;!?，。；！？\\]+$/, '')
+    if (!rawUrl || /example\.com|localhost|127\.0\.0\.1/i.test(rawUrl)) continue
+    const norm = normalizeUrlDedupKey(rawUrl)
+    if (!knownUrls.has(norm)) {
+      return true
+    }
+  }
+
+  // Avoid flagging honest denials / error explanations
+  const isDenial = /(?:尚未|还没|无法|未能|没有找到|失败|缺少.*工具|未开启)/.test(text)
+  if (isDenial) return false
+
+  // 2. Explicit claim of completed external side-effect with zero tool calls
+  if (
+    /(?:上传成功|已上传|已经传到|已传到|填写成功|已成功写入|已填入|已创建待办|已加入中转站|已存入中转站|已保存到共享|已更新到共享|生成成功|已完成上传|已帮你传|耗时约?\s*\d+(?:\.\d+)?\s*[秒s])/i.test(
+      text
+    )
+  ) {
+    return true
+  }
+
+  // 3. Held file + explicit action request, yet model answered with completion wording and 0 tool calls
+  if (
+    hasHeldFiles &&
+    looksLikeExplicitFileAction(userInput) &&
+    /(?:成功|完成|已帮|已经|好了|传到|存入|添加)/.test(text)
+  ) {
+    return true
+  }
+
+  return false
 }
 
 function detectMediaKind(val: string): DeliveredArtifact['mediaKind'] {
@@ -642,11 +698,27 @@ export async function runManboAgentHarness(
 
   const liveMcpTools = options.mcpEnabled ? await callbacks.onRefreshMcpTools() : []
   const mcpByName = new Map(liveMcpTools.map((t) => [t.exposedName, t]))
+  const realActionTools: AiToolDefinition[] = [
+    ...BUILTIN_AGENT_TOOLS,
+    ...convertMcpToolsToAiDefs(liveMcpTools)
+  ]
   const allTools: AiToolDefinition[] = [
     ...BUILTIN_AGENT_TOOLS,
     options.petReactionTool,
     ...convertMcpToolsToAiDefs(liveMcpTools)
   ]
+
+  const knownUrls = new Set<string>()
+  const collectUrlsInto = (txt: string) => {
+    for (const m of String(txt || '').matchAll(/https?:\/\/[^\s"'<>`)\]\\]+/gi)) {
+      const u = m[0].replace(/[.,;!?，。；！？\\]+$/, '')
+      if (u) knownUrls.add(normalizeUrlDedupKey(u))
+    }
+  }
+  collectUrlsInto(options.userInput)
+  for (const hm of options.history) {
+    collectUrlsInto(hm.content)
+  }
 
   const recentHistory = options.history.slice(-options.maxHistory)
   const recentToolMemory: string[] = []
@@ -703,6 +775,11 @@ export async function runManboAgentHarness(
   let lastError: string | undefined
   let asyncNudgeCount = 0
   let hesitationNudged = false
+  let fakeExecNudged = false
+  let forceRealToolNext =
+    options.heldFiles.length > 0 &&
+    liveMcpTools.length > 0 &&
+    looksLikeExplicitFileAction(options.userInput)
   let lastNonWaitToolPending = false
   let lastErrorSig = ''
   let repeatErrorCount = 0
@@ -728,17 +805,43 @@ export async function runManboAgentHarness(
     callbacks.onStreamText?.('')
     callbacks.onStatusChange(step === 0 ? '正在规划执行方案...' : `第 ${step + 1} 步思考中...`)
 
+    const useRequiredThisStep = toolsSupported && forceRealToolNext && realActionTools.length > 0
+    forceRealToolNext = false
+
     let res = await callAiStepWithStream(
       {
         profileId: options.profileId || undefined,
         temperature: options.temperature,
         messages: convo,
-        tools: toolsSupported ? allTools : undefined,
-        toolChoice: toolsSupported ? 'auto' : undefined
+        tools: toolsSupported ? (useRequiredThisStep ? realActionTools : allTools) : undefined,
+        toolChoice: toolsSupported ? (useRequiredThisStep ? 'required' : 'auto') : undefined
       },
       options.signal,
       callbacks
     )
+
+    // Graceful fallback if a provider does not support tool_choice="required"
+    if (
+      useRequiredThisStep &&
+      !res.ok &&
+      !options.signal.aborted &&
+      !res.cancelled &&
+      res.error &&
+      /tool_choice|required|400|422|unsupported|invalid/i.test(res.error)
+    ) {
+      callbacks.onStreamText?.('')
+      res = await callAiStepWithStream(
+        {
+          profileId: options.profileId || undefined,
+          temperature: options.temperature,
+          messages: convo,
+          tools: allTools,
+          toolChoice: 'auto'
+        },
+        options.signal,
+        callbacks
+      )
+    }
 
     if (options.signal.aborted || res.cancelled) {
       callbacks.onStreamText?.('')
@@ -829,12 +932,51 @@ export async function runManboAgentHarness(
       if (
         toolsSupported &&
         !realToolCalledAny &&
+        !fakeExecNudged &&
+        liveMcpTools.length > 0 &&
+        step < maxSteps - 2 &&
+        looksLikeFabricatedExecution(
+          roundText,
+          options.userInput,
+          knownUrls,
+          options.heldFiles.length > 0
+        )
+      ) {
+        fakeExecNudged = true
+        forceRealToolNext = true
+        callbacks.onStreamText?.('')
+        steps.push({
+          id: `nudge_fake_${Date.now()}`,
+          stepIndex: steps.length + 1,
+          kind: 'nudge',
+          toolName: 'harness_block_hallucination',
+          label: '拦截到未调工具的虚构结果，强制真实调用工具执行',
+          status: 'ok',
+          argsSummary: '防止模仿历史编造结果'
+        })
+        emitSteps()
+        convo = [
+          ...convo,
+          {
+            role: 'user',
+            content:
+              '[Agent Harness 强制拦截] 检测到你本轮进行了 0 次工具调用，却直接声称操作已完成或虚构了链接/结果！历史记录中的结果仅属于过去的文件，绝不能照抄或编造。请立即真实调用对应工具执行主人本轮的新请求！'
+          }
+        ]
+        continue
+      }
+
+      if (
+        toolsSupported &&
+        !realToolCalledAny &&
         !hesitationNudged &&
         liveMcpTools.length > 0 &&
         step < maxSteps - 2 &&
         looksLikeFirstTurnHesitation(roundText)
       ) {
         hesitationNudged = true
+        forceRealToolNext = true
+        callbacks.onStreamText?.('')
         steps.push({
           id: `nudge_hes_${Date.now()}`,
           stepIndex: steps.length + 1,
@@ -888,20 +1030,47 @@ export async function runManboAgentHarness(
       emitSteps()
     }
 
-    // Only exit early on pure reaction if NOT hesitating and no pending async task!
+    // Only exit early on pure reaction if NOT hesitating, NOT fabricating execution, and no pending async task!
+    const reactionCandidateText = roundText || reactionInlineReply || ''
+    const reactionFabricated =
+      !realToolCalledAny &&
+      !fakeExecNudged &&
+      liveMcpTools.length > 0 &&
+      looksLikeFabricatedExecution(
+        reactionCandidateText,
+        options.userInput,
+        knownUrls,
+        options.heldFiles.length > 0
+      )
     if (
       actionCalls.length === 0 &&
-      (roundText || reactionInlineReply) &&
+      reactionCandidateText &&
       !lastNonWaitToolPending &&
+      !reactionFabricated &&
       !(
         !realToolCalledAny &&
         !hesitationNudged &&
         liveMcpTools.length > 0 &&
-        looksLikeFirstTurnHesitation(roundText || reactionInlineReply || '')
+        looksLikeFirstTurnHesitation(reactionCandidateText)
       )
     ) {
-      reply = roundText || reactionInlineReply || ''
+      reply = reactionCandidateText
       break
+    }
+    if (actionCalls.length === 0 && reactionFabricated) {
+      fakeExecNudged = true
+      forceRealToolNext = true
+      callbacks.onStreamText?.('')
+      steps.push({
+        id: `nudge_fake_${Date.now()}`,
+        stepIndex: steps.length + 1,
+        kind: 'nudge',
+        toolName: 'harness_block_hallucination',
+        label: '拦截到仅做表情却虚构结果的回复，强制真实调用工具',
+        status: 'ok',
+        argsSummary: '防止假装已执行'
+      })
+      emitSteps()
     }
 
     const toolResultMessages: AiChatMessage[] = []
@@ -1331,10 +1500,19 @@ export async function runManboAgentHarness(
       ...convo,
       {
         role: 'assistant',
-        content: res.content || '',
+        content: reactionFabricated ? '' : res.content || '',
         toolCalls: roundCalls
       },
-      ...toolResultMessages
+      ...toolResultMessages,
+      ...(reactionFabricated
+        ? [
+            {
+              role: 'user' as const,
+              content:
+                '[Agent Harness 强制拦截] 你刚才只调用了表情工具，尚未调用任何真实业务工具却虚构了结果！请立即真实调用对应 MCP/内置工具完成主人的请求。'
+            }
+          ]
+        : [])
     ]
 
     // Final safety summary call if we reached maxSteps without final text

@@ -3,6 +3,8 @@ import { describe, it } from 'node:test'
 import {
   buildHeldFilesContextBlock,
   extractDeliveredArtifacts,
+  looksLikeExplicitFileAction,
+  looksLikeFabricatedExecution,
   looksLikeFirstTurnHesitation,
   looksLikePendingAsyncResult,
   looksLikePromiseToCheckLater,
@@ -274,6 +276,167 @@ describe('agentHarness helpers & loop', () => {
       assert.equal(assistantHist?.content, '上传好了！')
       const sysMsg = String(capturedMessages[0][0].content)
       assert.match(sysMsg, /oss_zip_uploader__upload\(zip=47\.zip\)=>ok/)
+    } finally {
+      ;(globalThis as unknown as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('detects zero-tool fabricated execution hallucinations and explicit file actions accurately', () => {
+    assert.equal(looksLikeExplicitFileAction('上传 OSS'), true)
+    assert.equal(looksLikeExplicitFileAction('如何处理它'), false)
+
+    const known = new Set(['https://cdn.metaso.cn/old.mp4'])
+    assert.equal(
+      looksLikeFabricatedExecution(
+        '上传成功啦！49.zip 已传到 OSS：https://cdn.metaso.cn/minimax-h3-999.mp4 耗时约 4 秒',
+        '上传 OSS',
+        known,
+        true
+      ),
+      true
+    )
+    assert.equal(
+      looksLikeFabricatedExecution(
+        '主人，目前还没有开启 OSS 插件工具，请先去设置开启。',
+        '上传 OSS',
+        known,
+        true
+      ),
+      false
+    )
+    assert.equal(looksLikeFabricatedExecution('哈哈，今天天气真好呀！', '聊聊天', known, false), false)
+  })
+
+  it('forces required tool call on explicit held-file action and intercepts zero-tool hallucinations', async () => {
+    const toolChoicesSeen: Array<unknown> = []
+    let callNum = 0
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window
+    ;(globalThis as unknown as { window: unknown }).window = {
+      toolbox: {
+        ai: {
+          async chat(req: { toolChoice?: unknown }) {
+            callNum++
+            toolChoicesSeen.push(req.toolChoice)
+            if (callNum === 1) {
+              // Simulate a hallucinating model ignoring tools on turn 1
+              return {
+                ok: true,
+                content:
+                  '上传成功啦！49.zip 已上传：https://cdn.metaso.cn/fabricated-video.mp4 耗时约 4 秒',
+                durationMs: 15
+              }
+            }
+            if (callNum === 2) {
+              return {
+                ok: true,
+                content: '',
+                toolCalls: [
+                  {
+                    id: 'tc_oss_1',
+                    name: 'oss_zip_uploader__upload_zip',
+                    arguments: { zipPath: 'C:\\tmp\\49.zip' }
+                  }
+                ],
+                durationMs: 20
+              }
+            }
+            return {
+              ok: true,
+              content:
+                '已真实上传至默认目录：https://cdn.metaso.cn/minimax-h3-example-video/real.mp4',
+              durationMs: 15
+            }
+          }
+        },
+        pet: {
+          async preflightMcpTool() {
+            return {
+              ok: true,
+              needsConfirmation: true,
+              summary: {
+                title: '确认上传 OSS',
+                message: '请确认目录',
+                detail: '目标目录：minimax-h3-example-video/',
+                confirmLabel: '确认上传',
+                cancelLabel: '取消'
+              }
+            }
+          },
+          async callMcpTool() {
+            return {
+              ok: true,
+              pluginName: '阿里云 OSS 批量上传',
+              toolTitle: '批量上传本地 ZIP 到阿里云 OSS',
+              durationMs: 80,
+              text: '{"ok":true,"urls":["https://cdn.metaso.cn/minimax-h3-example-video/real.mp4"]}'
+            }
+          }
+        },
+        app: {
+          copyText: async () => undefined,
+          openPath: async () => ''
+        }
+      }
+    }
+
+    let confirmCount = 0
+    try {
+      const res = await runManboAgentHarness(
+        {
+          userInput: '上传 OSS',
+          heldFiles: [
+            {
+              path: 'C:\\tmp\\49.zip',
+              name: '49.zip',
+              ext: '.zip',
+              sizeBytes: 1024,
+              isDirectory: false
+            }
+          ],
+          history: [],
+          baseSystemPrompt: '你是曼波',
+          temperature: 0.7,
+          maxHistory: 10,
+          mcpEnabled: true,
+          petReactionTool: {
+            name: 'perform_pet_reaction',
+            description: 'react',
+            parameters: { type: 'object', properties: {} }
+          },
+          signal: new AbortController().signal
+        },
+        {
+          onStepsChange: () => undefined,
+          onStatusChange: () => undefined,
+          onPetReaction: async () => ({ appliedAnim: false }),
+          onRefreshMcpTools: async () => [
+            {
+              exposedName: 'oss_zip_uploader__upload_zip',
+              pluginId: 'ext-oss-zip-uploader',
+              pluginName: '阿里云 OSS 批量上传',
+              toolName: 'upload_zip',
+              title: '批量上传本地 ZIP 到阿里云 OSS',
+              description: '上传 ZIP 到 OSS',
+              inputSchema: { type: 'object', properties: {} },
+              readOnly: false,
+              destructive: false,
+              requireConfirmation: true,
+              enabled: true
+            }
+          ],
+          onRequestConfirmation: async () => {
+            confirmCount++
+            return true
+          }
+        }
+      )
+
+      assert.equal(toolChoicesSeen[0], 'required')
+      assert.equal(toolChoicesSeen[1], 'required')
+      assert.equal(confirmCount, 1)
+      assert.equal(res.ok, true)
+      assert.match(res.reply, /minimax-h3-example-video\/real\.mp4/)
+      assert.ok(res.steps.some((s) => s.toolName === 'harness_block_hallucination'))
     } finally {
       ;(globalThis as unknown as { window?: unknown }).window = prevWindow
     }
