@@ -776,7 +776,7 @@ export function PetSettingsPanel({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-xs font-semibold text-[var(--text-1)]">
-                    微信新消息 · 曼波气泡提醒（Windows 系统通知）
+                    微信新消息 · 曼波气泡提醒（Windows 窗口 + 托盘悬浮窗监听）
                   </h3>
                   <span
                     className={cn(
@@ -801,7 +801,7 @@ export function PetSettingsPanel({
                   )}
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-3)]">
-                  只读监听 Windows 系统通知库（零侵入、不封号、微信最小化到托盘也能提醒），收到消息后曼波挥手弹气泡，点击气泡直接唤起微信窗口。
+                  通过 Windows 原生只读 UI Automation 监听微信 4.x/3.x 托盘消息悬浮窗（含「暂不处理」卡片）与主窗口未读列表（零注入、不封号），同时兼容系统通知，收到新消息后曼波挥手弹气泡，点击气泡直接唤起微信窗口。
                 </p>
               </div>
             </div>
@@ -863,7 +863,7 @@ export function PetSettingsPanel({
                 </>
               ) : (
                 <>
-                  使用前提：电脑微信「设置 → 通知」开启<strong>新消息系统通知</strong>（需显示正文请勾选“显示消息详情”）。
+                  无需开启系统通知即可支持新版微信 4.x（<code>Weixin.exe</code>）：当托盘悬浮窗弹出或微信主窗口处于后台时自动读取新未读联系人与摘要。
                 </>
               )}
             </span>

@@ -1,5 +1,5 @@
 import { shell } from 'electron'
-import { execFile } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -11,8 +11,13 @@ import type {
 import {
   isWechatNotificationHandler,
   parseNotifyIconWechatMapping,
-  parseWindowsToastPayload
+  parseTrayPopupTexts,
+  parseWechatSessionLabel,
+  parseWindowsToastPayload,
+  WechatUnreadTracker,
+  type WechatUiaUnreadItem
 } from './wechat-notify-core'
+import { buildWechatUiaPowerShellScript } from './wechat-uia-script'
 
 interface SqliteStatementLike {
   get(...params: unknown[]): Record<string, unknown> | undefined
@@ -29,6 +34,22 @@ type DatabaseSyncCtor = new (
   location: string,
   options?: { readOnly?: boolean; readBigInts?: boolean }
 ) => SqliteDatabaseLike
+
+interface UiaTickMessage {
+  type: 'tick' | 'error'
+  message?: string
+  wechatRunning?: boolean
+  processName?: string
+  windowsFound?: number
+  hasMainWindow?: boolean
+  mainWindowVisible?: boolean
+  hasTrayPopup?: boolean
+  trayPopupVisible?: boolean
+  trayPopupTexts?: string[]
+  mainUnreadItems?: string[]
+  totalBadge?: number
+  trayLabel?: string
+}
 
 let cachedDatabaseSync: DatabaseSyncCtor | null | undefined = undefined
 
@@ -83,6 +104,15 @@ export function createWin32WechatNotifyAdapter(): WechatNotifyPlatformAdapter {
   let detectedAumidSet = new Set<string>()
   let detectedExePath: string | null = null
   let callbacks: WechatNotifyAdapterCallbacks | null = null
+
+  // Channel A: Windows UI Automation watcher (WeChat 4.x tray popup "暂不处理" + main window unread list)
+  let uiaChild: ChildProcess | null = null
+  let uiaStdoutBuf = ''
+  let uiaRestartTimer: ReturnType<typeof setTimeout> | null = null
+  let uiaSummaryTag = ''
+  const unreadTracker = new WechatUnreadTracker()
+
+  // Channel B: Windows Notification DB (wpndatabase.db) fallback watcher
   let watcher: FSWatcher | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -140,6 +170,7 @@ export function createWin32WechatNotifyAdapter(): WechatNotifyPlatformAdapter {
     if (!isRunning || !callbacks) return
 
     const dbPath = getWpnDbPath()
+    if (!existsSync(dbPath)) return
     const sig = getDbFileSignature(dbPath)
     if (!forceRead && sig === lastFileSig) return
     lastFileSig = sig
@@ -202,6 +233,161 @@ export function createWin32WechatNotifyAdapter(): WechatNotifyPlatformAdapter {
     }
   }
 
+  function handleUiaTick(msg: UiaTickMessage): void {
+    if (!callbacks || !isRunning) return
+    if (msg.type === 'error') {
+      lastError = msg.message || 'UIA 监听异常'
+      callbacks.onStateChanged()
+      return
+    }
+
+    lastError = undefined
+    const nextSummary = msg.wechatRunning
+      ? `UIA:${msg.processName || 'Weixin'}${msg.hasTrayPopup ? '+托盘悬浮窗' : ''}${msg.hasMainWindow ? '+主窗口' : ''}`
+      : 'UIA:等待微信启动'
+
+    if (nextSummary !== uiaSummaryTag) {
+      uiaSummaryTag = nextSummary
+      callbacks.onObservedApp(nextSummary, Boolean(msg.wechatRunning))
+      callbacks.onStateChanged()
+    }
+
+    if (!msg.wechatRunning) return
+
+    const collected: WechatUiaUnreadItem[] = []
+    const bySender = new Map<string, WechatUiaUnreadItem>()
+
+    // 1. Parse main window unread sessions first (they usually include both count AND message snippet!)
+    for (const rawItem of msg.mainUnreadItems ?? []) {
+      const parsed = parseWechatSessionLabel(rawItem)
+      if (parsed) {
+        bySender.set(parsed.sender.toLowerCase(), parsed)
+      }
+    }
+
+    // 2. Parse WeChat 4.x / 3.x tray message popup ("暂不处理" window)
+    if (msg.hasTrayPopup && Array.isArray(msg.trayPopupTexts) && msg.trayPopupTexts.length > 0) {
+      const popupItems = parseTrayPopupTexts(msg.trayPopupTexts)
+      for (const item of popupItems) {
+        const key = item.sender.toLowerCase()
+        const existing = bySender.get(key)
+        if (!existing) {
+          bySender.set(key, item)
+        } else {
+          existing.unreadCount = Math.max(existing.unreadCount, item.unreadCount)
+        }
+      }
+    }
+
+    for (const item of bySender.values()) {
+      collected.push(item)
+    }
+
+    const totalBadge =
+      typeof msg.totalBadge === 'number' && msg.totalBadge >= 0 ? msg.totalBadge : undefined
+    const authoritativeSnapshot = Boolean(msg.hasMainWindow && msg.mainWindowVisible)
+
+    const newAlerts = unreadTracker.ingest(collected, {
+      totalUnreadBadge: totalBadge,
+      authoritativeSnapshot
+    })
+
+    for (const alert of newAlerts) {
+      const bodyText =
+        alert.preview ||
+        (alert.unreadCount > 1 ? `发来 ${alert.unreadCount} 条未读消息` : '发来一条新消息')
+      callbacks.onWechatMessage({
+        appId: `uia:${alert.source}`,
+        sender: alert.sender,
+        body: bodyText
+      })
+    }
+  }
+
+  function stopUiaWatcher(): void {
+    if (uiaRestartTimer) {
+      clearTimeout(uiaRestartTimer)
+      uiaRestartTimer = null
+    }
+    uiaStdoutBuf = ''
+    if (uiaChild) {
+      const proc = uiaChild
+      uiaChild = null
+      try {
+        proc.kill()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function startUiaWatcher(): void {
+    stopUiaWatcher()
+    if (process.platform !== 'win32' || !isRunning) return
+
+    unreadTracker.reset()
+    const script = buildWechatUiaPowerShellScript(process.pid)
+    let child: ChildProcess
+    try {
+      child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-Command', '-'],
+        {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true
+        }
+      )
+    } catch (err) {
+      lastError = `启动微信窗口监听失败: ${err instanceof Error ? err.message : String(err)}`
+      return
+    }
+
+    uiaChild = child
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      uiaStdoutBuf += chunk
+      let idx: number
+      while ((idx = uiaStdoutBuf.indexOf('\n')) !== -1) {
+        const line = uiaStdoutBuf.slice(0, idx).trim()
+        uiaStdoutBuf = uiaStdoutBuf.slice(idx + 1)
+        if (!line || !line.startsWith('{')) continue
+        try {
+          const parsed = JSON.parse(line) as UiaTickMessage
+          handleUiaTick(parsed)
+        } catch {
+          // ignore non-json noise
+        }
+      }
+    })
+
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      const msg = String(chunk || '').trim()
+      if (msg && !/ExperimentalWarning/i.test(msg)) {
+        lastError = msg.slice(0, 220)
+      }
+    })
+
+    child.once('exit', () => {
+      if (uiaChild === child) {
+        uiaChild = null
+        if (isRunning && !uiaRestartTimer) {
+          uiaRestartTimer = setTimeout(() => {
+            uiaRestartTimer = null
+            if (isRunning) startUiaWatcher()
+          }, 5000)
+        }
+      }
+    })
+
+    try {
+      child.stdin?.write(`${script}\n\n`, 'utf8')
+      child.stdin?.end()
+    } catch {
+      // ignore stdin write failure
+    }
+  }
+
   async function discoverSources(): Promise<void> {
     if (process.platform !== 'win32') return
 
@@ -232,6 +418,7 @@ export function createWin32WechatNotifyAdapter(): WechatNotifyPlatformAdapter {
 
   function stop(): void {
     isRunning = false
+    stopUiaWatcher()
     if (debounceTimer) {
       clearTimeout(debounceTimer)
       debounceTimer = null
@@ -255,35 +442,36 @@ export function createWin32WechatNotifyAdapter(): WechatNotifyPlatformAdapter {
     callbacks = nextCallbacks
     if (process.platform !== 'win32') return
 
-    const dbPath = getWpnDbPath()
-    if (!getDatabaseSyncCtor() || !existsSync(dbPath)) {
-      lastError = '未检测到 Windows 通知数据库 (wpndatabase.db)'
-      return
-    }
-
-    seedWatermark()
     isRunning = true
 
-    const notifyDir = path.dirname(dbPath)
-    try {
-      watcher = watch(notifyDir, (_eventType, fileName) => {
-        if (fileName && !/wpndatabase\.db/i.test(String(fileName))) return
-        if (debounceTimer) clearTimeout(debounceTimer)
-        debounceTimer = setTimeout(() => {
-          debounceTimer = null
-          pollNewNotifications(true)
-        }, 180)
-      })
-      watcher.on('error', () => {
-        // Fall back cleanly to interval polling
-      })
-    } catch {
-      // Fallback timer still covers polling cleanly
-    }
+    // Channel A: Start Windows UI Automation watcher for WeChat 4.x tray popup & main window
+    startUiaWatcher()
 
-    pollTimer = setInterval(() => {
-      pollNewNotifications(false)
-    }, 1200)
+    // Channel B: Also watch wpndatabase.db if available (covers WeChat 3.x / system toast notifications)
+    const dbPath = getWpnDbPath()
+    if (getDatabaseSyncCtor() && existsSync(dbPath)) {
+      seedWatermark()
+      const notifyDir = path.dirname(dbPath)
+      try {
+        watcher = watch(notifyDir, (_eventType, fileName) => {
+          if (fileName && !/wpndatabase\.db/i.test(String(fileName))) return
+          if (debounceTimer) clearTimeout(debounceTimer)
+          debounceTimer = setTimeout(() => {
+            debounceTimer = null
+            pollNewNotifications(true)
+          }, 180)
+        })
+        watcher.on('error', () => {
+          // Fall back cleanly to interval polling
+        })
+      } catch {
+        // Fallback timer still covers polling cleanly
+      }
+
+      pollTimer = setInterval(() => {
+        pollNewNotifications(false)
+      }, 1500)
+    }
   }
 
   async function activateWechat(): Promise<{ ok: boolean; error?: string }> {
@@ -303,13 +491,16 @@ export function createWin32WechatNotifyAdapter(): WechatNotifyPlatformAdapter {
 
   function getStatus(): WechatNotifyAdapterStatus {
     const dbPath = getWpnDbPath()
-    const supported = process.platform === 'win32' && Boolean(getDatabaseSyncCtor())
+    const supported = process.platform === 'win32'
+    const aumidsWithUia = uiaSummaryTag
+      ? [uiaSummaryTag, ...detectedAumids]
+      : ['UIA:微信托盘悬浮窗+主窗口', ...detectedAumids]
     return {
       platform: 'win32',
       supported,
-      dbAvailable: supported && existsSync(dbPath),
+      dbAvailable: supported && Boolean(getDatabaseSyncCtor()) && existsSync(dbPath),
       running: isRunning,
-      detectedWechatAumids: [...detectedAumids],
+      detectedWechatAumids: aumidsWithUia,
       detectedWechatExe: detectedExePath,
       lastError
     }

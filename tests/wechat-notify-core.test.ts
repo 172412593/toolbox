@@ -5,10 +5,14 @@ import {
   formatWechatBubbleText,
   isWechatNotificationHandler,
   parseNotifyIconWechatMapping,
+  parseTrayPopupTexts,
+  parseWechatSessionLabel,
   parseWindowsToastPayload,
-  WechatNotificationDeduper
+  WechatNotificationDeduper,
+  WechatUnreadTracker
 } from '../src/main/services/wechat-notify-core.ts'
 import { createDarwinWechatNotifyAdapter } from '../src/main/services/wechat-notify-darwin.ts'
+import { buildWechatUiaPowerShellScript } from '../src/main/services/wechat-uia-script.ts'
 
 test('parseWindowsToastPayload extracts sender, body, and XML entities cleanly', () => {
   const xml = Buffer.from(
@@ -110,4 +114,119 @@ test('createDarwinWechatNotifyAdapter exposes clean macOS placeholder contract w
   assert.match(act.error || '', /macOS|darwin/)
   darwin.stop()
   darwin.dispose()
+})
+
+test('parseTrayPopupTexts parses WeChat 4.x tray popup ("1", "雷永麟", "暂不处理") accurately', () => {
+  const single = parseTrayPopupTexts(['1', '雷永麟', '暂不处理'])
+  assert.deepEqual(single, [
+    { sender: '雷永麟', unreadCount: 1, preview: '', source: 'tray-popup' }
+  ])
+
+  const multi = parseTrayPopupTexts(['微信', '2', '雷永麟', '5', '产品讨论群', '暂不处理', '忽略全部'])
+  assert.equal(multi.length, 2)
+  assert.deepEqual(multi[0], {
+    sender: '雷永麟',
+    unreadCount: 2,
+    preview: '',
+    source: 'tray-popup'
+  })
+  assert.deepEqual(multi[1], {
+    sender: '产品讨论群',
+    unreadCount: 5,
+    preview: '',
+    source: 'tray-popup'
+  })
+
+  const suffixStyle = parseTrayPopupTexts(['雷永麟', '3', '产品讨论群', '5', '暂不处理'])
+  assert.deepEqual(suffixStyle, [
+    { sender: '雷永麟', unreadCount: 3, preview: '', source: 'tray-popup' },
+    { sender: '产品讨论群', unreadCount: 5, preview: '', source: 'tray-popup' }
+  ])
+})
+
+test('parseWechatSessionLabel parses WeChat 3.x/4.x unread session rows and strips timestamps', () => {
+  const a = parseWechatSessionLabel('雷永麟 1条未读 刚才发的包测一下 14:43')
+  assert.deepEqual(a, {
+    sender: '雷永麟',
+    unreadCount: 1,
+    preview: '刚才发的包测一下',
+    source: 'main-window'
+  })
+
+  const b = parseWechatSessionLabel('研发群 [3条] 张三: 已合并 昨天')
+  assert.deepEqual(b, {
+    sender: '研发群',
+    unreadCount: 3,
+    preview: '张三: 已合并',
+    source: 'main-window'
+  })
+
+  const c = parseWechatSessionLabel('雷永麟\n2条新消息\n[图片]\n14:45')
+  assert.deepEqual(c, {
+    sender: '雷永麟',
+    unreadCount: 2,
+    preview: '[图片]',
+    source: 'main-window'
+  })
+
+  assert.equal(parseWechatSessionLabel('雷永麟 已经读过的消息 14:10'), null)
+})
+
+test('WechatUnreadTracker establishes baseline silently and emits only new/increased messages', () => {
+  const tracker = new WechatUnreadTracker()
+
+  // Initial baseline should not spam existing unread chats
+  const initAlerts = tracker.ingest(
+    [{ sender: '旧未读群', unreadCount: 5, preview: '早安', source: 'main-window' }],
+    { authoritativeSnapshot: true, now: 1000 }
+  )
+  assert.equal(initAlerts.length, 0)
+
+  // New unread sender arrives -> alert!
+  const alert1 = tracker.ingest(
+    [
+      { sender: '旧未读群', unreadCount: 5, preview: '早安', source: 'main-window' },
+      { sender: '雷永麟', unreadCount: 1, preview: '', source: 'tray-popup' }
+    ],
+    { now: 2000 }
+  )
+  assert.equal(alert1.length, 1)
+  assert.equal(alert1[0].sender, '雷永麟')
+
+  // Same snapshot again -> no duplicate alert
+  const dup = tracker.ingest(
+    [{ sender: '雷永麟', unreadCount: 1, preview: '', source: 'tray-popup' }],
+    { now: 3000 }
+  )
+  assert.equal(dup.length, 0)
+
+  // Unread count increases from 1 -> 2 -> alert again!
+  const alert2 = tracker.ingest(
+    [{ sender: '雷永麟', unreadCount: 2, preview: '在吗', source: 'main-window' }],
+    { authoritativeSnapshot: true, now: 4000 }
+  )
+  assert.equal(alert2.length, 1)
+  assert.equal(alert2[0].unreadCount, 2)
+
+  // User reads all messages (authoritative empty snapshot), then new message arrives -> alerts again!
+  assert.equal(tracker.ingest([], { authoritativeSnapshot: true, now: 5000 }).length, 0)
+  const alert3 = tracker.ingest(
+    [{ sender: '雷永麟', unreadCount: 1, preview: '收到', source: 'main-window' }],
+    { authoritativeSnapshot: true, now: 6000 }
+  )
+  assert.equal(alert3.length, 1)
+  assert.equal(alert3[0].preview, '收到')
+})
+
+test('buildWechatUiaPowerShellScript emits pure 7-bit ASCII so GBK PowerShell stdin never corrupts C# literals', () => {
+  const script = buildWechatUiaPowerShellScript(4242)
+  assert.ok(script.includes('$parentPid = 4242'))
+  assert.ok(script.includes('ToolBoxWechatUiaProbe'))
+  assert.ok(script.includes('\\u6682\\u4e0d\\u5904\\u7406')) // 暂不处理
+  for (let i = 0; i < script.length; i++) {
+    assert.ok(
+      script.charCodeAt(i) <= 127,
+      `Found non-ASCII character at index ${i}: ${JSON.stringify(script[i])}`
+    )
+  }
 })
