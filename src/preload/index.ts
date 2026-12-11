@@ -18,6 +18,7 @@ import type {
   HotkeyBinding,
   HotkeyTriggerEvent,
   JobsSnapshot,
+  LauncherResultItem,
   McpServerSnapshot,
   MediaProgressEvent,
   PetAnimState,
@@ -471,6 +472,24 @@ const api: ToolboxAPI = {
       ipcRenderer.on('jobs:changed', wrapped)
       return () => {
         ipcRenderer.removeListener('jobs:changed', wrapped)
+      }
+    }
+  },
+  launcher: {
+    open: (query?: string) => ipcRenderer.send('launcher:open', query),
+    hide: () => ipcRenderer.send('launcher:hide'),
+    toggle: (query?: string) => ipcRenderer.send('launcher:toggle', query),
+    query: (rawQuery: string) => ipcRenderer.invoke('launcher:query', rawQuery),
+    execute: (item: LauncherResultItem) => ipcRenderer.invoke('launcher:execute', item),
+    sendTo: (item: LauncherResultItem, targetId: string) =>
+      ipcRenderer.invoke('launcher:sendTo', item, targetId),
+    onOpened: (listener: (event: { query?: string }) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: { query?: string }): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('launcher:opened', wrapped)
+      return () => {
+        ipcRenderer.removeListener('launcher:opened', wrapped)
       }
     }
   }

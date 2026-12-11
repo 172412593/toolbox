@@ -8,7 +8,8 @@ import type {
   HotkeyTriggerEvent,
   PluginActionRunRequest,
   PluginActionRunResult,
-  PythonStreamEvent
+  PythonStreamEvent,
+  SystemHotkeyActionId
 } from '@shared/types'
 import { getCachedExternalPluginById, runExternalPlugin, scanExternalPlugins } from './external-plugins'
 
@@ -27,6 +28,79 @@ let statuses: Record<string, HotkeyRegistrationStatus> = {}
 let suspended = false
 let initialized = false
 const runningBackgroundKeys = new Set<string>()
+const systemActionHandlers = new Map<SystemHotkeyActionId, () => void | Promise<void>>()
+
+const SYSTEM_HOTKEY_SEED_VERSION = 1
+
+const DEFAULT_SYSTEM_BINDINGS: HotkeyBinding[] = [
+  {
+    id: 'sys_global_launcher',
+    accelerator: 'Alt+Space',
+    scope: 'global',
+    enabled: true,
+    targetKind: 'system',
+    systemAction: 'global-launcher',
+    label: '全局快捷启动器'
+  },
+  {
+    id: 'sys_region_screenshot',
+    accelerator: 'Alt+A',
+    scope: 'global',
+    enabled: true,
+    targetKind: 'system',
+    systemAction: 'region-screenshot',
+    label: '跨多屏框选截屏与贴图'
+  },
+  {
+    id: 'sys_selection_ask',
+    accelerator: 'Alt+Q',
+    scope: 'global',
+    enabled: true,
+    targetKind: 'system',
+    systemAction: 'selection-ask',
+    label: '划词快捷呼出 / 问曼波'
+  }
+]
+
+function getMetaPath(): string {
+  return path.join(app.getPath('userData'), 'hotkeys-meta.json')
+}
+
+function seedDefaultSystemBindingsIfNeeded(): void {
+  try {
+    const metaPath = getMetaPath()
+    let seededVer = 0
+    if (existsSync(metaPath)) {
+      const parsed = JSON.parse(readFileSync(metaPath, 'utf-8')) as { seedVersion?: number }
+      seededVer = Number(parsed?.seedVersion || 0)
+    }
+    if (seededVer >= SYSTEM_HOTKEY_SEED_VERSION) return
+    let changed = false
+    for (const def of DEFAULT_SYSTEM_BINDINGS) {
+      const exists = bindings.some(
+        (b) => b.id === def.id || (b.targetKind === 'system' && b.systemAction === def.systemAction)
+      )
+      if (!exists) {
+        bindings.push({ ...def })
+        changed = true
+      }
+    }
+    if (changed) {
+      saveBindingsToDisk(bindings)
+    }
+    mkdirSync(path.dirname(metaPath), { recursive: true })
+    writeFileSync(metaPath, JSON.stringify({ seedVersion: SYSTEM_HOTKEY_SEED_VERSION }, null, 2), 'utf-8')
+  } catch {
+    // Ignore seed failure
+  }
+}
+
+export function registerSystemHotkeyHandler(
+  actionId: SystemHotkeyActionId,
+  handler: () => void | Promise<void>
+): void {
+  systemActionHandlers.set(actionId, handler)
+}
 
 function getStorePath(): string {
   return path.join(app.getPath('userData'), 'hotkeys.json')
@@ -279,6 +353,10 @@ async function executeBinding(
   const win = getMainWindowRef()
 
   if (binding.targetKind === 'system') {
+    if (binding.systemAction && systemActionHandlers.has(binding.systemAction)) {
+      await systemActionHandlers.get(binding.systemAction)!()
+      return { ok: true, message: '已执行系统快捷动作' }
+    }
     if (binding.systemAction === 'toggle-window') {
       if (win && !win.isDestroyed()) {
         if (win.isVisible() && !win.isMinimized() && win.isFocused()) {
@@ -344,6 +422,7 @@ export function initHotkeyService(
   if (!initialized) {
     initialized = true
     bindings = loadBindingsFromDisk()
+    seedDefaultSystemBindingsIfNeeded()
   }
   registerAllGlobalShortcuts()
 }

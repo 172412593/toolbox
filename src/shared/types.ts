@@ -586,6 +586,36 @@ export interface PetPromptEvent {
   id: number
 }
 
+export interface LauncherResultItem {
+  id: string
+  category: 'instant' | 'plugin' | 'action' | 'clipboard' | 'storage' | 'manbo' | 'system'
+  title: string
+  subtitle?: string
+  badge?: string
+  actionKind:
+    | 'copy'
+    | 'clipboard'
+    | 'storage-item'
+    | 'open-plugin'
+    | 'plugin-action'
+    | 'ask-manbo'
+    | 'system'
+  copyText?: string
+  clipboardId?: string
+  storageScope?: string
+  storageKey?: string
+  pluginId?: string
+  actionId?: string
+  prompt?: string
+  systemCommand?: string
+}
+
+export interface LauncherExecuteResult {
+  ok: boolean
+  message?: string
+  error?: string
+}
+
 export interface SecretKeyMeta {
   scope: string
   key: string
@@ -834,7 +864,13 @@ export type HotkeyScope = 'global' | 'app'
 
 export type HotkeyTargetKind = 'system' | 'open-plugin' | 'plugin-action'
 
-export type SystemHotkeyActionId = 'toggle-window' | 'command-palette' | 'open-settings'
+export type SystemHotkeyActionId =
+  | 'toggle-window'
+  | 'command-palette'
+  | 'open-settings'
+  | 'global-launcher'
+  | 'region-screenshot'
+  | 'selection-ask'
 
 export interface HotkeyBinding {
   id: string
@@ -1554,5 +1590,14 @@ export interface ToolboxAPI {
     cancel: (jobId: string) => Promise<boolean>
     clearFinished: () => Promise<JobsSnapshot>
     onChange: (listener: (snapshot: JobsSnapshot) => void) => () => void
+  }
+  launcher: {
+    open: (query?: string) => void
+    hide: () => void
+    toggle: (query?: string) => void
+    query: (rawQuery: string) => Promise<LauncherResultItem[]>
+    execute: (item: LauncherResultItem) => Promise<LauncherExecuteResult>
+    sendTo: (item: LauncherResultItem, targetId: string) => Promise<LauncherExecuteResult>
+    onOpened: (listener: (event: { query?: string }) => void) => () => void
   }
 }

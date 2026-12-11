@@ -5,6 +5,7 @@ import type {
   BackgroundJobUpdatePatch,
   BackupExportOptions,
   BackupImportOptions,
+  LauncherResultItem,
   PluginStorageSetMeta,
   TransferPayload
 } from '@shared/types'
@@ -24,6 +25,14 @@ import {
   updateBackgroundJob
 } from '../services/job-service'
 import { getPluginDataStore } from '../services/plugin-store-service'
+import {
+  executeLauncherItem,
+  hideLauncherWindow,
+  openLauncherWindow,
+  queryLauncherItems,
+  sendLauncherItemToTarget,
+  toggleLauncherWindow
+} from '../services/launcher-service'
 import { getSecretVault } from '../services/secret-service'
 import {
   dispatchTransfer,
@@ -153,4 +162,14 @@ export function registerPlatformIpc(ctx: IpcContext): void {
   })
 
   ipcMain.handle('jobs:clearFinished', () => clearFinishedBackgroundJobs())
+
+  // ---- Global Command Palette Launcher ----
+  ipcMain.on('launcher:open', (_e, query?: string) => openLauncherWindow(query))
+  ipcMain.on('launcher:hide', () => hideLauncherWindow())
+  ipcMain.on('launcher:toggle', (_e, query?: string) => toggleLauncherWindow(query))
+  ipcMain.handle('launcher:query', (_e, rawQuery: string) => queryLauncherItems(String(rawQuery || '')))
+  ipcMain.handle('launcher:execute', (_e, item: LauncherResultItem) => executeLauncherItem(item))
+  ipcMain.handle('launcher:sendTo', (_e, item: LauncherResultItem, targetId: string) =>
+    sendLauncherItemToTarget(item, String(targetId || ''))
+  )
 }

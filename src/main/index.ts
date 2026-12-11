@@ -16,6 +16,7 @@ import { registerIpcHandlers } from './ipc'
 import { disposeClipboardService } from './services/clipboard-service'
 import { getExternalPluginDirById } from './services/external-plugins'
 import { disposeHotkeyService } from './services/hotkey-service'
+import { disposeLauncherService } from './services/launcher-service'
 import { disposeMcpService } from './services/mcp-server'
 import { consumePendingCaptureSource, disposeAllMediaJobs } from './services/media-service'
 import { disposeAllActiveRuns } from './services/python-runner'
@@ -776,6 +777,7 @@ app.on('will-quit', () => {
   disposeAllMediaJobs()
   disposeClipboardService()
   disposePetService()
+  disposeLauncherService()
   disposeHotkeyService()
   void disposeMcpService()
   stopAutoUpdater()

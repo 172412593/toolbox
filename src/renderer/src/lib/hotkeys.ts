@@ -129,11 +129,23 @@ export const SYSTEM_ACTION_META: Record<
     description: '在任意软件中一键弹出 ToolBox 主界面，已在前台时自动最小化'
   },
   'command-palette': {
-    name: '唤起快速命令面板',
-    description: '置顶 ToolBox 并立即打开全局搜索与命令面板 (Ctrl+K)'
+    name: '唤起应用内命令面板',
+    description: '置顶 ToolBox 并立即打开应用内命令面板 (Ctrl+K)'
   },
   'open-settings': {
     name: '打开应用设置与热键页',
     description: '置顶 ToolBox 并直接跳转到设置页面'
+  },
+  'global-launcher': {
+    name: '全局快捷启动器 (Spotlight / Raycast)',
+    description: '在任意软件上方弹出独立搜索浮窗：搜插件、剪贴板、统一数据、计算器与 @曼波'
+  },
+  'region-screenshot': {
+    name: '跨多屏框选截屏与桌面贴图',
+    description: '冻结各显示器高分画面框选截屏，支持复制、桌面置顶贴图、OCR 与交给曼波'
+  },
+  'selection-ask': {
+    name: '划词快捷呼出 / 问曼波',
+    description: '自动抓取当前任意应用内选中的文本并弹出快捷动作条或直达曼波'
   }
 }

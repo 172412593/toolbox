@@ -21,8 +21,14 @@ import { registerPluginsIpc } from './ipc/plugins-ipc'
 import type { IpcContext } from './ipc/shared'
 import { initAiService } from './services/ai-service'
 import { initClipboardService } from './services/clipboard-service'
-import { initHotkeyService } from './services/hotkey-service'
+import { initHotkeyService, registerSystemHotkeyHandler } from './services/hotkey-service'
 import { initJobService } from './services/job-service'
+import {
+  initLauncherService,
+  openLauncherWindow,
+  prewarmLauncherWindow,
+  toggleLauncherWindow
+} from './services/launcher-service'
 import { initMcpService } from './services/mcp-server'
 import { notifyPetAiConfigChanged, sendPetChatPrompt } from './services/pet-service'
 import { initTransferService } from './services/transfer-service'
@@ -91,8 +97,41 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     },
     onAskManboText: (text) => {
       sendPetChatPrompt(text, { autoSend: true })
+    },
+    onOpenLauncher: (query) => {
+      openLauncherWindow(query)
     }
   })
+  initLauncherService({
+    getMainWindow,
+    onOpenPlugin: (pluginId) => {
+      emitHotkeyTrigger({
+        bindingId: `launcher_open_${pluginId}`,
+        targetKind: 'open-plugin',
+        pluginId,
+        focusWindow: true,
+        source: 'manual',
+        timestamp: Date.now()
+      })
+    },
+    onOpenSettings: (tab) => {
+      emitHotkeyTrigger({
+        bindingId: tab ? `pet_open_settings_${tab}` : 'launcher_open_settings',
+        targetKind: 'system',
+        systemAction: 'open-settings',
+        focusWindow: true,
+        source: 'manual',
+        timestamp: Date.now()
+      })
+    },
+    onOpenMarket: () => {
+      sendToMain('app:openView', { kind: 'market', filter: 'all' })
+    }
+  })
+  registerSystemHotkeyHandler('global-launcher', () => {
+    toggleLauncherWindow()
+  })
+  setTimeout(() => prewarmLauncherWindow(), 900)
   initAutoUpdater(emitUpdateStatus)
   void initMcpService({
     onStatus: emitMcpStatus,

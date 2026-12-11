@@ -3,6 +3,13 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+html.tb-transparent-window,
+html.tb-transparent-window body,
+html.tb-transparent-window #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
 /* ==========================================================================
    ToolBox Design System — Obsidian Precision (Dark) & Alabaster Studio (Light)
    Pure neutral architectural surfaces, hairline borders, micro-specular depth.
