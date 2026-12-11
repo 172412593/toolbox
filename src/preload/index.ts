@@ -5,6 +5,8 @@ import type {
   AiConfigSnapshot,
   AiProfileUpsertInput,
   AudioExtractRequest,
+  AutomationRule,
+  AutomationSnapshot,
   BackgroundJobArtifact,
   BackgroundJobCreateInput,
   BackgroundJobUpdatePatch,
@@ -521,6 +523,23 @@ const api: ToolboxAPI = {
       ipcRenderer.on('selection:stateChanged', wrapped)
       return () => {
         ipcRenderer.removeListener('selection:stateChanged', wrapped)
+      }
+    }
+  },
+  automation: {
+    getSnapshot: () => ipcRenderer.invoke('automation:getSnapshot'),
+    upsertRule: (rule: AutomationRule) => ipcRenderer.invoke('automation:upsertRule', rule),
+    deleteRule: (ruleId: string) => ipcRenderer.invoke('automation:deleteRule', ruleId),
+    runRule: (ruleId: string, sampleInput?: string) =>
+      ipcRenderer.invoke('automation:runRule', ruleId, sampleInput),
+    clearLogs: () => ipcRenderer.invoke('automation:clearLogs'),
+    onChange: (listener: (snapshot: AutomationSnapshot) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: AutomationSnapshot): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('automation:changed', wrapped)
+      return () => {
+        ipcRenderer.removeListener('automation:changed', wrapped)
       }
     }
   }

@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron'
 import type {
   AiConfigSnapshot,
+  AutomationSnapshot,
   ClipboardSnapshot,
   HotkeyTriggerEvent,
   JobsSnapshot,
@@ -20,6 +21,7 @@ import { registerPlatformIpc } from './ipc/platform-ipc'
 import { registerPluginsIpc } from './ipc/plugins-ipc'
 import type { IpcContext } from './ipc/shared'
 import { initAiService } from './services/ai-service'
+import { initAutomationService } from './services/automation-service'
 import { initClipboardService } from './services/clipboard-service'
 import { initHotkeyService, registerSystemHotkeyHandler } from './services/hotkey-service'
 import { initJobService } from './services/job-service'
@@ -70,9 +72,13 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   const emitTransferReceived = (event: TransferReceivedEvent): void => {
     sendToMain('transfer:received', event)
   }
+  const emitAutomationChanged = (snapshot: AutomationSnapshot): void => {
+    sendToMain('automation:changed', snapshot)
+  }
 
   initAiService(emitAiConfigChanged)
   initClipboardService(emitClipboardChanged)
+  initAutomationService(emitAutomationChanged)
   initJobService({ getMainWindow, onChange: emitJobsChanged })
   initTransferService({
     getMainWindow,

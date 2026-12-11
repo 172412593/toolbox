@@ -17,6 +17,7 @@ import {
   parseWindowsFileNameWBuffer,
   sha256Hex
 } from './clipboard-store'
+import { platformEventBus } from './event-bus'
 
 const POLL_INTERVAL_MS = 500
 const WIN_CF_HDROP_MIME = 'electron application/osclipboard;format="CF_HDROP"'
@@ -293,7 +294,15 @@ async function pollClipboardOnce(): Promise<void> {
           imageWidth,
           imageHeight
         })
-        if (added) emitChange()
+        if (added) {
+          emitChange()
+          platformEventBus.emit('clipboard:captured', {
+            id: added.id,
+            kind: added.kind,
+            preview: added.preview,
+            filePaths: refs.map((r) => r.path)
+          })
+        }
       }
       return
     }
@@ -325,7 +334,14 @@ async function pollClipboardOnce(): Promise<void> {
         width: size.width,
         height: size.height
       })
-      if (added) emitChange()
+      if (added) {
+        emitChange()
+        platformEventBus.emit('clipboard:captured', {
+          id: added.id,
+          kind: added.kind,
+          preview: added.preview
+        })
+      }
       return
     }
 
@@ -336,7 +352,15 @@ async function pollClipboardOnce(): Promise<void> {
       lastObservedText = text
       lastObservedKey = `txt:${text.length}:${text.slice(0, 64)}`
       const added = s.addText({ text })
-      if (added) emitChange()
+      if (added) {
+        emitChange()
+        platformEventBus.emit('clipboard:captured', {
+          id: added.id,
+          kind: added.kind,
+          text: added.text,
+          preview: added.preview
+        })
+      }
     }
   } catch {
     // Ignore transient OS clipboard lock errors

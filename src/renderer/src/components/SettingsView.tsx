@@ -37,6 +37,7 @@ import {
 import { getPluginIcon } from '../lib/icons'
 import type { RegisteredPlugin } from '../lib/plugin-registry'
 import { AiSettingsPanel } from './AiSettingsPanel'
+import { AutomationPanel } from './AutomationPanel'
 import { McpSettingsPanel } from './McpSettingsPanel'
 import { PetSettingsPanel } from './PetSettingsPanel'
 import { StorageBackupPanel } from './StorageBackupPanel'
@@ -50,7 +51,7 @@ import {
   ToggleSwitch
 } from './ui'
 
-export type SettingsTab = 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'storage' | 'general'
+export type SettingsTab = 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'automation' | 'storage' | 'general'
 
 interface SettingsViewProps {
   plugins: RegisteredPlugin[]
@@ -530,6 +531,10 @@ export function SettingsView({
               count: mcpSnapshot?.enabledToolsCount ?? 0
             },
             {
+              value: 'automation',
+              label: '自动化'
+            },
+            {
               value: 'storage',
               label: '存储与备份'
             },
@@ -611,6 +616,8 @@ export function SettingsView({
           onOpenStudio={onOpenStudio}
         />
       )}
+
+      {activeTab === 'automation' && <AutomationPanel />}
 
       {activeTab === 'storage' && <StorageBackupPanel />}
 

@@ -586,6 +586,82 @@ export interface PetPromptEvent {
   id: number
 }
 
+export type AutomationTriggerKind = 'cron' | 'folder_watch' | 'clipboard' | 'manual'
+
+export type AutomationStepKind =
+  | 'condition'
+  | 'mcp_tool'
+  | 'ai_prompt'
+  | 'send_to'
+  | 'clipboard_write'
+  | 'notify'
+  | 'pet_say'
+  | 'pet_ask'
+
+export interface AutomationTrigger {
+  kind: AutomationTriggerKind
+  cron?: string
+  watchDir?: string
+  extensions?: string[]
+  clipboardRegex?: string
+  cooldownSeconds?: number
+}
+
+export interface AutomationStep {
+  id: string
+  kind: AutomationStepKind
+  label?: string
+  conditionInput?: string
+  conditionRegex?: string
+  mcpToolName?: string
+  mcpArgsJson?: string
+  aiProfileId?: string
+  aiSystemPrompt?: string
+  aiPrompt?: string
+  targetId?: string
+  textTemplate?: string
+  filePathTemplate?: string
+  notifyTitle?: string
+}
+
+export interface AutomationRule {
+  id: string
+  name: string
+  description?: string
+  enabled: boolean
+  trigger: AutomationTrigger
+  steps: AutomationStep[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AutomationStepLog {
+  stepId: string
+  kind: AutomationStepKind
+  label: string
+  status: 'ok' | 'skipped' | 'error'
+  output?: string
+  error?: string
+  durationMs: number
+}
+
+export interface AutomationRunLog {
+  id: string
+  ruleId: string
+  ruleName: string
+  triggerKind: AutomationTriggerKind
+  ok: boolean
+  stoppedEarly?: boolean
+  startedAt: number
+  durationMs: number
+  steps: AutomationStepLog[]
+}
+
+export interface AutomationSnapshot {
+  rules: AutomationRule[]
+  recentLogs: AutomationRunLog[]
+}
+
 export interface ScreenshotDisplayCapture {
   sessionId: number
   displayId: string
@@ -1656,5 +1732,15 @@ export interface ToolboxAPI {
       textOverride?: string
     ) => Promise<boolean>
     onStateChange: (listener: (state: SelectionContextState) => void) => () => void
+  }
+  automation: {
+    getSnapshot: () => Promise<AutomationSnapshot>
+    upsertRule: (
+      rule: AutomationRule
+    ) => Promise<{ ok: boolean; snapshot?: AutomationSnapshot; error?: string }>
+    deleteRule: (ruleId: string) => Promise<AutomationSnapshot>
+    runRule: (ruleId: string, sampleInput?: string) => Promise<AutomationRunLog | null>
+    clearLogs: () => Promise<AutomationSnapshot>
+    onChange: (listener: (snapshot: AutomationSnapshot) => void) => () => void
   }
 }

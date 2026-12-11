@@ -75,7 +75,7 @@ type ActiveView =
   | { kind: 'home' }
   | { kind: 'market'; filter?: 'all' | 'mine' }
   | { kind: 'manager' }
-  | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'storage' | 'general' }
+  | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'automation' | 'storage' | 'general' }
   | { kind: 'plugin'; id: string }
 
 function BrandMark() {
@@ -393,6 +393,8 @@ export default function App() {
             setActiveView({ kind: 'settings', tab: 'mcp' })
           } else if (ev.bindingId === 'pet_open_settings_storage') {
             setActiveView({ kind: 'settings', tab: 'storage' })
+          } else if (ev.bindingId === 'pet_open_settings_automation') {
+            setActiveView({ kind: 'settings', tab: 'automation' })
           } else {
             setActiveView({ kind: 'settings' })
           }

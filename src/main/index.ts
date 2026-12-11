@@ -13,6 +13,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { registerIpcHandlers } from './ipc'
+import { disposeAutomationService } from './services/automation-service'
 import { disposeClipboardService } from './services/clipboard-service'
 import { getExternalPluginDirById } from './services/external-plugins'
 import { disposeHotkeyService } from './services/hotkey-service'
@@ -777,6 +778,7 @@ app.on('will-quit', () => {
   }
   disposeAllActiveRuns()
   disposeAllMediaJobs()
+  disposeAutomationService()
   disposeClipboardService()
   disposePetService()
   disposeLauncherService()

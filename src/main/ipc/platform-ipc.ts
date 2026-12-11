@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import type {
+  AutomationRule,
   BackgroundJobArtifact,
   BackgroundJobCreateInput,
   BackgroundJobUpdatePatch,
@@ -10,6 +11,13 @@ import type {
   ScreenshotActionPayload,
   TransferPayload
 } from '@shared/types'
+import {
+  clearAutomationLogs,
+  deleteAutomationRule,
+  getAutomationSnapshot,
+  runAutomationRuleById,
+  upsertAutomationRule
+} from '../services/automation-service'
 import {
   exportEnvironmentBackup,
   importBackupFromFile,
@@ -220,4 +228,15 @@ export function registerPlatformIpc(ctx: IpcContext): void {
       textOverride?: string
     ) => runSelectionPreset(preset, textOverride)
   )
+
+  // ---- Local Event Bus & Automation Pipelines ----
+  ipcMain.handle('automation:getSnapshot', () => getAutomationSnapshot())
+  ipcMain.handle('automation:upsertRule', (_e, rule: AutomationRule) => upsertAutomationRule(rule))
+  ipcMain.handle('automation:deleteRule', (_e, ruleId: string) =>
+    deleteAutomationRule(String(ruleId || ''))
+  )
+  ipcMain.handle('automation:runRule', (_e, ruleId: string, sampleInput?: string) =>
+    runAutomationRuleById(String(ruleId || ''), sampleInput)
+  )
+  ipcMain.handle('automation:clearLogs', () => clearAutomationLogs())
 }
