@@ -1179,6 +1179,25 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true })
     }
 
+    if (pathname === '/api/auth/password' && req.method === 'POST') {
+      const auth = authenticateRequest(req)
+      if (!auth) return sendJson(res, 401, { error: '请先登录' })
+      const body = await readJsonBody(req)
+      const currentPassword = String(body.currentPassword || '')
+      const newPassword = String(body.newPassword || '')
+      if (!verifyPassword(currentPassword, auth.user.passwordSalt, auth.user.passwordHash)) {
+        return sendJson(res, 400, { error: '原密码不正确' })
+      }
+      if (newPassword.length < 6) {
+        return sendJson(res, 400, { error: '新密码长度至少为 6 位' })
+      }
+      const salt = crypto.randomBytes(16).toString('hex')
+      auth.user.passwordSalt = salt
+      auth.user.passwordHash = hashPassword(newPassword, salt)
+      saveUsers()
+      return sendJson(res, 200, { ok: true })
+    }
+
     // ======================================================================
     // Plugin Marketplace Endpoints
     // ======================================================================
@@ -1798,6 +1817,41 @@ const server = http.createServer(async (req, res) => {
       }
       saveAdminConfig()
       return sendJson(res, 200, { ok: true, adminUsernames: adminConfig.adminUsernames })
+    }
+
+    const adminUserPwdMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/password$/)
+    if (adminUserPwdMatch && (req.method === 'PATCH' || req.method === 'POST')) {
+      const auth = authenticateAdmin(req, res)
+      if (!auth) return
+      const uid = decodeURIComponent(adminUserPwdMatch[1])
+      const targetUser = usersStore.find((u) => u.id === uid)
+      if (!targetUser) return sendJson(res, 404, { error: '用户不存在' })
+      const body = await readJsonBody(req)
+      const newPassword = String(body.newPassword || '')
+      if (newPassword.length < 6) {
+        return sendJson(res, 400, { error: '新密码长度至少为 6 位' })
+      }
+      const salt = crypto.randomBytes(16).toString('hex')
+      targetUser.passwordSalt = salt
+      targetUser.passwordHash = hashPassword(newPassword, salt)
+      saveUsers()
+
+      let revokedSessions = 0
+      if (body.revokeSessions !== false) {
+        for (const [tok, sess] of Object.entries(sessionsStore)) {
+          if (sess && sess.userId === targetUser.id && tok !== auth.token) {
+            delete sessionsStore[tok]
+            revokedSessions++
+          }
+        }
+        if (revokedSessions > 0) saveSessions()
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        user: publicUser(targetUser),
+        revokedSessions
+      })
     }
 
     // Static Hub Assets (/assets/* and /favicon.ico)

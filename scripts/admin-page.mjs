@@ -930,6 +930,34 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
     </main>
   </div>
 
+  <div id="resetPwdModal" style="display:none;position:fixed;inset:0;z-index:1200;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);align-items:center;justify-content:center;padding:16px;">
+    <div class="panel" style="width:100%;max-width:420px;box-shadow:0 24px 60px rgba(0,0,0,.55);">
+      <div class="panel-head">
+        <span>重置用户密码</span>
+        <button type="button" id="resetPwdCloseBtn" class="btn btn-xs">关闭</button>
+      </div>
+      <div class="panel-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div id="resetPwdTargetInfo" style="font-size:13px;color:var(--text-2);"></div>
+        <div class="field" style="margin:0;">
+          <label>新密码（至少 6 位）</label>
+          <div style="display:flex;gap:8px;">
+            <input id="resetPwdInput" class="input" type="text" autocomplete="new-password" placeholder="输入临时新密码，如 123456" style="flex:1;font-family:var(--mono);" />
+            <button type="button" id="resetPwdGenBtn" class="btn btn-xs">随机生成</button>
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2);cursor:pointer;">
+          <input id="resetPwdRevokeChk" type="checkbox" checked />
+          同时使该用户的旧登录态失效（推荐）
+        </label>
+        <div id="resetPwdErr" style="display:none;font-size:12px;color:#f87171;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" id="resetPwdCancelBtn" class="btn">取消</button>
+          <button type="button" id="resetPwdConfirmBtn" class="btn btn-primary">确认重置并复制</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -1270,6 +1298,7 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
                 '<td style="font-family:var(--mono);font-size:11.5px;color:var(--text-3);">' + esc(dt) + '</td>' +
                 '<td style="text-align:right;white-space:nowrap;">' +
                   '<button type="button" class="btn btn-xs" data-promote-ctb="' + esc(u.username) + '">' + (isCtb ? '编辑展示卡片' : '加入核心贡献者') + '</button> ' +
+                  '<button type="button" class="btn btn-xs" data-reset-pwd="' + esc(u.id) + '">重置密码</button> ' +
                   '<button type="button" class="btn btn-xs ' + (isAdmin ? 'btn-danger' : '') + '" data-toggle-admin="' + esc(u.id) + '" data-next-admin="' + (isAdmin ? '0' : '1') + '">' + (isAdmin ? '撤销管理员' : '设为管理员') + '</button>' +
                 '</td>' +
               '</tr>'
@@ -1291,6 +1320,14 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
           };
         });
 
+        tbody.querySelectorAll('[data-reset-pwd]').forEach((btn) => {
+          btn.onclick = () => {
+            const uid = btn.dataset.resetPwd;
+            const user = (data.users || []).find((x) => x.id === uid);
+            if (user) openResetPwdModal(user);
+          };
+        });
+
         tbody.querySelectorAll('[data-toggle-admin]').forEach((btn) => {
           btn.onclick = async () => {
             const uid = btn.dataset.toggleAdmin;
@@ -1309,6 +1346,72 @@ export function renderAdminPage({ hostHeader, adminHint = '' }) {
           };
         });
       }
+
+      let resetPwdTargetUser = null;
+
+      function openResetPwdModal(user) {
+        resetPwdTargetUser = user;
+        $('resetPwdTargetInfo').innerHTML =
+          '正在为 <strong>' + esc(user.displayName) + '</strong> <span style="font-family:var(--mono);color:var(--text-3);">(@' + esc(user.username) + ')</span> 设置新密码';
+        $('resetPwdInput').value = '';
+        $('resetPwdRevokeChk').checked = true;
+        $('resetPwdErr').style.display = 'none';
+        $('resetPwdModal').style.display = 'flex';
+        setTimeout(() => $('resetPwdInput').focus(), 20);
+      }
+
+      function closeResetPwdModal() {
+        resetPwdTargetUser = null;
+        $('resetPwdModal').style.display = 'none';
+      }
+
+      $('resetPwdCloseBtn').onclick = closeResetPwdModal;
+      $('resetPwdCancelBtn').onclick = closeResetPwdModal;
+      $('resetPwdModal').onclick = (e) => {
+        if (e.target === $('resetPwdModal')) closeResetPwdModal();
+      };
+      $('resetPwdGenBtn').onclick = () => {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+        let out = '';
+        for (let i = 0; i < 10; i++) out += chars[Math.floor(Math.random() * chars.length)];
+        $('resetPwdInput').value = out;
+        $('resetPwdInput').select();
+      };
+      $('resetPwdConfirmBtn').onclick = async () => {
+        if (!resetPwdTargetUser) return;
+        const newPassword = $('resetPwdInput').value;
+        const errEl = $('resetPwdErr');
+        if (!newPassword || newPassword.length < 6) {
+          errEl.textContent = '新密码长度至少为 6 位';
+          errEl.style.display = 'block';
+          return;
+        }
+        errEl.style.display = 'none';
+        const btn = $('resetPwdConfirmBtn');
+        btn.disabled = true;
+        try {
+          const res = await api('/api/admin/users/' + encodeURIComponent(resetPwdTargetUser.id) + '/password', {
+            method: 'PATCH',
+            body: {
+              newPassword,
+              revokeSessions: $('resetPwdRevokeChk').checked
+            }
+          });
+          const uname = resetPwdTargetUser.username;
+          try {
+            await navigator.clipboard.writeText(newPassword);
+            showToast('已重置 @' + uname + ' 的密码并复制到剪贴板' + (res.revokedSessions ? '（已清理 ' + res.revokedSessions + ' 个旧会话）' : ''));
+          } catch {
+            showToast('已重置 @' + uname + ' 的密码');
+          }
+          closeResetPwdModal();
+        } catch (err) {
+          errEl.textContent = err.message || '重置失败';
+          errEl.style.display = 'block';
+        } finally {
+          btn.disabled = false;
+        }
+      };
 
       function fmtSizeMB(bytes) {
         const n = Number(bytes) || 0;
