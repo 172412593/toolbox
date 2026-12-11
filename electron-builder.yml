@@ -6,6 +6,8 @@ directories:
   buildResources: resources
   output: dist
 
+afterPack: scripts/mac-adhoc-sign.cjs
+
 files:
   - out/**/*
   - package.json
@@ -53,8 +55,14 @@ portable:
   artifactName: "${productName}-${version}-Portable.${ext}"
 
 mac:
-  icon: resources/icon.png
+  icon: resources/icon.icns
   category: public.app-category.developer-tools
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  extendInfo:
+    NSMicrophoneUsageDescription: ToolBox 需要访问麦克风以支持音频与屏幕录制。
+    NSCameraUsageDescription: ToolBox 需要访问摄像头以支持媒体处理插件。
+    NSScreenCaptureUsageDescription: ToolBox 需要屏幕录制权限以捕获屏幕与窗口。
   target:
     - target: dmg
       arch:

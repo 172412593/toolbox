@@ -28,44 +28,72 @@ function run(cmd, args) {
   }
 }
 
+function localBin(name) {
+  const ext = process.platform === 'win32' ? '.cmd' : ''
+  const candidate = path.resolve('node_modules', '.bin', `${name}${ext}`)
+  return existsSync(candidate) ? candidate : name
+}
+
 run('node', ['scripts/prepare-binaries.mjs', ...passArgs])
-run('pnpm', ['run', 'build'])
+run(localBin('electron-vite'), ['build'])
+
+const isMacMode = mode === 'mac' || mode.startsWith('mac-')
 
 // Guard against Windows EBUSY lock on dist/win-unpacked (e.g. open Explorer tab)
 let stagingOutDir = null
-const unpackedDir = path.resolve('dist', 'win-unpacked')
+const unpackedDir = path.resolve('dist', isMacMode ? `mac-${process.arch}` : 'win-unpacked')
 if (existsSync(unpackedDir)) {
   try {
     rmSync(unpackedDir, { recursive: true, force: true })
   } catch {
     stagingOutDir = `dist-staging-${Date.now()}`
     console.warn(
-      `[build-release] 检测到 dist/win-unpacked 目录被系统占用，已自动切换至临时目录 ${stagingOutDir} 打包并同步成品至 dist/`
+      `[build-release] 检测到 ${unpackedDir} 目录被系统占用，已自动切换至临时目录 ${stagingOutDir} 打包并同步成品至 dist/`
     )
   }
 }
 
-let builderArgs = ['exec', 'electron-builder', '--win']
-if (mode === 'dir') {
-  builderArgs.push('--dir')
-} else if (mode === 'portable') {
-  builderArgs.push('portable')
-} else if (mode === 'nsis') {
-  builderArgs.push('nsis')
+let builderArgs
+if (isMacMode) {
+  builderArgs = ['--mac']
+  if (mode === 'mac-dir') {
+    builderArgs.push('--dir')
+  } else if (mode === 'mac-dmg') {
+    builderArgs.push('dmg')
+  } else if (mode === 'mac-zip') {
+    builderArgs.push('zip')
+  } else {
+    builderArgs.push('dmg', 'zip')
+  }
+  builderArgs.push(`--${process.arch}`)
+} else {
+  builderArgs = ['--win']
+  if (mode === 'dir') {
+    builderArgs.push('--dir')
+  } else if (mode === 'portable') {
+    builderArgs.push('portable')
+  } else if (mode === 'nsis') {
+    builderArgs.push('nsis')
+  }
 }
 
 if (stagingOutDir) {
   builderArgs.push(`--config.directories.output=${stagingOutDir}`)
 }
 
-run('pnpm', builderArgs)
+run(localBin('electron-builder'), builderArgs)
 
 if (stagingOutDir) {
   const stagePath = path.resolve(stagingOutDir)
   const distPath = path.resolve('dist')
   mkdirSync(distPath, { recursive: true })
   for (const name of readdirSync(stagePath)) {
-    if (name.endsWith('.exe') || name.endsWith('.blockmap')) {
+    if (
+      name.endsWith('.exe') ||
+      name.endsWith('.dmg') ||
+      name.endsWith('.zip') ||
+      name.endsWith('.blockmap')
+    ) {
       copyFileSync(path.join(stagePath, name), path.join(distPath, name))
       console.log(`[build-release] 已同步成品至 dist/${name}`)
     }

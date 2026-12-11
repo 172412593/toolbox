@@ -276,7 +276,12 @@ export default function DevEnvInspectorPlugin() {
                           <button
                             type="button"
                             onClick={() =>
-                              copyQuick(`taskkill /PID ${entry.pid} /F`, killKey)
+                              copyQuick(
+                                sysInfo?.platform === 'win32'
+                                  ? `taskkill /PID ${entry.pid} /F`
+                                  : `kill -9 ${entry.pid}`,
+                                killKey
+                              )
                             }
                             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-2)] hover:bg-[var(--surface-3)] hover:text-[var(--text-1)] cursor-pointer"
                           >

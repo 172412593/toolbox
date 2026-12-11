@@ -339,6 +339,12 @@ def date_aliases_for(iso_date: str) -> list[str]:
 def detect_browser_channel(preferred: str = "auto") -> str:
     if preferred in ("msedge", "chrome"):
         return preferred
+    if sys.platform == "darwin":
+        if os.path.isfile("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"):
+            return "chrome"
+        if os.path.isfile("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"):
+            return "msedge"
+        return "chrome"
     edge_paths = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",

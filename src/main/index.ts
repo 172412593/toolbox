@@ -10,6 +10,7 @@ import {
   Tray
 } from 'electron'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { registerIpcHandlers } from './ipc'
@@ -37,6 +38,51 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
 let hasShownTrayHint = false
+
+function bootstrapDarwinPath(): void {
+  if (process.platform !== 'darwin') return
+  const current = (process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  const seen = new Set(current)
+  const home = os.homedir()
+  const candidates = [
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.cargo', 'bin')
+  ]
+  for (const dir of candidates) {
+    if (!seen.has(dir) && existsSync(dir)) {
+      current.push(dir)
+      seen.add(dir)
+    }
+  }
+  process.env.PATH = current.join(path.delimiter)
+}
+
+function setupDarwinMenu(): void {
+  if (process.platform !== 'darwin') return
+  const template: Electron.MenuItemConstructorOptions[] = [
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { type: 'separator' },
+        { role: 'front', label: '前置全部窗口' },
+        { type: 'separator' },
+        { role: 'close', accelerator: 'Shift+Cmd+W', label: '关闭窗口' }
+      ]
+    }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+bootstrapDarwinPath()
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
@@ -471,7 +517,8 @@ function loadTrayIcon(): Electron.NativeImage {
   if (existsSync(pngPath)) {
     const img = nativeImage.createFromPath(pngPath)
     if (!img.isEmpty()) {
-      return img.resize({ width: 32, height: 32, quality: 'best' })
+      const size = process.platform === 'darwin' ? 18 : 32
+      return img.resize({ width: size, height: size, quality: 'best' })
     }
   }
   return nativeImage.createEmpty()
@@ -587,6 +634,11 @@ function createWindow(): void {
     ...(existsSync(iconPath) ? { icon: iconPath } : {}),
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
+    ...(process.platform === 'darwin'
+      ? {
+          trafficLightPosition: { x: 14, y: 13 }
+        }
+      : {}),
     ...(process.platform === 'win32'
       ? {
           titleBarOverlay: {
@@ -669,6 +721,7 @@ if (gotSingleInstanceLock) {
   })
 
   app.whenReady().then(() => {
+  setupDarwinMenu()
   registerToolboxUriProtocol()
   registerMediaProtocol()
   registerPluginProtocol()

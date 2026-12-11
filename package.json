@@ -17,6 +17,10 @@
     "dist:portable": "node scripts/build-release.mjs portable",
     "dist:setup": "node scripts/build-release.mjs nsis",
     "dist:win": "node scripts/build-release.mjs all",
+    "dist:mac:dir": "node scripts/build-release.mjs mac-dir",
+    "dist:mac:dmg": "node scripts/build-release.mjs mac-dmg",
+    "dist:mac:zip": "node scripts/build-release.mjs mac-zip",
+    "dist:mac": "node scripts/build-release.mjs mac",
     "dist:patch": "node scripts/build-patch.mjs",
     "publish:release": "node scripts/publish-release.mjs",
     "update-server": "node scripts/update-server.mjs"

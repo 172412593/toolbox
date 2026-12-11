@@ -78,6 +78,9 @@ type ActiveView =
   | { kind: 'settings'; tab?: 'pet' | 'hotkeys' | 'ai' | 'mcp' | 'automation' | 'storage' | 'general' }
   | { kind: 'plugin'; id: string }
 
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)
+const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl'
+
 function BrandMark() {
   return (
     <svg
@@ -510,12 +513,19 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--shell-bg)] text-[var(--text-1)]">
       {/* 38px Seamless Chassis Titlebar */}
-      <header className="app-drag flex h-[38px] shrink-0 items-center justify-between pl-2.5 pr-[140px] select-none">
+      <header
+        className={cn(
+          'app-drag flex h-[38px] shrink-0 items-center justify-between select-none',
+          IS_MAC ? 'pl-[80px] pr-3' : 'pl-2.5 pr-[140px]'
+        )}
+      >
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSidebarCollapsed((prev) => !prev)}
-            title={sidebarCollapsed ? '展开左侧栏 (Ctrl+B)' : '收起左侧栏 (Ctrl+B)'}
+            title={
+              sidebarCollapsed ? `展开左侧栏 (${MOD_KEY}+B)` : `收起左侧栏 (${MOD_KEY}+B)`
+            }
             aria-label={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
             aria-expanded={!sidebarCollapsed}
             className="app-no-drag flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-3)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] cursor-pointer"
@@ -573,7 +583,7 @@ export default function App() {
             快速跳转工具或命令...
           </span>
           <span className="flex items-center gap-1">
-            <Kbd>Ctrl</Kbd>
+            <Kbd>{MOD_KEY}</Kbd>
             <Kbd>K</Kbd>
           </span>
         </button>
@@ -812,7 +822,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveView({ kind: 'settings' })}
-              title="应用设置与全局热键 (Ctrl+,)"
+              title={`应用设置与全局热键 (${MOD_KEY}+,)`}
               className={cn(
                 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer',
                 activeView.kind === 'settings' && activeView.tab !== 'pet'
@@ -889,7 +899,7 @@ export default function App() {
                           e.stopPropagation()
                           closePluginTab(tabId)
                         }}
-                        title="关闭标签 (Ctrl+W)"
+                        title={`关闭标签 (${MOD_KEY}+W)`}
                         className={cn(
                           'flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded text-[var(--text-3)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--text-1)] cursor-pointer',
                           isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -1215,7 +1225,7 @@ export default function App() {
 
           {activePlugin && (
             <span className="hidden text-[var(--text-3)] sm:inline">
-              {activePlugin.manifest.id} · Ctrl+W 关闭
+              {activePlugin.manifest.id} · {MOD_KEY}+W 关闭
             </span>
           )}
           <button
@@ -1223,7 +1233,7 @@ export default function App() {
             onClick={() => setPaletteOpen(true)}
             className="transition-colors hover:text-[var(--text-1)] cursor-pointer"
           >
-            Ctrl+K 命令面板
+            {MOD_KEY}+K 命令面板
           </button>
         </div>
       </footer>

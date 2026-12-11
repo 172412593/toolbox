@@ -1,12 +1,36 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const skipUv = process.argv.includes('--no-uv')
 const skipPnpm = process.argv.includes('--no-pnpm')
 const isWin = process.platform === 'win32'
+const isMac = process.platform === 'darwin'
 const binDir = path.resolve('resources', 'bin')
 mkdirSync(binDir, { recursive: true })
+
+function isMacDynamicHomebrewBinary(filePath) {
+  if (!isMac) return false
+  try {
+    const out = execFileSync('otool', ['-L', filePath], { encoding: 'utf-8' })
+    const deps = out.split(/\r?\n/).slice(1).join('\n')
+    return /\/(opt\/homebrew|usr\/local\/Cellar|usr\/local\/opt)\//.test(deps)
+  } catch {
+    return false
+  }
+}
+
+function isMacStandaloneMachO(filePath) {
+  if (!isMac || !existsSync(filePath)) return false
+  try {
+    if (statSync(filePath).size < 10 * 1024 * 1024) return false
+    const out = execFileSync('file', ['-b', '-L', filePath], { encoding: 'utf-8' })
+    if (!/Mach-O/i.test(out)) return false
+    return !isMacDynamicHomebrewBinary(filePath)
+  } catch {
+    return false
+  }
+}
 
 function locateOnPath(cmd) {
   try {
@@ -27,9 +51,20 @@ function stageBinary(name, required) {
   const destPath = path.join(binDir, exeName)
 
   const found = locateOnPath(name)
+  if (isMac && found && isMacDynamicHomebrewBinary(found)) {
+    if (existsSync(destPath)) {
+      rmSync(destPath, { force: true })
+    }
+    console.log(
+      `[prepare-bins] macOS 检测到 ${name} 依赖 Homebrew 动态库 (${found})，运行时将直接调用系统 PATH 中的 ${name}，避免 brew 升级或跨机运行时动态库失效`
+    )
+    return 0
+  }
+
   if (existsSync(destPath)) {
     const destStat = statSync(destPath)
     if (!found || statSync(found).size === destStat.size) {
+      if (!isWin) chmodSync(destPath, 0o755)
       console.log(
         `[prepare-bins] 已就绪 ${exeName} (${(destStat.size / 1024 / 1024).toFixed(1)} MB)`
       )
@@ -50,6 +85,7 @@ function stageBinary(name, required) {
   }
 
   copyFileSync(found, destPath)
+  if (!isWin) chmodSync(destPath, 0o755)
   let total = statSync(destPath).size
   console.log(
     `[prepare-bins] 已复制 ${exeName} (${(total / 1024 / 1024).toFixed(1)} MB) <- ${found}`
@@ -151,6 +187,13 @@ function locateStandalonePnpm() {
     }
     return null
   }
+  if (isMac) {
+    const onPath = locateOnPath('pnpm')
+    if (onPath && isMacStandaloneMachO(onPath)) {
+      return onPath
+    }
+    return null
+  }
   return locateOnPath('pnpm')
 }
 
@@ -159,9 +202,14 @@ function stageStandalonePnpm() {
   const destPath = path.join(binDir, exeName)
   const found = locateStandalonePnpm()
 
+  if (isMac && existsSync(destPath) && !isMacStandaloneMachO(destPath)) {
+    rmSync(destPath, { force: true })
+  }
+
   if (existsSync(destPath)) {
     const destStat = statSync(destPath)
     if (!found || statSync(found).size === destStat.size) {
+      if (!isWin) chmodSync(destPath, 0o755)
       console.log(
         `[prepare-bins] 已就绪 ${exeName} (${(destStat.size / 1024 / 1024).toFixed(1)} MB)`
       )
@@ -177,6 +225,7 @@ function stageStandalonePnpm() {
   }
 
   copyFileSync(found, destPath)
+  if (!isWin) chmodSync(destPath, 0o755)
   const total = statSync(destPath).size
   console.log(
     `[prepare-bins] 已复制 ${exeName} (${(total / 1024 / 1024).toFixed(1)} MB) <- ${found}`
