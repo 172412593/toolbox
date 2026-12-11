@@ -38,6 +38,8 @@ import type {
   PythonRunRequest,
   PythonStreamEvent,
   SaveBinaryFileRequest,
+  ScreenshotActionPayload,
+  SelectionContextState,
   ToolboxAPI,
   TranscodeRecordingRequest,
   TransferPayload,
@@ -490,6 +492,35 @@ const api: ToolboxAPI = {
       ipcRenderer.on('launcher:opened', wrapped)
       return () => {
         ipcRenderer.removeListener('launcher:opened', wrapped)
+      }
+    }
+  },
+  screenshot: {
+    start: () => ipcRenderer.invoke('screenshot:start'),
+    cancel: () => ipcRenderer.send('screenshot:cancel'),
+    getCapture: (displayId: string) => ipcRenderer.invoke('screenshot:getCapture', displayId),
+    complete: (payload: ScreenshotActionPayload) =>
+      ipcRenderer.invoke('screenshot:complete', payload),
+    getPinData: (pinId: string) => ipcRenderer.invoke('screenshot:getPinData', pinId),
+    resizePin: (pinId: string, width: number, height: number) =>
+      ipcRenderer.send('screenshot:resizePin', pinId, width, height),
+    closePin: (pinId: string) => ipcRenderer.send('screenshot:closePin', pinId)
+  },
+  selection: {
+    trigger: () => ipcRenderer.invoke('selection:trigger'),
+    hide: () => ipcRenderer.send('selection:hide'),
+    getState: () => ipcRenderer.invoke('selection:getState'),
+    runPreset: (
+      preset: 'ask' | 'explain' | 'translate' | 'summarize' | 'json' | 'codec' | 'todo',
+      textOverride?: string
+    ) => ipcRenderer.invoke('selection:runPreset', preset, textOverride),
+    onStateChange: (listener: (state: SelectionContextState) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: SelectionContextState): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('selection:stateChanged', wrapped)
+      return () => {
+        ipcRenderer.removeListener('selection:stateChanged', wrapped)
       }
     }
   }

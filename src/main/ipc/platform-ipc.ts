@@ -7,6 +7,7 @@ import type {
   BackupImportOptions,
   LauncherResultItem,
   PluginStorageSetMeta,
+  ScreenshotActionPayload,
   TransferPayload
 } from '@shared/types'
 import {
@@ -33,7 +34,22 @@ import {
   sendLauncherItemToTarget,
   toggleLauncherWindow
 } from '../services/launcher-service'
+import {
+  closePinWindow,
+  closeScreenshotOverlays,
+  completeScreenshotAction,
+  getPinWindowData,
+  getScreenshotCaptureForDisplay,
+  resizePinWindow,
+  startRegionScreenshot
+} from '../services/screenshot-service'
 import { getSecretVault } from '../services/secret-service'
+import {
+  getSelectionState,
+  hideSelectionPopover,
+  runSelectionPreset,
+  triggerSelectionQuickAction
+} from '../services/selection-service'
 import {
   dispatchTransfer,
   handleToolboxDeepLink,
@@ -171,5 +187,37 @@ export function registerPlatformIpc(ctx: IpcContext): void {
   ipcMain.handle('launcher:execute', (_e, item: LauncherResultItem) => executeLauncherItem(item))
   ipcMain.handle('launcher:sendTo', (_e, item: LauncherResultItem, targetId: string) =>
     sendLauncherItemToTarget(item, String(targetId || ''))
+  )
+
+  // ---- Multi-Monitor Region Screenshot & Pin Windows ----
+  ipcMain.handle('screenshot:start', () => startRegionScreenshot())
+  ipcMain.on('screenshot:cancel', () => closeScreenshotOverlays())
+  ipcMain.handle('screenshot:getCapture', (_e, displayId: string) =>
+    getScreenshotCaptureForDisplay(String(displayId || ''))
+  )
+  ipcMain.handle('screenshot:complete', (_e, payload: ScreenshotActionPayload) =>
+    completeScreenshotAction(payload)
+  )
+  ipcMain.handle('screenshot:getPinData', (_e, pinId: string) =>
+    getPinWindowData(String(pinId || ''))
+  )
+  ipcMain.on('screenshot:resizePin', (_e, pinId: string, width: number, height: number) => {
+    resizePinWindow(String(pinId || ''), width, height)
+  })
+  ipcMain.on('screenshot:closePin', (_e, pinId: string) => {
+    closePinWindow(String(pinId || ''))
+  })
+
+  // ---- Global Selection Quick Action Hook ----
+  ipcMain.handle('selection:trigger', () => triggerSelectionQuickAction())
+  ipcMain.on('selection:hide', () => hideSelectionPopover())
+  ipcMain.handle('selection:getState', () => getSelectionState())
+  ipcMain.handle(
+    'selection:runPreset',
+    (
+      _e,
+      preset: 'ask' | 'explain' | 'translate' | 'summarize' | 'json' | 'codec' | 'todo',
+      textOverride?: string
+    ) => runSelectionPreset(preset, textOverride)
   )
 }

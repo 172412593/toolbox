@@ -31,6 +31,8 @@ import {
 } from './services/launcher-service'
 import { initMcpService } from './services/mcp-server'
 import { notifyPetAiConfigChanged, sendPetChatPrompt } from './services/pet-service'
+import { startRegionScreenshot } from './services/screenshot-service'
+import { triggerSelectionQuickAction } from './services/selection-service'
 import { initTransferService } from './services/transfer-service'
 import { initAutoUpdater } from './services/updater-service'
 
@@ -100,6 +102,9 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     },
     onOpenLauncher: (query) => {
       openLauncherWindow(query)
+    },
+    onStartScreenshot: () => {
+      void startRegionScreenshot()
     }
   })
   initLauncherService({
@@ -126,10 +131,19 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     },
     onOpenMarket: () => {
       sendToMain('app:openView', { kind: 'market', filter: 'all' })
+    },
+    onStartScreenshot: () => {
+      void startRegionScreenshot()
     }
   })
   registerSystemHotkeyHandler('global-launcher', () => {
     toggleLauncherWindow()
+  })
+  registerSystemHotkeyHandler('region-screenshot', () => {
+    void startRegionScreenshot()
+  })
+  registerSystemHotkeyHandler('selection-ask', () => {
+    void triggerSelectionQuickAction()
   })
   setTimeout(() => prewarmLauncherWindow(), 900)
   initAutoUpdater(emitUpdateStatus)

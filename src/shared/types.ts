@@ -586,6 +586,44 @@ export interface PetPromptEvent {
   id: number
 }
 
+export interface ScreenshotDisplayCapture {
+  sessionId: number
+  displayId: string
+  bounds: { x: number; y: number; width: number; height: number }
+  scaleFactor: number
+  dataUrl: string
+}
+
+export interface ScreenshotActionPayload {
+  action: 'copy' | 'save' | 'pin' | 'send-to' | 'copy-color'
+  dataUrl?: string
+  colorHex?: string
+  targetId?: string
+  regionScreenBounds?: { x: number; y: number; width: number; height: number }
+}
+
+export interface ScreenshotResult {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  pinId?: string
+  message?: string
+  error?: string
+}
+
+export interface PinWindowData {
+  id: string
+  dataUrl: string
+  naturalWidth: number
+  naturalHeight: number
+}
+
+export interface SelectionContextState {
+  id: number
+  text: string
+  fromSelection: boolean
+}
+
 export interface LauncherResultItem {
   id: string
   category: 'instant' | 'plugin' | 'action' | 'clipboard' | 'storage' | 'manbo' | 'system'
@@ -1599,5 +1637,24 @@ export interface ToolboxAPI {
     execute: (item: LauncherResultItem) => Promise<LauncherExecuteResult>
     sendTo: (item: LauncherResultItem, targetId: string) => Promise<LauncherExecuteResult>
     onOpened: (listener: (event: { query?: string }) => void) => () => void
+  }
+  screenshot: {
+    start: () => Promise<boolean>
+    cancel: () => void
+    getCapture: (displayId: string) => Promise<ScreenshotDisplayCapture | null>
+    complete: (payload: ScreenshotActionPayload) => Promise<ScreenshotResult>
+    getPinData: (pinId: string) => Promise<PinWindowData | null>
+    resizePin: (pinId: string, width: number, height: number) => void
+    closePin: (pinId: string) => void
+  }
+  selection: {
+    trigger: () => Promise<boolean>
+    hide: () => void
+    getState: () => Promise<SelectionContextState | null>
+    runPreset: (
+      preset: 'ask' | 'explain' | 'translate' | 'summarize' | 'json' | 'codec' | 'todo',
+      textOverride?: string
+    ) => Promise<boolean>
+    onStateChange: (listener: (state: SelectionContextState) => void) => () => void
   }
 }

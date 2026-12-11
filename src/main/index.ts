@@ -26,6 +26,8 @@ import {
   initPetService,
   updatePetConfig
 } from './services/pet-service'
+import { disposeScreenshotService } from './services/screenshot-service'
+import { disposeSelectionService } from './services/selection-service'
 import { handleToolboxDeepLink, registerToolboxUriProtocol } from './services/transfer-service'
 import { stopAutoUpdater } from './services/updater-service'
 
@@ -778,6 +780,8 @@ app.on('will-quit', () => {
   disposeClipboardService()
   disposePetService()
   disposeLauncherService()
+  disposeScreenshotService()
+  disposeSelectionService()
   disposeHotkeyService()
   void disposeMcpService()
   stopAutoUpdater()
