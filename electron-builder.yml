@@ -6,17 +6,14 @@ directories:
   buildResources: resources
   output: dist
 
-afterPack: scripts/mac-adhoc-sign.cjs
+beforePack: scripts/prepare-mac-pack.cjs
+afterPack: scripts/mac-sign.cjs
 
 files:
   - out/**/*
   - package.json
 
 extraResources:
-  - from: resources/bin
-    to: bin
-    filter:
-      - "**/*"
   - from: resources/icon.png
     to: icon.png
   - from: resources/icon.ico
@@ -34,6 +31,12 @@ electronDownload:
 
 win:
   icon: resources/icon.ico
+  extraResources:
+    - from: resources/bin
+      to: bin
+      filter:
+        - "**/*"
+        - "!mac-*/**/*"
   target:
     - target: nsis
       arch:
@@ -56,10 +59,18 @@ portable:
 
 mac:
   icon: resources/icon.icns
+  extraResources:
+    - from: resources/bin/mac-${arch}
+      to: bin
+      filter:
+        - "**/*"
+    - from: resources/runtime-licenses
+      to: runtime-licenses
   category: public.app-category.developer-tools
   hardenedRuntime: false
   gatekeeperAssess: false
   extendInfo:
+    NSAudioCaptureUsageDescription: ToolBox 需要录制系统声音，以便在屏幕录制和音频录制中同步电脑声音。
     NSMicrophoneUsageDescription: ToolBox 需要访问麦克风以支持音频与屏幕录制。
     NSCameraUsageDescription: ToolBox 需要访问摄像头以支持媒体处理插件。
     NSScreenCaptureUsageDescription: ToolBox 需要屏幕录制权限以捕获屏幕与窗口。

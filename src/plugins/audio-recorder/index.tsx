@@ -291,13 +291,13 @@ export default function AudioRecorderPlugin({ actionTrigger }: BuiltinPluginComp
           video: true,
           audio: true
         })
-        // Immediately drop video track; we only want Windows WASAPI loopback audio
+        // Immediately drop the video track; only the system audio is needed.
         sysStream.getVideoTracks().forEach((t) => t.stop())
         streamsRef.current.push(sysStream)
 
-        const sysAudio = sysStream.getAudioTracks()
+        const sysAudio = sysStream.getAudioTracks().filter((track) => track.readyState === 'live')
         if (sysAudio.length === 0) {
-          throw new Error('未能获取到系统音频轨道（仅 Windows 支持桌面内录）')
+          throw new Error('未能获取系统声音，请检查系统音频录制权限')
         }
         const sysNode = ctx.createMediaStreamSource(new MediaStream(sysAudio))
         sysNode.connect(dest)

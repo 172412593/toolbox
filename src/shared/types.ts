@@ -1611,6 +1611,7 @@ export interface ToolboxAPI {
     listPorts: () => Promise<PortEntry[]>
   }
   media: {
+    systemAudioSupported: boolean
     checkFfmpeg: () => Promise<{
       available: boolean
       bundled: boolean

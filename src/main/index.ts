@@ -13,6 +13,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { createDisplayCaptureGrant } from '@shared/capture-capabilities'
 import { registerIpcHandlers } from './ipc'
 import { disposeAutomationService } from './services/automation-service'
 import { disposeClipboardService } from './services/clipboard-service'
@@ -803,13 +804,9 @@ if (gotSingleInstanceLock) {
         return
       }
 
-      callback({
-        video: matched,
-        audio:
-          pending?.includeSystemAudio && process.platform === 'win32'
-            ? 'loopback'
-            : undefined
-      })
+      // Omit the audio property entirely when no loopback source is available.
+      // Electron rejects an explicit `audio: undefined` when audio was requested.
+      callback(createDisplayCaptureGrant(matched, pending?.includeSystemAudio === true, process.platform, process.getSystemVersion()))
     } catch {
       callback(null)
     }

@@ -33,7 +33,13 @@ pnpm dist:dir       # 绿色免安装文件夹 (dist/win-unpacked)
 pnpm dist:portable  # 单文件绿色便携版 (dist/ToolBox-*-Portable.exe)
 pnpm dist:setup     # Windows 标准安装包 (dist/ToolBox-*-Setup.exe)
 pnpm dist:win       # 同时构建安装包 + 单文件便携版
+pnpm dist:mac       # 当前 Mac 架构的 DMG 和 ZIP
+pnpm dist:mac:dmg   # 当前 Mac 架构的 DMG
 ```
+
+macOS 首次打包会下载与目标架构匹配的独立版 ffmpeg、ffprobe 和 uv，并校验文件及动态库依赖；构建机无需通过 Homebrew 安装它们。下载失败或校验不通过时打包会失败。uv 本身随安装包提供，Python 解释器和插件依赖仍由 uv 在首次运行时按需准备，可能需要联网。
+
+屏幕录制支持 Windows 系统声音，以及 macOS 14.2 及以上的系统声音；macOS 需按系统提示授予屏幕录制和系统音频录制权限。麦克风声音可单独选择并混入。
 
 ## 已内置示例工具
 

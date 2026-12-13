@@ -6,6 +6,11 @@ const mode = process.argv[2] || 'dir'
 const rawPassArgs = process.argv.slice(3)
 const withPatch = rawPassArgs.includes('--with-patch')
 const passArgs = rawPassArgs.filter((a) => a !== '--with-patch')
+const isMacMode = mode === 'mac' || mode.startsWith('mac-')
+
+if (isMacMode && passArgs.includes('--no-uv')) {
+  throw new Error('macOS 安装包必须包含 uv，不支持 --no-uv')
+}
 
 const env = {
   ...process.env,
@@ -13,7 +18,8 @@ const env = {
   ELECTRON_BUILDER_BINARIES_MIRROR:
     process.env.ELECTRON_BUILDER_BINARIES_MIRROR ||
     'https://npmmirror.com/mirrors/electron-builder-binaries/',
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+  ...(isMacMode && passArgs.includes('--no-pnpm') ? { TOOLBOX_MAC_SKIP_PNPM: '1' } : {})
 }
 
 function run(cmd, args) {
@@ -34,10 +40,9 @@ function localBin(name) {
   return existsSync(candidate) ? candidate : name
 }
 
-run('node', ['scripts/prepare-binaries.mjs', ...passArgs])
+// macOS resources are prepared by electron-builder's beforePack hook for each target architecture.
+if (!isMacMode) run('node', ['scripts/prepare-binaries.mjs', ...passArgs])
 run(localBin('electron-vite'), ['build'])
-
-const isMacMode = mode === 'mac' || mode.startsWith('mac-')
 
 // Guard against Windows EBUSY lock on dist/win-unpacked (e.g. open Explorer tab)
 let stagingOutDir = null
@@ -103,6 +108,20 @@ if (stagingOutDir) {
   } catch {
     // Keep staging dir if locked
   }
+}
+
+if (isMacMode && mode !== 'mac-dir') {
+  const rootPkg = JSON.parse(readFileSync(path.resolve('package.json'), 'utf-8'))
+  const version = String(rootPkg.version || '0.0.0').trim()
+  const distDir = path.resolve('dist')
+  mkdirSync(distDir, { recursive: true })
+  const requiredBins = ['ffmpeg', 'ffprobe', 'uv']
+  writeFileSync(
+    path.join(distDir, 'full-release-meta-mac.json'),
+    JSON.stringify({ minFullVersion: version, requiredBins, updatedAt: new Date().toISOString() }, null, 2),
+    'utf-8'
+  )
+  console.log(`[build-release] 已写入 macOS 全量更新基线: v${version}, requiredBins=[${requiredBins.join(', ')}]`)
 }
 
 if (mode === 'all' || mode === 'nsis' || mode === 'portable') {

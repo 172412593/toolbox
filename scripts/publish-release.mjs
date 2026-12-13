@@ -127,7 +127,7 @@ function collectFilesToUpload() {
     .filter((name) => !pkgVer || name.includes(`-${pkgVer}-`) || name.startsWith('full-release-meta'))
     .filter((name) => {
       if (PLATFORM_FILTER === 'darwin' || PLATFORM_FILTER === 'mac') {
-        return /\.(dmg|zip)$/i.test(name) && !/win-Patch/i.test(name) && (/mac|arm64|x64|universal|Patch/i.test(name) || name.endsWith('.dmg'))
+        return /^full-release-meta-mac\.json$/i.test(name) || (/\.(dmg|zip)$/i.test(name) && !/win-Patch/i.test(name) && (/mac|arm64|x64|universal|Patch/i.test(name) || name.endsWith('.dmg')))
       }
       if (PLATFORM_FILTER === 'win32' || PLATFORM_FILTER === 'win') {
         return /\.(exe|zip|json)$/i.test(name) && !/mac|arm64/i.test(name)

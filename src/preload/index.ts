@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { supportsSystemAudioCapture } from '@shared/capture-capabilities'
 import type {
   AiChatRequest,
   AiChatStreamEvent,
@@ -113,6 +114,7 @@ const api: ToolboxAPI = {
     listPorts: () => ipcRenderer.invoke('system:listPorts')
   },
   media: {
+    systemAudioSupported: supportsSystemAudioCapture(process.platform, process.getSystemVersion()),
     checkFfmpeg: () => ipcRenderer.invoke('media:checkFfmpeg'),
     probeVideo: (filePath: string) => ipcRenderer.invoke('media:probeVideo', filePath),
     extractFrame: (request: FfmpegFrameRequest) => ipcRenderer.invoke('media:extractFrame', request),

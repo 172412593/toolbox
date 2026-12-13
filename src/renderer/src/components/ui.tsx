@@ -275,19 +275,22 @@ export function DropdownSelect<T extends string = string>({
 export function ToggleSwitch({
   checked,
   onChange,
-  label
+  label,
+  disabled = false
 }: {
   checked: boolean
   onChange: (next: boolean) => void
   label?: string
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer"
+      className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--code-bg)] px-3 py-2 text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span className="text-xs text-[var(--text-2)]">{label || '启用选项'}</span>
       <span

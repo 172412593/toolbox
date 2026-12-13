@@ -1,36 +1,24 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const skipUv = process.argv.includes('--no-uv')
 const skipPnpm = process.argv.includes('--no-pnpm')
 const isWin = process.platform === 'win32'
 const isMac = process.platform === 'darwin'
+
+if (isMac) {
+  if (skipUv) {
+    throw new Error('macOS 安装包必须包含 uv，不支持 --no-uv')
+  }
+  execFileSync(process.execPath, ['scripts/prepare-mac-binaries.mjs', ...process.argv.slice(2)], {
+    stdio: 'inherit'
+  })
+  process.exit(0)
+}
+
 const binDir = path.resolve('resources', 'bin')
 mkdirSync(binDir, { recursive: true })
-
-function isMacDynamicHomebrewBinary(filePath) {
-  if (!isMac) return false
-  try {
-    const out = execFileSync('otool', ['-L', filePath], { encoding: 'utf-8' })
-    const deps = out.split(/\r?\n/).slice(1).join('\n')
-    return /\/(opt\/homebrew|usr\/local\/Cellar|usr\/local\/opt)\//.test(deps)
-  } catch {
-    return false
-  }
-}
-
-function isMacStandaloneMachO(filePath) {
-  if (!isMac || !existsSync(filePath)) return false
-  try {
-    if (statSync(filePath).size < 10 * 1024 * 1024) return false
-    const out = execFileSync('file', ['-b', '-L', filePath], { encoding: 'utf-8' })
-    if (!/Mach-O/i.test(out)) return false
-    return !isMacDynamicHomebrewBinary(filePath)
-  } catch {
-    return false
-  }
-}
 
 function locateOnPath(cmd) {
   try {
@@ -51,16 +39,6 @@ function stageBinary(name, required) {
   const destPath = path.join(binDir, exeName)
 
   const found = locateOnPath(name)
-  if (isMac && found && isMacDynamicHomebrewBinary(found)) {
-    if (existsSync(destPath)) {
-      rmSync(destPath, { force: true })
-    }
-    console.log(
-      `[prepare-bins] macOS 检测到 ${name} 依赖 Homebrew 动态库 (${found})，运行时将直接调用系统 PATH 中的 ${name}，避免 brew 升级或跨机运行时动态库失效`
-    )
-    return 0
-  }
-
   if (existsSync(destPath)) {
     const destStat = statSync(destPath)
     if (!found || statSync(found).size === destStat.size) {
@@ -187,13 +165,6 @@ function locateStandalonePnpm() {
     }
     return null
   }
-  if (isMac) {
-    const onPath = locateOnPath('pnpm')
-    if (onPath && isMacStandaloneMachO(onPath)) {
-      return onPath
-    }
-    return null
-  }
   return locateOnPath('pnpm')
 }
 
@@ -201,10 +172,6 @@ function stageStandalonePnpm() {
   const exeName = isWin ? 'pnpm.exe' : 'pnpm'
   const destPath = path.join(binDir, exeName)
   const found = locateStandalonePnpm()
-
-  if (isMac && existsSync(destPath) && !isMacStandaloneMachO(destPath)) {
-    rmSync(destPath, { force: true })
-  }
 
   if (existsSync(destPath)) {
     const destStat = statSync(destPath)

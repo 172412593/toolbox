@@ -24,6 +24,7 @@ import {
   ToggleSwitch
 } from '@renderer/components/ui'
 import { cn } from '@renderer/lib/cn'
+import { acquireRecordingStreams, describeCaptureError, getSystemAudioTracks } from './capture-streams'
 
 type SourceFilter = 'all' | 'screen' | 'window'
 type FpsOption = '30' | '60'
@@ -70,7 +71,8 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
   const [selectedSourceId, setSelectedSourceId] = useState<string>('')
 
   // Audio options
-  const [includeSystemAudio, setIncludeSystemAudio] = useState(true)
+  const systemAudioSupported = window.toolbox.media.systemAudioSupported
+  const [includeSystemAudio, setIncludeSystemAudio] = useState(systemAudioSupported)
   const [includeMic, setIncludeMic] = useState(false)
   const [mics, setMics] = useState<{ deviceId: string; label: string }[]>([])
   const [selectedMicId, setSelectedMicId] = useState<string>('')
@@ -204,6 +206,7 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
     recorder: MediaRecorder
     mimeType: string
     micFailed: boolean
+    systemAudioTracks: MediaStreamTrack[]
   }
 
   const disposePrepared = (prep: PreparedCapture) => {
@@ -216,7 +219,6 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
   const prepareCaptureSession = async (targetSourceId: string): Promise<PreparedCapture> => {
     const localStreams: MediaStream[] = []
     let audioCtx: AudioContext | null = null
-    let micFailed = false
 
     try {
       const displayPromise = window.toolbox.media
@@ -233,7 +235,7 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
           })
         )
 
-      const micPromise: Promise<MediaStream | null> = includeMic
+      const micPromise: Promise<MediaStream> | null = includeMic
         ? navigator.mediaDevices
             .getUserMedia({
               audio: {
@@ -244,22 +246,17 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
               },
               video: false
             })
-            .then((stream) => {
-              refreshMics()
-              return stream
-            })
-            .catch(() => {
-              micFailed = true
-              return null
-            })
-        : Promise.resolve(null)
+        : null
 
-      const [displayStream, micStream] = await Promise.all([displayPromise, micPromise])
+      const { displayStream, micStream, micFailed } = await acquireRecordingStreams(displayPromise, micPromise)
       localStreams.push(displayStream)
-      if (micStream) localStreams.push(micStream)
+      if (micStream) {
+        localStreams.push(micStream)
+        refreshMics()
+      }
 
       const combinedTracks: MediaStreamTrack[] = [...displayStream.getVideoTracks()]
-      const sysAudioTracks = displayStream.getAudioTracks()
+      const sysAudioTracks = getSystemAudioTracks(displayStream, includeSystemAudio)
       const micAudioTracks = micStream ? micStream.getAudioTracks() : []
       let analyser: AnalyserNode | null = null
 
@@ -297,7 +294,8 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
         analyser,
         recorder,
         mimeType,
-        micFailed
+        micFailed,
+        systemAudioTracks: sysAudioTracks
       }
     } catch (err) {
       localStreams.forEach((s) => s.getTracks().forEach((t) => t.stop()))
@@ -311,8 +309,14 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
     audioCtxRef.current = prep.audioCtx
 
     if (prep.micFailed) {
-      setFeedback({ kind: 'err', text: '麦克风权限获取失败，已仅录制屏幕画面' })
+      setFeedback({ kind: 'err', text: '麦克风权限获取失败，本次录制不包含麦克风声音' })
     }
+
+    prep.systemAudioTracks.forEach((track) => {
+      track.addEventListener('ended', () => {
+        setFeedback({ kind: 'err', text: '系统声音采集已中断，请检查系统音频录制权限' })
+      }, { once: true })
+    })
 
     if (prep.analyser) {
       const analyser = prep.analyser
@@ -397,7 +401,7 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
       setStatus('idle')
       setFeedback({
         kind: 'err',
-        text: err instanceof Error ? err.message : '启动录屏失败'
+        text: describeCaptureError(err)
       })
     }
   }
@@ -453,7 +457,7 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
           setCountdown(null)
           setFeedback({
             kind: 'err',
-            text: err instanceof Error ? err.message : '启动录屏失败'
+            text: describeCaptureError(err)
           })
         }
         return null
@@ -832,7 +836,8 @@ export default function ScreenRecorderPlugin({ actionTrigger }: BuiltinPluginCom
                 <ToggleSwitch
                   checked={includeSystemAudio}
                   onChange={setIncludeSystemAudio}
-                  label="录制系统声音（Windows 桌面内录）"
+                  disabled={!systemAudioSupported}
+                  label={systemAudioSupported ? '录制系统声音' : '录制系统声音（当前系统不支持）'}
                 />
                 <ToggleSwitch
                   checked={includeMic}

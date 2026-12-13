@@ -44,13 +44,20 @@ export TOOLBOX_HUB_PASS="你的密码"
 ### 2. 打包并发布
 
 ```bash
-# 1) 构建产物（需先在 package.json 中将 version 升至新版本号，如 0.1.18）
-pnpm build
-npx electron-builder --mac --arm64   # 如需同时打 Intel 版：npx electron-builder --mac --arm64 --x64
+# 1) 构建当前 Mac 架构的 DMG 和 ZIP（先在 package.json 中升级 version）
+pnpm dist:mac
+
+# 如需构建另一种架构或同时构建两种架构：
+# pnpm build
+# npx electron-builder --mac --arm64 --x64
 
 # 2) 自动扫描 dist/ 中当前版本号的 Mac 产物并流式上传到服务端
 pnpm publish:release --platform darwin --notes "macOS v0.1.18：新增 xxx，修复 xxx"
 ```
+
+构建前会按目标架构下载并校验独立版 ffmpeg、ffprobe 和 uv，缓存在 `resources/bin/mac-arm64/` 或 `resources/bin/mac-x64/`。直接使用 electron-builder 也会执行同样的准备和打包校验。首次下载需要联网，已有的有效缓存可供后续构建复用。uv 包含在安装包中；Python 解释器和插件依赖可能在首次运行时下载。
+
+`pnpm dist:mac` 还会生成 `dist/full-release-meta-mac.json`，发布脚本会一并上传，确保缺少这些工具的旧客户端先获取完整安装包。修复已有安装时需要发布完整 DMG 或 ZIP，单独的热补丁不会添加这些二进制文件。
 
 ### 3. 手动指定上传具体文件
 
@@ -207,3 +214,12 @@ GET http://172.168.1.52:17890/api/latest.json?platform=darwin&arch=arm64&current
    然后打开 `http://172.168.1.52:17890/`，下载中心切换到 **macOS** 即可看到最新安装包（Mac 浏览器访问时会自动默认高亮 macOS 下载按钮）。
 2. **版本号规则**：新版本必须严格高于旧版本（语义化版本号 `x.y.z`），服务端始终以最高版本号作为最新版；若误传了某文件，可在 `/admin` →「版本发布」中一键删除（或调用 `DELETE /api/admin/releases/<fileName>`）。
 3. **未签名包首次打开提示「已损坏」**：内网自编译包无 Apple 公证时属正常现象，官网 macOS 下载区已提供一键复制命令：`xattr -cr /Applications/ToolBox.app`；后续通过应用内自动更新升级时，更新脚本会自动清理隔离属性。
+4. **屏幕录制权限已开启但仍被要求授权**：ad-hoc 签名随构建内容变化，系统中原先的授权可能仍绑定旧安装包。完全退出 ToolBox，在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中关闭再开启 ToolBox 的权限，然后重新打开应用。若仍无效，可执行 `tccutil reset ScreenCapture com.toolbox.desktop`，再打开 ToolBox 并重新授权；此命令只重置 ToolBox 的屏幕录制授权。长期发布应使用固定的 Apple Developer ID 签名，避免每次更新改变应用身份。
+
+## 本机固定签名
+
+在构建机的登录钥匙串中保留同一张代码签名证书及私钥。用 `security find-identity -p codesigning` 查看身份，将所选证书的 40 位 SHA-1 指纹单独一行写入 `~/.config/toolbox/mac-signing-sha1`。不要将私钥放入项目。使用原有的 `pnpm dist:mac:dmg` 等命令即可。
+
+- 未配置该文件时仍使用 ad-hoc。配置后指纹无效、私钥缺失或验签失败都会中断打包。显式配置 electron-builder 签名身份时由它负责签名。
+- 从旧的 ad-hoc 包切换到固定签名包，可能需要重新授权一次。用 `codesign -dr - /Applications/ToolBox.app` 检查身份，跨版本应保持相同的应用标识和证书指纹。
+- 自签名仅供本地使用，不能替代 Developer ID 和 Apple 公证。删除密钥、换机后重新生成证书都会改变签名身份。

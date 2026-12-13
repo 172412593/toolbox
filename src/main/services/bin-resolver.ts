@@ -18,35 +18,24 @@ export function getBundledBinDir(): string {
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'bin')
   }
-  return path.join(process.cwd(), 'resources', 'bin')
+  const binDir = path.join(process.cwd(), 'resources', 'bin')
+  const macBinDir = path.join(binDir, `mac-${process.arch}`)
+  return process.platform === 'darwin' && existsSync(macBinDir) ? macBinDir : binDir
 }
 
 export function resolveManagedBinary(name: ManagedBinaryName): ResolvedBinary {
   const exeName = withPlatformExt(name)
 
-  // 1. Packaged app resources/bin/
-  if (app.isPackaged) {
-    const packagedPath = path.join(process.resourcesPath, 'bin', exeName)
-    if (existsSync(packagedPath)) {
-      return {
-        command: packagedPath,
-        bundled: true,
-        bundledPath: packagedPath
-      }
-    }
-  }
-
-  // 2. Dev workspace staged resources/bin/
-  const devStagedPath = path.join(process.cwd(), 'resources', 'bin', exeName)
-  if (existsSync(devStagedPath)) {
+  const bundledPath = path.join(getBundledBinDir(), exeName)
+  if (existsSync(bundledPath)) {
     return {
-      command: devStagedPath,
+      command: bundledPath,
       bundled: true,
-      bundledPath: devStagedPath
+      bundledPath
     }
   }
 
-  // 3. Fallback to system PATH
+  // Fallback to system PATH
   return {
     command: name,
     bundled: false,
