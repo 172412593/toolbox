@@ -15,6 +15,111 @@ export interface SizeLike {
   height: number
 }
 
+export interface PetDragState {
+  offsetX: number
+  offsetY: number
+  lastCursorX: number
+  lastCursorY: number
+  lastWinX: number
+  lastWinY: number
+  baseWidth: number
+  baseHeight: number
+  scaleFactor: number
+}
+
+export interface PetDragMovePlan {
+  moved: boolean
+  x: number
+  y: number
+  width: number
+  height: number
+  scaleChanged: boolean
+}
+
+/**
+ * Snapshot drag anchor & intended logical window size ONCE when drag starts.
+ * Never re-read `win.getBounds()` width/height during drag on Windows fractional DPI,
+ * because `setBounds()` round-trips can drift ±1 DIP and trigger a synthetic mousemove loop.
+ */
+export function createPetDragState(
+  cursor: PointLike,
+  winPos: PointLike,
+  baseSize: SizeLike,
+  scaleFactor = 1
+): PetDragState {
+  const cx = Math.round(cursor.x)
+  const cy = Math.round(cursor.y)
+  const wx = Math.round(winPos.x)
+  const wy = Math.round(winPos.y)
+  return {
+    offsetX: cx - wx,
+    offsetY: cy - wy,
+    lastCursorX: cx,
+    lastCursorY: cy,
+    lastWinX: wx,
+    lastWinY: wy,
+    baseWidth: Math.round(baseSize.width),
+    baseHeight: Math.round(baseSize.height),
+    scaleFactor: Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1
+  }
+}
+
+/**
+ * Compute next drag move strictly from cursor screen delta.
+ * Returns `moved: false` whenever the OS cursor did not move, making stationary-mouse drift impossible.
+ */
+export function stepPetDrag(
+  state: PetDragState,
+  cursor: PointLike,
+  scaleFactor = state.scaleFactor
+): PetDragMovePlan {
+  const cx = Math.round(cursor.x)
+  const cy = Math.round(cursor.y)
+  const nextScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : state.scaleFactor
+
+  if (cx === state.lastCursorX && cy === state.lastCursorY) {
+    return {
+      moved: false,
+      x: state.lastWinX,
+      y: state.lastWinY,
+      width: state.baseWidth,
+      height: state.baseHeight,
+      scaleChanged: false
+    }
+  }
+
+  state.lastCursorX = cx
+  state.lastCursorY = cy
+
+  const nextX = Math.round(cx - state.offsetX)
+  const nextY = Math.round(cy - state.offsetY)
+  const scaleChanged = Math.abs(nextScale - state.scaleFactor) > 0.001
+
+  if (!scaleChanged && nextX === state.lastWinX && nextY === state.lastWinY) {
+    return {
+      moved: false,
+      x: state.lastWinX,
+      y: state.lastWinY,
+      width: state.baseWidth,
+      height: state.baseHeight,
+      scaleChanged: false
+    }
+  }
+
+  state.lastWinX = nextX
+  state.lastWinY = nextY
+  state.scaleFactor = nextScale
+
+  return {
+    moved: true,
+    x: nextX,
+    y: nextY,
+    width: state.baseWidth,
+    height: state.baseHeight,
+    scaleChanged
+  }
+}
+
 function clamp(n: number, min: number, max: number): number {
   if (max < min) return min
   return Math.max(min, Math.min(max, n))

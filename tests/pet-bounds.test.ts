@@ -5,7 +5,9 @@ import {
   computeChatWindowBounds,
   computeMenuWindowBounds,
   computePetWindowSize,
+  createPetDragState,
   pickOwningWorkArea,
+  stepPetDrag,
   type RectLike
 } from '../src/main/services/pet-bounds.ts'
 
@@ -84,5 +86,41 @@ describe('pet-bounds dynamic sizing & independent popup placement', () => {
     // Lifts completely above Windows taskbar (workArea bottom = 1040)
     assert.equal(menu.y >= 8, true)
     assert.equal(menu.y + menu.height <= 1040 - 8, true)
+  })
+
+  it('prevents stationary-cursor drift during Windows fractional-DPI pet drag', () => {
+    const baseSize = computePetWindowSize(1.0)
+    const drag = createPetDragState({ x: 1106, y: 620 }, { x: 1000, y: 500 }, baseSize, 1.5)
+
+    // Identical cursor coordinates (synthetic mousemove) must produce zero moves
+    const idle1 = stepPetDrag(drag, { x: 1106, y: 620 }, 1.5)
+    assert.equal(idle1.moved, false)
+    assert.equal(idle1.x, 1000)
+    assert.equal(idle1.y, 500)
+
+    // Genuine cursor move shifts by exact delta while keeping fixed logical size
+    const moved = stepPetDrag(drag, { x: 1140, y: 655 }, 1.5)
+    assert.equal(moved.moved, true)
+    assert.equal(moved.scaleChanged, false)
+    assert.equal(moved.x, 1034)
+    assert.equal(moved.y, 535)
+    assert.equal(moved.width, baseSize.width)
+    assert.equal(moved.height, baseSize.height)
+
+    // Holding mouse still after dragging must NEVER drift even after repeated ticks
+    for (let i = 0; i < 20; i++) {
+      const held = stepPetDrag(drag, { x: 1140, y: 655 }, 1.5)
+      assert.equal(held.moved, false)
+      assert.equal(held.x, 1034)
+      assert.equal(held.y, 535)
+    }
+
+    // Crossing onto a monitor with a different DPI flags scaleChanged so size stays locked
+    const crossDpi = stepPetDrag(drag, { x: 1960, y: 655 }, 1.0)
+    assert.equal(crossDpi.moved, true)
+    assert.equal(crossDpi.scaleChanged, true)
+    assert.equal(crossDpi.x, 1854)
+    assert.equal(crossDpi.width, baseSize.width)
+    assert.equal(crossDpi.height, baseSize.height)
   })
 })

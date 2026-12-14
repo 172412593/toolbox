@@ -45,6 +45,9 @@ import {
   computeChatWindowBounds,
   computeMenuWindowBounds,
   computePetWindowSize,
+  createPetDragState,
+  stepPetDrag,
+  type PetDragState,
   type PointLike,
   type RectLike,
   type SizeLike
@@ -111,8 +114,7 @@ let currentActiveExpr: PetExpressionId = 'normal'
 let currentHeldFiles: PetDroppedFileInfo[] = []
 
 let isDragging = false
-let dragOffsetX = 0
-let dragOffsetY = 0
+let dragState: PetDragState | null = null
 let overlayActive = false
 let lastIgnored = true
 let lastCursorX = -99999
@@ -317,23 +319,41 @@ function getAllWorkAreas(): RectLike[] {
   }
 }
 
-function applyWindowBounds(win: BrowserWindow, bounds: RectLike): void {
+const appliedWindowLogicalSize = new WeakMap<BrowserWindow, SizeLike>()
+
+function applyWindowBounds(
+  win: BrowserWindow,
+  bounds: RectLike,
+  options?: { forceResize?: boolean }
+): void {
   if (win.isDestroyed()) return
-  const cur = win.getBounds()
-  const sizeChanged = cur.width !== bounds.width || cur.height !== bounds.height
+  const targetX = Math.round(bounds.x)
+  const targetY = Math.round(bounds.y)
+  const targetW = Math.round(bounds.width)
+  const targetH = Math.round(bounds.height)
+  const [curX, curY] = win.getPosition()
+  const prevSize = appliedWindowLogicalSize.get(win)
+  const [curW, curH] = prevSize ? [prevSize.width, prevSize.height] : win.getContentSize()
+  const sizeChanged = Boolean(options?.forceResize) || curW !== targetW || curH !== targetH
+  const posChanged = curX !== targetX || curY !== targetY
+  if (!sizeChanged && !posChanged) return
   try {
     if (sizeChanged) {
       win.setResizable(true)
     }
+    // Always pass explicit logical width/height to setBounds; never use win.setPosition()
+    // on Windows fractional DPI (Electron's SetPosition feeds rounded GetBounds() size
+    // back into SetBounds, causing +1 DIP growth per move on odd coordinates).
     win.setBounds({
-      x: Math.round(bounds.x),
-      y: Math.round(bounds.y),
-      width: Math.round(bounds.width),
-      height: Math.round(bounds.height)
+      x: targetX,
+      y: targetY,
+      width: targetW,
+      height: targetH
     })
     if (sizeChanged) {
       win.setResizable(false)
     }
+    appliedWindowLogicalSize.set(win, { width: targetW, height: targetH })
   } catch {
     // Ignore transient DWM errors
   }
@@ -491,9 +511,9 @@ function applyAlwaysOnTopToAll(alwaysOnTop: boolean): void {
   }
 }
 
-function repositionOpenAuxWindows(): void {
+function repositionOpenAuxWindows(petBoundsOverride?: RectLike): void {
   if (!petWindow || petWindow.isDestroyed()) return
-  const petBounds = petWindow.getBounds()
+  const petBounds = petBoundsOverride ?? petWindow.getBounds()
   const workAreas = getAllWorkAreas()
 
   if (chatOpen && petChatWindow && !petChatWindow.isDestroyed()) {
@@ -553,6 +573,9 @@ function startCursorLoop(): void {
   cursorTimer = setInterval(() => {
     if (!petWindow || petWindow.isDestroyed() || !petWindow.isVisible()) return
     try {
+      if (isDragging) {
+        movePetDrag()
+      }
       const pt = screen.getCursorScreenPoint()
       const bounds = petWindow.getBounds()
       const relX = pt.x - bounds.x
@@ -903,6 +926,7 @@ function createPetWindow(): void {
   const initialBounds = resolveInitialWindowBounds(cfg)
   petReady = false
   isDragging = false
+  dragState = null
   overlayActive = false
   lastIgnored = true
 
@@ -931,6 +955,10 @@ function createPetWindow(): void {
   })
 
   petWindow = win
+  appliedWindowLogicalSize.set(win, {
+    width: initialBounds.width,
+    height: initialBounds.height
+  })
   win.setIgnoreMouseEvents(true, { forward: true })
   if (cfg.alwaysOnTop) {
     win.setAlwaysOnTop(true, 'screen-saver')
@@ -971,6 +999,7 @@ function createPetWindow(): void {
       petWindow = null
       petReady = false
       isDragging = false
+      dragState = null
       overlayActive = false
       stopCursorLoop()
       destroyAuxWindows()
@@ -1031,6 +1060,7 @@ function destroyPetWindow(): void {
   pendingCommands = []
   petReady = false
   isDragging = false
+  dragState = null
   overlayActive = false
   destroyAuxWindows()
   if (petWindow && !petWindow.isDestroyed()) {
@@ -1580,34 +1610,65 @@ export function startPetDrag(): void {
   if (cfg.lockedPosition) return
   closePetMenuWindow()
   const pt = screen.getCursorScreenPoint()
-  const bounds = petWindow.getBounds()
+  const [winX, winY] = petWindow.getPosition()
+  const baseSize = computePetWindowSize(cfg.scale)
+  const scaleFactor = screen.getDisplayNearestPoint(pt)?.scaleFactor ?? 1
   isDragging = true
-  dragOffsetX = pt.x - bounds.x
-  dragOffsetY = pt.y - bounds.y
+  dragState = createPetDragState(pt, { x: winX, y: winY }, baseSize, scaleFactor)
+  appliedWindowLogicalSize.set(petWindow, {
+    width: dragState.baseWidth,
+    height: dragState.baseHeight
+  })
   applyIgnoreMouse(false)
 }
 
 export function movePetDrag(): void {
-  if (!isDragging || !petWindow || petWindow.isDestroyed()) return
+  if (!isDragging || !dragState || !petWindow || petWindow.isDestroyed()) return
   const pt = screen.getCursorScreenPoint()
-  const cur = petWindow.getBounds()
-  const nextX = Math.round(pt.x - dragOffsetX)
-  const nextY = Math.round(pt.y - dragOffsetY)
-  petWindow.setBounds({
-    x: nextX,
-    y: nextY,
-    width: cur.width,
-    height: cur.height
-  })
+  const scaleFactor = screen.getDisplayNearestPoint(pt)?.scaleFactor ?? dragState.scaleFactor
+  const plan = stepPetDrag(dragState, pt, scaleFactor)
+  if (!plan.moved) return
+
+  if (plan.scaleChanged) {
+    applyWindowBounds(
+      petWindow,
+      {
+        x: plan.x,
+        y: plan.y,
+        width: plan.width,
+        height: plan.height
+      },
+      { forceResize: true }
+    )
+  } else {
+    // Pass fixed logical width/height directly to setBounds; never use setPosition() or
+    // re-read getBounds() width/height on Windows fractional DPI (125%/150%/175%).
+    petWindow.setBounds({
+      x: plan.x,
+      y: plan.y,
+      width: plan.width,
+      height: plan.height
+    })
+  }
+
   // Keep open independent chat/bubble smoothly tracking Manbo while staying inside one monitor!
-  repositionOpenAuxWindows()
+  repositionOpenAuxWindows({
+    x: plan.x,
+    y: plan.y,
+    width: plan.width,
+    height: plan.height
+  })
 }
 
 export function endPetDrag(): void {
   if (!isDragging) return
   isDragging = false
+  const finalState = dragState
+  dragState = null
   if (petWindow && !petWindow.isDestroyed()) {
-    const bounds = petWindow.getBounds()
+    const bounds = finalState
+      ? { x: finalState.lastWinX, y: finalState.lastWinY }
+      : petWindow.getBounds()
     const cfg = loadConfig()
     cfg.windowX = bounds.x
     cfg.windowY = bounds.y

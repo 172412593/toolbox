@@ -64,6 +64,7 @@ export function PetApp() {
   const isDraggingRef = useRef(false)
   const pointerDownRef = useRef(false)
   const pointerStartRef = useRef({ x: 0, y: 0, time: 0 })
+  const lastDragScreenRef = useRef({ x: Number.NaN, y: Number.NaN })
   const movedDuringPressRef = useRef(false)
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastIgnoreRef = useRef<boolean>(true)
@@ -262,16 +263,36 @@ export function PetApp() {
       }
 
       if (pointerDownRef.current) {
+        // Guard against missed mouseup outside the transparent window
+        if ((e.buttons & 1) === 0) {
+          pointerDownRef.current = false
+          if (isDraggingRef.current) {
+            isDraggingRef.current = false
+            lastDragScreenRef.current = { x: Number.NaN, y: Number.NaN }
+            window.toolbox.pet.endDrag()
+          }
+          return
+        }
         const dx = e.clientX - pointerStartRef.current.x
         const dy = e.clientY - pointerStartRef.current.y
         if (!isDraggingRef.current && Math.hypot(dx, dy) > 5) {
           movedDuringPressRef.current = true
           if (!configRef.current?.lockedPosition) {
             isDraggingRef.current = true
+            lastDragScreenRef.current = { x: e.screenX, y: e.screenY }
             window.toolbox.pet.startDrag()
           }
+          return
         }
         if (isDraggingRef.current) {
+          // Ignore Windows synthetic mousemove events fired when the window moves under a stationary cursor
+          if (
+            e.screenX === lastDragScreenRef.current.x &&
+            e.screenY === lastDragScreenRef.current.y
+          ) {
+            return
+          }
+          lastDragScreenRef.current = { x: e.screenX, y: e.screenY }
           window.toolbox.pet.moveDrag()
         }
         return
@@ -298,6 +319,7 @@ export function PetApp() {
 
       if (isDraggingRef.current) {
         isDraggingRef.current = false
+        lastDragScreenRef.current = { x: Number.NaN, y: Number.NaN }
         window.toolbox.pet.endDrag()
         return
       }
@@ -344,6 +366,7 @@ export function PetApp() {
       if (isDraggingRef.current) {
         isDraggingRef.current = false
         pointerDownRef.current = false
+        lastDragScreenRef.current = { x: Number.NaN, y: Number.NaN }
         window.toolbox.pet.endDrag()
       }
       if (dragDepthRef.current > 0) {
