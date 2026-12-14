@@ -18,7 +18,9 @@ import path from 'node:path'
 import { compareSemver } from '@shared/semver'
 import type { UpdateStatusSnapshot } from '@shared/types'
 
-export const DEFAULT_UPDATE_SERVER_URL = 'http://172.168.1.52:17890'
+export const DEFAULT_UPDATE_SERVER_URL = 'http://43.136.137.164:17890'
+const LEGACY_DEFAULT_SERVER_URLS = new Set(['http://172.168.1.52:17890'])
+const UPDATER_CONFIG_VERSION = 2
 const CHECK_INTERVAL_MS = 60_000
 
 interface RemoteArtifact {
@@ -62,6 +64,7 @@ interface RemoteReleaseManifest {
 interface PersistedUpdaterConfig {
   serverUrl: string
   autoDownload: boolean
+  configVersion?: number
 }
 
 let statusListener: ((snapshot: UpdateStatusSnapshot) => void) | null = null
@@ -73,7 +76,8 @@ let lastRemoteManifest: RemoteReleaseManifest | null = null
 
 let config: PersistedUpdaterConfig = {
   serverUrl: DEFAULT_UPDATE_SERVER_URL,
-  autoDownload: true
+  autoDownload: true,
+  configVersion: UPDATER_CONFIG_VERSION
 }
 
 let snapshot: UpdateStatusSnapshot = {
@@ -90,19 +94,34 @@ function getConfigPath(): string {
 }
 
 function loadConfig(): void {
+  let migrated = false
   try {
     const p = getConfigPath()
     if (existsSync(p)) {
       const parsed = JSON.parse(readFileSync(p, 'utf-8')) as Partial<PersistedUpdaterConfig>
+      const parsedVersion = typeof parsed.configVersion === 'number' ? parsed.configVersion : 1
       if (parsed.serverUrl && typeof parsed.serverUrl === 'string') {
-        config.serverUrl = parsed.serverUrl.trim().replace(/\/+$/, '')
+        const cleaned = parsed.serverUrl.trim().replace(/\/+$/, '')
+        if (parsedVersion < UPDATER_CONFIG_VERSION && LEGACY_DEFAULT_SERVER_URLS.has(cleaned)) {
+          config.serverUrl = DEFAULT_UPDATE_SERVER_URL
+          migrated = true
+        } else if (cleaned) {
+          config.serverUrl = cleaned
+        }
       }
       if (typeof parsed.autoDownload === 'boolean') {
         config.autoDownload = parsed.autoDownload
       }
+      if (parsedVersion < UPDATER_CONFIG_VERSION) {
+        config.configVersion = UPDATER_CONFIG_VERSION
+        migrated = true
+      }
     }
   } catch {
     // Keep defaults
+  }
+  if (migrated) {
+    saveConfig()
   }
   snapshot = {
     ...snapshot,

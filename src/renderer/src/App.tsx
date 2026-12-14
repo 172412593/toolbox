@@ -137,7 +137,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [hubAuth, setHubAuth] = useState<HubAuthState>({
     loggedIn: false,
-    serverUrl: 'http://172.168.1.52:17890',
+    serverUrl: 'http://43.136.137.164:17890',
     user: null
   })
   const [hotkeysSnapshot, setHotkeysSnapshot] = useState<HotkeysSnapshot>({

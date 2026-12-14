@@ -62,7 +62,7 @@ export function PluginManagerView({
 }: PluginManagerViewProps) {
   const [testingPy, setTestingPy] = useState(false)
   const [serverInput, setServerInput] = useState(
-    updateStatus?.serverUrl || 'http://172.168.1.52:17890'
+    updateStatus?.serverUrl || 'http://43.136.137.164:17890'
   )
   const [savingServer, setSavingServer] = useState(false)
 
@@ -241,7 +241,7 @@ export function PluginManagerView({
             <Input
               value={serverInput}
               onChange={(e) => setServerInput(e.target.value)}
-              placeholder="http://172.168.1.52:17890"
+              placeholder="http://43.136.137.164:17890"
               className="flex-1 font-mono text-xs"
             />
             <div className="flex items-center gap-1.5">

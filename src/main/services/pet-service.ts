@@ -62,8 +62,8 @@ import { PetModelRepository } from './pet-model-store'
 export const PET_ONBOARDING_VERSION = '1'
 const PET_BOUNDS_VERSION = 2
 
-const DEFAULT_CHAT_SIZE: SizeLike = { width: 424, height: 274 }
-const DEFAULT_MENU_SIZE: SizeLike = { width: 268, height: 444 }
+const DEFAULT_CHAT_SIZE: SizeLike = { width: 424, height: 268 }
+const DEFAULT_MENU_SIZE: SizeLike = { width: 264, height: 444 }
 const DEFAULT_BUBBLE_SIZE: SizeLike = { width: 292, height: 112 }
 
 const DEFAULT_SYSTEM_PROMPT = DEFAULT_MANBO_SYSTEM_PROMPT
@@ -338,7 +338,11 @@ function applyWindowBounds(
   const posChanged = curX !== targetX || curY !== targetY
   if (!sizeChanged && !posChanged) return
   try {
-    if (sizeChanged) {
+    // On Windows, win.setBounds() resizes frameless non-resizable windows directly;
+    // toggling setResizable(true/false) mutates GWL_STYLE (WS_THICKFRAME) and triggers
+    // 4x WM_STYLECHANGED + DWM frame re-animation on show(). Only toggle on non-Windows.
+    const toggleResizable = sizeChanged && process.platform !== 'win32'
+    if (toggleResizable) {
       win.setResizable(true)
     }
     // Always pass explicit logical width/height to setBounds; never use win.setPosition()
@@ -350,7 +354,7 @@ function applyWindowBounds(
       width: targetW,
       height: targetH
     })
-    if (sizeChanged) {
+    if (toggleResizable) {
       win.setResizable(false)
     }
     appliedWindowLogicalSize.set(win, { width: targetW, height: targetH })
@@ -481,9 +485,12 @@ function enforceWindowZOrder(win: BrowserWindow | null, relativeLevel: 0 | 1 | 2
   const cfg = loadConfig()
   try {
     if (cfg.alwaysOnTop) {
-      // Re-assert topmost AFTER show/showInactive so Windows DWM never drops WS_EX_TOPMOST
-      // on non-focusable transparent popups (bubble) and keeps popups strictly above petWindow.
-      win.setAlwaysOnTop(true, 'screen-saver', relativeLevel)
+      // On Windows, avoid redundantly re-applying setAlwaysOnTop() when already topmost
+      // (relativeLevel is macOS-only; re-calling SetAlwaysOnTop + moveTop on Windows
+      // during a popup's show transition causes visible double-pop / DWM recomposition).
+      if (process.platform !== 'win32' || !win.isAlwaysOnTop()) {
+        win.setAlwaysOnTop(true, 'screen-saver', relativeLevel)
+      }
     }
     win.moveTop()
   } catch {
@@ -678,13 +685,18 @@ function ensurePetChatWindow(): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
 
   petChatWindow = win
+  appliedWindowLogicalSize.set(win, {
+    width: initialBounds.width,
+    height: initialBounds.height
+  })
   if (cfg.alwaysOnTop) {
-    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setAlwaysOnTop(true, 'screen-saver', 1)
   }
   if (process.platform === 'darwin') {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -730,17 +742,31 @@ function ensurePetChatWindow(): BrowserWindow {
 
 function showReadyChatWindow(focus: boolean): void {
   if (!petChatWindow || petChatWindow.isDestroyed()) return
+  const cfg = loadConfig()
   if (petWindow && !petWindow.isDestroyed()) {
     const bounds = computeChatWindowBounds(petWindow.getBounds(), chatWinSize, getAllWorkAreas())
     applyWindowBounds(petChatWindow, bounds)
   }
-  if (focus) {
-    petChatWindow.show()
-    petChatWindow.focus()
-  } else {
-    petChatWindow.showInactive()
+  if (cfg.alwaysOnTop && (process.platform !== 'win32' || !petChatWindow.isAlwaysOnTop())) {
+    petChatWindow.setAlwaysOnTop(true, 'screen-saver', 1)
   }
-  enforceWindowZOrder(petChatWindow, 1)
+  const alreadyVisible = petChatWindow.isVisible()
+  if (focus) {
+    if (!alreadyVisible) {
+      petChatWindow.show()
+    }
+    if (!petChatWindow.isFocused()) {
+      petChatWindow.focus()
+    }
+    if (process.platform !== 'win32') {
+      enforceWindowZOrder(petChatWindow, 1)
+    }
+  } else {
+    if (!alreadyVisible) {
+      petChatWindow.showInactive()
+    }
+    enforceWindowZOrder(petChatWindow, 1)
+  }
 }
 
 function ensurePetMenuWindow(): BrowserWindow {
@@ -776,13 +802,18 @@ function ensurePetMenuWindow(): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
 
   petMenuWindow = win
+  appliedWindowLogicalSize.set(win, {
+    width: initialBounds.width,
+    height: initialBounds.height
+  })
   if (cfg.alwaysOnTop) {
-    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setAlwaysOnTop(true, 'screen-saver', 2)
   }
   if (process.platform === 'darwin') {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -822,6 +853,7 @@ function ensurePetMenuWindow(): BrowserWindow {
 
 function showReadyMenuWindow(): void {
   if (!petMenuWindow || petMenuWindow.isDestroyed()) return
+  const cfg = loadConfig()
   const bounds = computeMenuWindowBounds(
     lastMenuCursor,
     menuWinSize,
@@ -829,10 +861,19 @@ function showReadyMenuWindow(): void {
     petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null
   )
   applyWindowBounds(petMenuWindow, bounds)
+  if (cfg.alwaysOnTop && (process.platform !== 'win32' || !petMenuWindow.isAlwaysOnTop())) {
+    petMenuWindow.setAlwaysOnTop(true, 'screen-saver', 2)
+  }
   lastMenuOpenedAt = Date.now()
-  petMenuWindow.show()
-  petMenuWindow.focus()
-  enforceWindowZOrder(petMenuWindow, 2)
+  if (!petMenuWindow.isVisible()) {
+    petMenuWindow.show()
+  }
+  if (!petMenuWindow.isFocused()) {
+    petMenuWindow.focus()
+  }
+  if (process.platform !== 'win32') {
+    enforceWindowZOrder(petMenuWindow, 2)
+  }
 }
 
 function ensurePetBubbleWindow(): BrowserWindow {
@@ -867,13 +908,18 @@ function ensurePetBubbleWindow(): BrowserWindow {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
 
   petBubbleWindow = win
+  appliedWindowLogicalSize.set(win, {
+    width: initialBounds.width,
+    height: initialBounds.height
+  })
   if (cfg.alwaysOnTop) {
-    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setAlwaysOnTop(true, 'screen-saver', 1)
   }
   if (process.platform === 'darwin') {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -1238,7 +1284,8 @@ export function resizePetChatWindow(width: number, height: number): void {
   const h = clamp(Math.round(Number(height) || DEFAULT_CHAT_SIZE.height), 180, 640)
   if (chatWinSize.width === w && chatWinSize.height === h) return
   chatWinSize = { width: w, height: h }
-  if (chatOpen && petChatWindow && !petChatWindow.isDestroyed() && petWindow && !petWindow.isDestroyed()) {
+  if (petChatWindow && !petChatWindow.isDestroyed() && petWindow && !petWindow.isDestroyed()) {
+    // Also pre-size while hidden so showReadyChatWindow() never resizes during show()
     const bounds = computeChatWindowBounds(petWindow.getBounds(), chatWinSize, getAllWorkAreas())
     applyWindowBounds(petChatWindow, bounds)
   }
@@ -1281,7 +1328,8 @@ export function resizePetMenuWindow(width: number, height: number): void {
   const h = clamp(Math.round(Number(height) || DEFAULT_MENU_SIZE.height), 180, 640)
   if (menuWinSize.width === w && menuWinSize.height === h) return
   menuWinSize = { width: w, height: h }
-  if (menuOpen && petMenuWindow && !petMenuWindow.isDestroyed()) {
+  if (petMenuWindow && !petMenuWindow.isDestroyed()) {
+    // Also pre-size while hidden so showReadyMenuWindow() never resizes during show()
     const bounds = computeMenuWindowBounds(
       lastMenuCursor,
       menuWinSize,

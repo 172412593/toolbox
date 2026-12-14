@@ -1226,7 +1226,7 @@ export function SettingsView({
                 <Input
                   value={serverUrlInput}
                   onChange={(e) => setServerUrlInput(e.target.value)}
-                  placeholder="http://172.168.1.52:17890"
+                  placeholder="http://43.136.137.164:17890"
                   className="font-mono text-xs"
                 />
               </div>

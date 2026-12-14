@@ -41,6 +41,7 @@ const QUICK_EXPR_OPTIONS: PetExpressionId[] = [
 
 export function PetMenuWindow() {
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const lastSentSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
   const [snapshot, setSnapshot] = useState<PetSnapshot | null>(null)
   const config = snapshot?.config ?? null
   const identity = resolveActivePetIdentity(snapshot?.config, snapshot?.customModels)
@@ -96,6 +97,8 @@ export function PetMenuWindow() {
       const w = Math.ceil(el.offsetWidth) + 16
       const h = Math.ceil(Math.max(el.scrollHeight, el.offsetHeight)) + 16
       if (w >= 200 && h >= 180) {
+        if (lastSentSizeRef.current.w === w && lastSentSizeRef.current.h === h) return
+        lastSentSizeRef.current = { w, h }
         window.toolbox.pet.resizeMenuWindow(w, h)
       }
     }
@@ -103,7 +106,7 @@ export function PetMenuWindow() {
     const ro = new ResizeObserver(syncSize)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [uiState.menuOpen, uiState.chatOpen, config])
+  }, [uiState.chatOpen, config])
 
   const closeMenu = () => window.toolbox.pet.closeContextMenu()
 

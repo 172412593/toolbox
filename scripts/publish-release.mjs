@@ -18,7 +18,7 @@ function getMultiArg(flag) {
   return out
 }
 
-const SERVER_URL = (getArg('--server', process.env.TOOLBOX_HUB_SERVER || 'http://172.168.1.52:17890')).replace(/\/+$/, '')
+const SERVER_URL = (getArg('--server', process.env.TOOLBOX_HUB_SERVER || 'http://43.136.137.164:17890')).replace(/\/+$/, '')
 const USERNAME = getArg('--user', process.env.TOOLBOX_HUB_USER || '')
 const PASSWORD = getArg('--pass', process.env.TOOLBOX_HUB_PASS || '')
 const ENV_TOKEN = getArg('--token', process.env.TOOLBOX_HUB_TOKEN || '')
