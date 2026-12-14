@@ -320,6 +320,100 @@ function getAllWorkAreas(): RectLike[] {
 }
 
 const appliedWindowLogicalSize = new WeakMap<BrowserWindow, SizeLike>()
+const popupRevealEpoch = new WeakMap<BrowserWindow, number>()
+
+function nextPopupRevealEpoch(win: BrowserWindow): number {
+  const next = (popupRevealEpoch.get(win) ?? 0) + 1
+  popupRevealEpoch.set(win, next)
+  return next
+}
+
+function hidePopupWindow(win: BrowserWindow | null): void {
+  if (!win || win.isDestroyed()) return
+  nextPopupRevealEpoch(win)
+  try {
+    if (process.platform === 'win32') {
+      // Zero opacity before hide() so Windows DWM never plays a fade-out animation
+      // that collides with a rapid re-open.
+      win.setOpacity(0)
+    }
+    if (win.isVisible()) {
+      win.hide()
+    }
+  } catch {
+    // Ignore transient window errors
+  }
+}
+
+function revealPopupWindow(
+  win: BrowserWindow,
+  options: { focus: boolean; isStillOpen: () => boolean; relativeLevel: 1 | 2 }
+): void {
+  if (win.isDestroyed()) return
+  const alreadyVisible = win.isVisible()
+
+  if (process.platform !== 'win32') {
+    if (options.focus) {
+      if (!alreadyVisible) win.show()
+      if (!win.isFocused()) win.focus()
+    } else if (!alreadyVisible) {
+      win.showInactive()
+    }
+    enforceWindowZOrder(win, options.relativeLevel)
+    return
+  }
+
+  // Already visible and opaque: just ensure focus without hiding/flashing
+  if (alreadyVisible && win.getOpacity() >= 0.99) {
+    if (options.focus && !win.isFocused()) {
+      win.focus()
+    }
+    return
+  }
+
+  const epoch = nextPopupRevealEpoch(win)
+  try {
+    // Keep HWND invisible while ShowWindow() + Chromium GPU surface wakeup complete
+    // after a previous hide() (WasHidden -> WasShown), then reveal in one crisp frame.
+    win.setOpacity(0)
+    if (options.focus) {
+      if (!alreadyVisible) win.show()
+      if (!win.isFocused()) win.focus()
+    } else {
+      if (!alreadyVisible) win.showInactive()
+      enforceWindowZOrder(win, options.relativeLevel)
+    }
+  } catch {
+    return
+  }
+
+  let revealed = false
+  const finishReveal = (): void => {
+    if (revealed) return
+    revealed = true
+    if (win.isDestroyed()) return
+    if (popupRevealEpoch.get(win) !== epoch || !options.isStillOpen()) return
+    try {
+      if (win.isVisible()) {
+        win.setOpacity(1)
+      }
+    } catch {
+      // Ignore transient DWM errors
+    }
+  }
+
+  const fallbackTimer = setTimeout(finishReveal, 64)
+  win.webContents
+    .executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
+    .then(() => {
+      clearTimeout(fallbackTimer)
+      finishReveal()
+    })
+    .catch(() => {
+      clearTimeout(fallbackTimer)
+      finishReveal()
+    })
+}
 
 function applyWindowBounds(
   win: BrowserWindow,
@@ -670,6 +764,7 @@ function ensurePetChatWindow(): BrowserWindow {
     height: initialBounds.height,
     x: initialBounds.x,
     y: initialBounds.y,
+    ...(process.platform === 'win32' ? { type: 'toolbar' as const } : {}),
     transparent: true,
     frame: false,
     resizable: false,
@@ -691,6 +786,9 @@ function ensurePetChatWindow(): BrowserWindow {
   })
 
   petChatWindow = win
+  if (process.platform === 'win32') {
+    win.setOpacity(0)
+  }
   appliedWindowLogicalSize.set(win, {
     width: initialBounds.width,
     height: initialBounds.height
@@ -750,23 +848,11 @@ function showReadyChatWindow(focus: boolean): void {
   if (cfg.alwaysOnTop && (process.platform !== 'win32' || !petChatWindow.isAlwaysOnTop())) {
     petChatWindow.setAlwaysOnTop(true, 'screen-saver', 1)
   }
-  const alreadyVisible = petChatWindow.isVisible()
-  if (focus) {
-    if (!alreadyVisible) {
-      petChatWindow.show()
-    }
-    if (!petChatWindow.isFocused()) {
-      petChatWindow.focus()
-    }
-    if (process.platform !== 'win32') {
-      enforceWindowZOrder(petChatWindow, 1)
-    }
-  } else {
-    if (!alreadyVisible) {
-      petChatWindow.showInactive()
-    }
-    enforceWindowZOrder(petChatWindow, 1)
-  }
+  revealPopupWindow(petChatWindow, {
+    focus,
+    isStillOpen: () => chatOpen,
+    relativeLevel: 1
+  })
 }
 
 function ensurePetMenuWindow(): BrowserWindow {
@@ -787,6 +873,7 @@ function ensurePetMenuWindow(): BrowserWindow {
     height: initialBounds.height,
     x: initialBounds.x,
     y: initialBounds.y,
+    ...(process.platform === 'win32' ? { type: 'toolbar' as const } : {}),
     transparent: true,
     frame: false,
     resizable: false,
@@ -808,6 +895,9 @@ function ensurePetMenuWindow(): BrowserWindow {
   })
 
   petMenuWindow = win
+  if (process.platform === 'win32') {
+    win.setOpacity(0)
+  }
   appliedWindowLogicalSize.set(win, {
     width: initialBounds.width,
     height: initialBounds.height
@@ -865,15 +955,11 @@ function showReadyMenuWindow(): void {
     petMenuWindow.setAlwaysOnTop(true, 'screen-saver', 2)
   }
   lastMenuOpenedAt = Date.now()
-  if (!petMenuWindow.isVisible()) {
-    petMenuWindow.show()
-  }
-  if (!petMenuWindow.isFocused()) {
-    petMenuWindow.focus()
-  }
-  if (process.platform !== 'win32') {
-    enforceWindowZOrder(petMenuWindow, 2)
-  }
+  revealPopupWindow(petMenuWindow, {
+    focus: true,
+    isStillOpen: () => menuOpen,
+    relativeLevel: 2
+  })
 }
 
 function ensurePetBubbleWindow(): BrowserWindow {
@@ -892,6 +978,7 @@ function ensurePetBubbleWindow(): BrowserWindow {
     height: initialBounds.height,
     x: initialBounds.x,
     y: initialBounds.y,
+    ...(process.platform === 'win32' ? { type: 'toolbar' as const } : {}),
     transparent: true,
     frame: false,
     resizable: false,
@@ -914,6 +1001,9 @@ function ensurePetBubbleWindow(): BrowserWindow {
   })
 
   petBubbleWindow = win
+  if (process.platform === 'win32') {
+    win.setOpacity(0)
+  }
   appliedWindowLogicalSize.set(win, {
     width: initialBounds.width,
     height: initialBounds.height
@@ -952,8 +1042,11 @@ function showReadyBubbleWindow(): void {
     const bounds = computeBubbleWindowBounds(petWindow.getBounds(), bubbleWinSize, getAllWorkAreas())
     applyWindowBounds(petBubbleWindow, bounds)
   }
-  petBubbleWindow.showInactive()
-  enforceWindowZOrder(petBubbleWindow, 1)
+  revealPopupWindow(petBubbleWindow, {
+    focus: false,
+    isStillOpen: () => Boolean(currentBubble && !chatOpen),
+    relativeLevel: 1
+  })
   // Re-assert once after Windows DWM finishes activating the transparent layered popup
   setTimeout(() => {
     if (petBubbleWindow && !petBubbleWindow.isDestroyed() && petBubbleWindow.isVisible()) {
@@ -1227,9 +1320,7 @@ export function setPetChatOpen(open: boolean, options?: { focus?: boolean }): vo
     pendingShowChat = false
     if (chatOpen) {
       chatOpen = false
-      if (petChatWindow && !petChatWindow.isDestroyed()) {
-        petChatWindow.hide()
-      }
+      hidePopupWindow(petChatWindow)
       broadcastUiState()
     }
     return
@@ -1314,9 +1405,7 @@ export function openPetMenuWindow(screenX?: number, screenY?: number): void {
 
 export function closePetMenuWindow(): void {
   pendingShowMenu = false
-  if (petMenuWindow && !petMenuWindow.isDestroyed() && petMenuWindow.isVisible()) {
-    petMenuWindow.hide()
-  }
+  hidePopupWindow(petMenuWindow)
   if (menuOpen) {
     menuOpen = false
     broadcastUiState()
@@ -1371,9 +1460,7 @@ export function dismissPetBubbleWindow(): void {
   currentBubble = null
   if (petBubbleWindow && !petBubbleWindow.isDestroyed()) {
     petBubbleWindow.webContents.send('pet:bubbleChanged', null)
-    if (petBubbleWindow.isVisible()) {
-      petBubbleWindow.hide()
-    }
+    hidePopupWindow(petBubbleWindow)
   }
 }
 
