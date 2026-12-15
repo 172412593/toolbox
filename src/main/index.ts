@@ -783,6 +783,7 @@ if (gotSingleInstanceLock) {
     'clipboard-sanitized-write',
     'notifications',
     'fullscreen',
+    'pointerLock',
     'mediaKeySystem'
   ])
 

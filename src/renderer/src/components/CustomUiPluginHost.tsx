@@ -700,8 +700,8 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
           ref={iframeRef}
           src={entryUrl}
           title={manifest.name}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
-          allow="microphone; speaker-selection; autoplay"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock"
+          allow="microphone; speaker-selection; autoplay; fullscreen"
           onLoad={() => {
             iframeRef.current?.contentWindow?.postMessage(
               { __tb: true, type: 'theme', theme: getCurrentHostTheme() },
