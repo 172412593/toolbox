@@ -86,8 +86,12 @@ ${backendBridgeDoc}
   - \`window.toolboxPlugin.secrets.{set(key, value), get(key), has(key), delete(key), listKeys()}\` -> 基于操作系统原生密钥库（Windows DPAPI / macOS Keychain）的插件隔离加密保险箱，适合存 Token / Cookie / 密码 / AK-SK（严禁再明文存 \`localStorage\`）。
   - \`window.toolboxPlugin.storage.{get(key), set(key, value, meta?), delete(key), list(options?), search(query, options?)}\` -> 统一命名空间持久化 KV 数据层与全文检索（\`meta\` 支持 \`{ title?, tags?, searchableText? }\`）；存入的数据会自动纳入「设置 → 存储与备份」加密备份，并支持全局命令面板（\`Alt+Space\` 输入 \`kv 关键词\`）一键检索。
   - \`window.toolboxPlugin.transfer.{listTargets(payload?), send(targetId, payload), onReceive(cb)}\` -> 跨插件「发送到（Send To）」数据总线，支持在插件间直接流转文本 / JSON / 图片 DataURL / 本地文件路径；若在 \`manifest.json\` 中声明 \`"accepts": ["text", "json", "file", "image", "url"]\`，本插件将自动出现在剪贴板、截图、命令面板与其他插件的「发送到」菜单中，并支持 \`toolbox://open/<pluginId>\` 深链唤起。
-  - \`window.toolboxPlugin.jobs.{create(input), update(jobId, patch), complete(jobId, result?), fail(jobId, error)}\` -> 将耗时批处理/下载/转换任务接入主窗口底栏统一的「后台任务中心」，展示进度条、阶段提示与可一键打开的产出文件。
+  - \`window.toolboxPlugin.jobs.{create(input), update(jobId, patch), complete(jobId, result?), fail(jobId, error)}\` -> 将耗时批处理/下载/转换任务接入主窗口底栏统一的「后台任务中心」，展示进度条、阶段提示与可一键打开的产出文件（后台完成或失败时若开启桌宠会自动由宠物播报）。
   - \`window.toolboxPlugin.browser.{listProfiles(), listTabs(profileId?), openPage(url, options?), readText(options?), evalJs(expression, options?), click(selector, options?), fill(selector, value, options?), screenshot(options?)}\` -> 复用 ToolBox「设置 → 托管浏览器」的共享持久化 Chromium/Edge CDP 会话池（零打包、无需安装 Playwright/Puppeteer，直接复用用户已登录的内网/办公系统 Cookie；\`options\` 均可传 \`profileId\` 默认 \`"default"\` 与 \`tabId\`）。
+  - \`window.toolboxPlugin.pet.{notify(options), speak(text, options?), react(options), dismissBubble(), getStatus()}\` -> 让桌面宠物弹出互动气泡、切换表情/动作（支持队列、防刷屏限流、同会话折叠 \`collapseKey\`、隐私模式自动脱敏 \`sensitive: true\` 或 \`tone: "message"\`，且桌宠未开启时自动降级系统通知）：
+    - \`notify({ title?, text, sensitive?, tone?: "info"|"success"|"warning"|"error"|"message", expression?, anim?, durationMs?, priority?: "normal"|"high", collapseKey?, fallbackToSystemNotification?, actions?: [{ id, label, kind?: "plugin-action"|"open-plugin"|"open-path"|"show-in-folder"|"open-url"|"dismiss", actionId?, payload?, targetPath?, url?, focusWindow?, primary? }] })\`（最多 2 个操作按钮；点击 \`plugin-action\` 会自动带 \`payload\` 回调 \`onAction(actionId, payload)\` 或后台常驻服务）。
+    - \`react({ expression?, anim?, durationMs? })\` 仅触发表情/动作不弹气泡；\`getStatus()\` 查询桌宠是否开启、当前宠物名、隐私模式及本插件是否被静音。
+  - \`window.toolboxPlugin.background.{call(method, params?, timeoutMs?), onEvent(cb), getStatus()}\` -> 与本插件在 \`manifest.json\` 中声明的 \`backgroundScript\` 常驻后台服务进行双向 RPC 通信，并实时订阅后台推送事件 \`cb(eventName, data)\`。
 
 ### 3. 强制约定：调用大模型的插件必须优先复用 ToolBox 全局 AI 配置
 如果本插件需要调用 LLM / 视觉多模态模型（如翻译、总结、润色、结构化提取、识图等），请**严格遵守以下约定**：
@@ -108,7 +112,12 @@ ToolBox 内置本地 MCP Streamable HTTP 服务（\`127.0.0.1:17891/mcp\`）。�
 
 ### 6. 可选：平台总线与全局命令面板集成（\`manifest.accepts\` & \`manifest.quickActions\`）
 - \`"accepts": ["text" | "json" | "url" | "file" | "image"]\`：声明后本插件会自动注册到全局「发送到（Send To）」目标清单，用户可在剪贴板、区域截图、命令面板或其他插件一键把数据送入本插件，并在 \`window.toolboxPlugin.transfer.onReceive(payload => ...)\` 中接收处理。
-- \`"quickActions": [{ "id": "...", "name": "...", "description": "...", "keywords": ["..."], "actionId": "..." }]\`：声明后会直接出现在全局命令面板（\`Alt+Space\`）的实时搜索结果中。`
+- \`"quickActions": [{ "id": "...", "name": "...", "description": "...", "keywords": ["..."], "actionId": "..." }]\`：声明后会直接出现在全局命令面板（\`Alt+Space\`）的实时搜索结果中。
+
+### 7. 可选：后台常驻服务（\`manifest.backgroundScript\`，适用于聊天消息监听 / WebSocket / 定时轮询）
+若插件需要在用户关闭/切换插件页面甚至隐藏主窗口到托盘后依然持续运行并随时通过桌面宠物播报消息，可在 \`manifest.json\` 中添加 \`"backgroundScript": "background.mjs"\`（可选 \`"backgroundAutoStart": true\`，默认 \`true\`）。宿主会以隔离 Node 进程托管该脚本，并通过 \`stdin\` / \`stdout\` 按行 JSON（NDJSON）通信：
+- 宿主发给脚本（按行读 \`process.stdin\`）：\`{ "type": "init", "pluginId", "pluginName", "pluginDir", "dataDir" }\`、\`{ "type": "action", "actionId", "payload" }\`（用户点击宠物气泡按钮时触发，若按钮设 \`focusWindow: false\` 可全程静默处理不弹主窗口）、\`{ "type": "rpc", "id", "method", "params" }\`（前端调 \`background.call\` 时触发，脚本回 \`{ "type": "rpc-response", "id", "ok": true, "result" }\`）、\`{ "type": "shutdown" }\`。
+- 脚本调宿主（按行写 \`process.stdout\`）：\`{ "type": "call", "id": "c1", "method": "pet.notify" | "pet.react" | "pet.getStatus" | "storage.get" | "storage.set" | "storage.delete" | "storage.list" | "secrets.get" | "secrets.has" | "secrets.listKeys" | "jobs.create" | "jobs.update" | "jobs.complete" | "jobs.fail" | "ui.emit", "params": { ... } }\`，宿主回 \`{ "type": "call-response", "id": "c1", "ok": true, "result" }\`。`
 }
 
 function buildBackendSpec(kind: 'python' | 'node'): string {
@@ -133,6 +142,7 @@ function buildBackendSpec(kind: 'python' | 'node'): string {
 - 实时进度日志用 \`print("正在处理 1/10...", flush=True)\` 输出；异常信息写入 \`sys.stderr\` 并 \`sys.exit(1)\`。
 - **严禁吞掉底层异常**：捕获 \`ImportError\` / \`OSError\` / 运行异常时，必须把原始异常详情（如 \`f"{type(exc).__name__}: {exc}"\`）一起打印到 \`stderr\`，不要只输出模糊提示，方便跨机排障。
 - **结构化返回值**：最后一行必须打印 \`print("__TOOLBOX_RESULT__:" + json.dumps(result_dict, ensure_ascii=False))\`，宿主会自动解析为 \`result\` 对象。
+- **通过桌面宠物播报进度或结果**：脚本执行过程中可随时打印 \`print("__TOOLBOX_EVENT__:" + json.dumps({"type":"pet.notify","title":"进度提醒","text":"已完成！","tone":"success"}, ensure_ascii=False), flush=True)\` 实时让宠物说话（也可在最终 \`__TOOLBOX_RESULT__\` 对象中携带 \`petNotify\` 或 \`petSpeak\` 字段，宿主会自动播报）。
 - **使用全局 AI 配置（当 \`manifest.usesAi === true\` 时）**：宿主会自动注入环境变量 \`TOOLBOX_AI_BASE_URL\`、\`TOOLBOX_AI_API_KEY\`、\`TOOLBOX_AI_MODEL\`、\`TOOLBOX_AI_PROVIDER\`（\`openai-compatible\` | \`anthropic\` | \`gemini\`）、\`TOOLBOX_AI_PROFILE_ID\`、\`TOOLBOX_AI_HEADERS_JSON\`；脚本优先读取这些环境变量，严禁把 \`TOOLBOX_AI_API_KEY\` 输出到日志或返回值。`
   }
 
@@ -147,6 +157,7 @@ function buildBackendSpec(kind: 'python' | 'node'): string {
   \`\`\`
 - 实时日志用 \`console.log(...)\` 输出；错误写 \`console.error(...)\` 并 \`process.exit(1)\`。
 - **结构化返回值**：最后一行必须打印 \`console.log("__TOOLBOX_RESULT__:" + JSON.stringify(resultObj))\`。
+- **通过桌面宠物播报进度或结果**：脚本可随时输出 \`console.log("__TOOLBOX_EVENT__:" + JSON.stringify({ type: "pet.notify", title: "完成", text: "全部处理完毕！", tone: "success" }))\`，或在最终 \`resultObj\` 中附带 \`petNotify\` / \`petSpeak\` 字段让宠物自动播报。
 - **使用全局 AI 配置（当 \`manifest.usesAi === true\` 时）**：宿主自动注入 \`process.env.TOOLBOX_AI_BASE_URL\` / \`TOOLBOX_AI_API_KEY\` / \`TOOLBOX_AI_MODEL\` / \`TOOLBOX_AI_PROVIDER\` / \`TOOLBOX_AI_HEADERS_JSON\`，严禁在日志或结果中泄露 \`TOOLBOX_AI_API_KEY\`。`
 }
 

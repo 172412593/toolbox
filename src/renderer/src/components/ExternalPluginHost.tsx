@@ -115,7 +115,11 @@ function SchemaExternalPluginHost({ manifest, actionTrigger }: ExternalPluginHos
     if (!actionTrigger || actionTrigger.seq === lastActionSeqRef.current) return
     lastActionSeqRef.current = actionTrigger.seq
     const matched = manifest.actions?.find((a) => a.id === actionTrigger.actionId)
-    void handleRunWithInput(matched?.defaultInput)
+    const mergedInput =
+      matched?.defaultInput || actionTrigger.payload
+        ? { ...(matched?.defaultInput ?? {}), ...(actionTrigger.payload ?? {}) }
+        : undefined
+    void handleRunWithInput(mergedInput)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionTrigger])
 

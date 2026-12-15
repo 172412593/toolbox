@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Bell,
+  BellOff,
   Bot,
+  Cpu,
+  EyeOff,
   LocateFixed,
   MessageCircle,
   Music,
   Palette,
+  Play,
   PlugZap,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Sparkles,
+  Square,
   Store
 } from 'lucide-react'
 import type {
@@ -21,7 +27,9 @@ import type {
   PetDanceId,
   PetExpressionId,
   PetPersonaOverride,
-  PetSnapshot
+  PetSnapshot,
+  PluginBackgroundSnapshot,
+  PluginManifest
 } from '@shared/types'
 import {
   buildDefaultPetSystemPrompt,
@@ -105,6 +113,32 @@ export function PetSettingsPanel({
   const [marketOpen, setMarketOpen] = useState(false)
   const [marketInitialTab, setMarketInitialTab] = useState<'browse' | 'publish'>('browse')
   const [marketPublishTarget, setMarketPublishTarget] = useState<PetCustomModelEntry | null>(null)
+  const [externalPlugins, setExternalPlugins] = useState<PluginManifest[]>([])
+  const [bgSnapshot, setBgSnapshot] = useState<PluginBackgroundSnapshot>({ services: [] })
+  const [bgBusyId, setBgBusyId] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.toolbox.plugins
+      .listExternal()
+      .then((snap) => {
+        if (alive) setExternalPlugins(snap.plugins)
+      })
+      .catch(() => undefined)
+    void window.toolbox.plugins
+      .getBackgroundSnapshot()
+      .then((snap) => {
+        if (alive) setBgSnapshot(snap)
+      })
+      .catch(() => undefined)
+    const offBg = window.toolbox.plugins.onBackgroundStatus((snap) => {
+      setBgSnapshot(snap)
+    })
+    return () => {
+      alive = false
+      offBg()
+    }
+  }, [])
 
   const openPetMarket = (mode: 'browse' | 'publish' = 'browse', target?: PetCustomModelEntry) => {
     setMarketInitialTab(mode)
@@ -228,6 +262,62 @@ export function PetSettingsPanel({
       },
       '已更新休息提醒配置'
     )
+  }
+
+  const toggleMutedPlugin = async (pluginId: string) => {
+    if (!cfg) return
+    const current = cfg.mutedNotificationPlugins ?? []
+    const isMuted = current.includes(pluginId)
+    const next = isMuted ? current.filter((id) => id !== pluginId) : [...current, pluginId]
+    await patchConfig(
+      { mutedNotificationPlugins: next },
+      isMuted ? '已恢复该插件的宠物播报' : '已静音该插件的宠物播报'
+    )
+  }
+
+  const handleTestPluginBubble = async () => {
+    const res = await window.toolbox.pet.notifyFromPlugin({
+      pluginId: '__pet_settings_test__',
+      pluginName: '互动播报预览',
+      title: '测试消息 · 团队协作',
+      text: '同事小王给你发了一条消息：下午 3 点需求评审别忘啦~',
+      tone: 'message',
+      priority: 'high',
+      durationMs: 9000,
+      actions: [
+        { id: 'ack', label: '收到啦', kind: 'dismiss', primary: true },
+        { id: 'later', label: '稍后再看', kind: 'dismiss' }
+      ]
+    })
+    if (res.delivery === 'pet-bubble' || res.delivery === 'queued' || res.delivery === 'merged') {
+      flashTip(`已通过${petIdentity.displayName}弹出测试互动气泡`)
+    } else if (res.delivery === 'fallback-notification') {
+      flashTip('桌宠未开启或聊天窗打开，已降级为系统通知发送')
+    } else {
+      flashTip(`未送达（原因：${res.reason || '已关闭或静音'}）`)
+    }
+  }
+
+  const handleBgAction = async (pluginId: string, op: 'start' | 'stop' | 'restart') => {
+    setBgBusyId(pluginId)
+    try {
+      const next =
+        op === 'start'
+          ? await window.toolbox.plugins.startBackground(pluginId)
+          : op === 'stop'
+            ? await window.toolbox.plugins.stopBackground(pluginId)
+            : await window.toolbox.plugins.restartBackground(pluginId)
+      setBgSnapshot(next)
+      flashTip(
+        op === 'start'
+          ? '已启动插件后台服务'
+          : op === 'stop'
+            ? '已停止插件后台服务'
+            : '已重启插件后台服务'
+      )
+    } finally {
+      setBgBusyId(null)
+    }
   }
 
   if (!cfg) {
@@ -865,6 +955,241 @@ export function PetSettingsPanel({
               </Button>
             </div>
           </div>
+        </Card>
+      </div>
+
+      {/* Plugin Pet Notifications & Persistent Background Services */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-sky-500" />
+              <div>
+                <h3 className="text-[13px] font-semibold text-[var(--text-1)]">
+                  插件宠物播报与隐私控制
+                </h3>
+                <p className="text-[11px] text-[var(--text-3)]">
+                  插件与后台任务可调用{petIdentity.displayName}说出提醒、触发表情并附带快捷操作按钮
+                </p>
+              </div>
+            </div>
+            <Button size="xs" variant="secondary" onClick={() => void handleTestPluginBubble()}>
+              试发互动气泡
+            </Button>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">允许插件通过宠物播报</div>
+                <div className="text-[11px] text-[var(--text-3)]">
+                  内置消息队列、同会话折叠（×N）与防刷屏限流，关闭桌宠时自动降级系统通知
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.pluginNotificationsEnabled !== false}
+                onChange={(v) =>
+                  void patchConfig(
+                    { pluginNotificationsEnabled: v },
+                    v ? '已开启插件宠物播报' : '已关闭所有插件宠物播报'
+                  )
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-1)]">后台任务完成自动播报</div>
+                <div className="text-[11px] text-[var(--text-3)]">
+                  长耗时任务在后台完成或失败时，由{petIdentity.displayName}播报并提供一键打开产物按钮
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.notifyBackgroundJobs !== false}
+                onChange={(v) =>
+                  void patchConfig(
+                    { notifyBackgroundJobs: v },
+                    v ? '已开启后台任务宠物播报' : '已关闭后台任务宠物播报'
+                  )
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <div>
+                  <div className="text-xs font-medium text-[var(--text-1)]">隐私脱敏模式（投屏防泄密）</div>
+                  <div className="text-[11px] text-[var(--text-3)]">
+                    屏幕共享时隐藏聊天内容与消息正文，气泡仅提示「收到来自 XX 插件的新提醒」
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={cfg.pluginNotificationPrivacyMode === true}
+                onChange={(v) =>
+                  void patchConfig(
+                    { pluginNotificationPrivacyMode: v },
+                    v ? '已开启宠物播报隐私脱敏模式' : '已关闭隐私脱敏模式'
+                  )
+                }
+              />
+            </div>
+          </div>
+
+          {externalPlugins.length > 0 && (
+            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[var(--text-2)]">
+                  按插件单独静音（点击切换）
+                </span>
+                {(cfg.mutedNotificationPlugins?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void patchConfig({ mutedNotificationPlugins: [] }, '已解除全部插件静音')
+                    }
+                    className="text-[11px] text-amber-500 hover:underline cursor-pointer"
+                  >
+                    全部恢复 ({cfg.mutedNotificationPlugins?.length})
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {externalPlugins.map((p) => {
+                  const muted = (cfg.mutedNotificationPlugins ?? []).includes(p.id)
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => void toggleMutedPlugin(p.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
+                        muted
+                          ? 'border-red-500/35 bg-red-500/10 text-red-400 line-through'
+                          : 'border-[var(--border-hairline)] bg-[var(--code-bg)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text-1)]'
+                      )}
+                      title={muted ? '点击取消静音' : '点击静音该插件的宠物播报'}
+                    >
+                      {muted && <BellOff className="h-3 w-3" />}
+                      <span>{p.name}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cpu className="h-4 w-4 text-emerald-500" />
+              <div>
+                <h3 className="text-[13px] font-semibold text-[var(--text-1)]">
+                  后台常驻插件服务
+                </h3>
+                <p className="text-[11px] text-[var(--text-3)]">
+                  声明了 <code className="font-mono text-[10.5px]">backgroundScript</code> 的插件可在后台持续监听消息并主动调用宠物提醒
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-2)]">
+              {bgSnapshot.services.filter((s) => s.running).length} / {bgSnapshot.services.length} 运行中
+            </span>
+          </div>
+
+          {bgSnapshot.services.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--code-bg)]/60 p-4 text-xs leading-relaxed text-[var(--text-3)]">
+              当前暂无已安装的后台常驻插件。开发者只需在插件{' '}
+              <code className="font-mono text-[11px] text-[var(--text-2)]">manifest.json</code>{' '}
+              中声明{' '}
+              <code className="font-mono text-[11px] text-[var(--text-2)]">
+                "backgroundScript": "background.mjs"
+              </code>
+              ，即可让聊天/监控/轮询类插件在主窗口隐藏到托盘时依旧运行，并通过{petIdentity.displayName}实时播报新消息。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {bgSnapshot.services.map((svc) => {
+                const busy = bgBusyId === svc.pluginId
+                return (
+                  <div
+                    key={svc.pluginId}
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--code-bg)] p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'h-2 w-2 shrink-0 rounded-full',
+                            svc.running
+                              ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                              : svc.lastError
+                                ? 'bg-red-500'
+                                : 'bg-zinc-500'
+                          )}
+                        />
+                        <span className="truncate text-xs font-semibold text-[var(--text-1)]">
+                          {svc.pluginName}
+                        </span>
+                        <span className="truncate font-mono text-[10px] text-[var(--text-3)]">
+                          {svc.script}
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {svc.running ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => void handleBgAction(svc.pluginId, 'restart')}
+                              title="重启后台服务"
+                            >
+                              <RefreshCw className={cn('h-3 w-3', busy && 'animate-spin')} />
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => void handleBgAction(svc.pluginId, 'stop')}
+                              title="停止后台服务"
+                            >
+                              <Square className="h-3 w-3" />
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => void handleBgAction(svc.pluginId, 'start')}
+                          >
+                            <Play className="h-3 w-3" />
+                            启动
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] text-[var(--text-3)]">
+                      <span>{svc.running ? `运行中 · PID ${svc.pid ?? '-'}` : '已停止'}</span>
+                      {svc.restartCount > 0 && <span>重启 {svc.restartCount} 次</span>}
+                      <span>{svc.autoStart ? '随应用自启' : '手动启动'}</span>
+                    </div>
+
+                    {svc.lastError && (
+                      <div className="rounded-md bg-red-500/10 px-2 py-1 font-mono text-[10.5px] text-red-400 break-all">
+                        {svc.lastError}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </Card>
       </div>
 

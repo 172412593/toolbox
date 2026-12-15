@@ -4,6 +4,7 @@ import type { PluginCategory, PluginManifest, TransferPayload } from '@shared/ty
 export interface PluginActionTrigger {
   actionId: string
   seq: number
+  payload?: Record<string, unknown>
 }
 
 export interface PluginTransferTrigger {

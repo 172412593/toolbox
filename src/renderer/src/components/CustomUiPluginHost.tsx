@@ -6,6 +6,8 @@ import type {
   BackgroundJobCreateInput,
   BackgroundJobUpdatePatch,
   FilePickOptions,
+  PetNotifyRequest,
+  PetReactRequest,
   PluginManifest,
   TransferPayload
 } from '@shared/types'
@@ -60,7 +62,10 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const activeRunIdsRef = useRef<Set<string>>(new Set())
   const iframeReadyRef = useRef(false)
-  const pendingActionRef = useRef<string | null>(null)
+  const pendingActionRef = useRef<{
+    actionId: string
+    payload?: Record<string, unknown>
+  } | null>(null)
   const lastActionSeqRef = useRef(0)
   const pendingTransferRef = useRef<TransferPayload | null>(null)
   const lastTransferSeqRef = useRef(0)
@@ -111,11 +116,19 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
     lastActionSeqRef.current = actionTrigger.seq
     if (iframeReadyRef.current && iframeRef.current?.contentWindow) {
       iframeRef.current.contentWindow.postMessage(
-        { __tb: true, type: 'action', actionId: actionTrigger.actionId, payload: {} },
+        {
+          __tb: true,
+          type: 'action',
+          actionId: actionTrigger.actionId,
+          payload: actionTrigger.payload ?? {}
+        },
         '*'
       )
     } else {
-      pendingActionRef.current = actionTrigger.actionId
+      pendingActionRef.current = {
+        actionId: actionTrigger.actionId,
+        payload: actionTrigger.payload
+      }
     }
   }, [actionTrigger])
 
@@ -464,6 +477,47 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
             fullPage: Boolean(args.fullPage)
           })
         }
+        case 'pet.notify': {
+          const req = args as unknown as PetNotifyRequest
+          return await window.toolbox.pet.notifyFromPlugin({
+            ...req,
+            pluginId: manifest.id,
+            pluginName:
+              typeof req.pluginName === 'string' && req.pluginName.trim()
+                ? req.pluginName.trim()
+                : manifest.name
+          })
+        }
+        case 'pet.react': {
+          const req = args as unknown as PetReactRequest
+          return await window.toolbox.pet.reactFromPlugin({
+            ...req,
+            pluginId: manifest.id
+          })
+        }
+        case 'pet.dismissBubble': {
+          window.toolbox.pet.dismissBubble()
+          return true
+        }
+        case 'pet.getStatus': {
+          return await window.toolbox.pet.getPluginStatus(manifest.id)
+        }
+        case 'background.call': {
+          const params =
+            args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+              ? (args.params as Record<string, unknown>)
+              : {}
+          return await window.toolbox.plugins.callBackgroundRpc(
+            manifest.id,
+            String(args.method ?? ''),
+            params,
+            typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined
+          )
+        }
+        case 'background.getStatus': {
+          const snap = await window.toolbox.plugins.getBackgroundSnapshot()
+          return snap.services.find((s) => s.pluginId === manifest.id) ?? null
+        }
         default:
           throw new Error(`未知的 toolboxPlugin 方法: ${method}`)
       }
@@ -478,9 +532,13 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
         iframeReadyRef.current = true
         postToIframe({ type: 'theme', theme: getCurrentHostTheme() })
         if (pendingActionRef.current) {
-          const queuedActionId = pendingActionRef.current
+          const queued = pendingActionRef.current
           pendingActionRef.current = null
-          postToIframe({ type: 'action', actionId: queuedActionId, payload: {} })
+          postToIframe({
+            type: 'action',
+            actionId: queued.actionId,
+            payload: queued.payload ?? {}
+          })
         }
         if (pendingTransferRef.current) {
           const queuedPayload = pendingTransferRef.current
@@ -537,10 +595,16 @@ export const CustomUiPluginHost = memo(function CustomUiPluginHost({
     const offAiChanged = window.toolbox.ai.onConfigChange(() => {
       postToIframe({ type: 'aiConfigChanged' })
     })
+    const offBgEvent = window.toolbox.plugins.onBackgroundEvent((ev) => {
+      if (ev.pluginId === manifest.id) {
+        postToIframe({ type: 'bgEvent', event: ev.event, data: ev.data })
+      }
+    })
     return () => {
       window.removeEventListener('message', onMessage)
       offMcpChanged()
       offAiChanged()
+      offBgEvent()
       if (exportTipTimerRef.current) {
         clearTimeout(exportTipTimerRef.current)
         exportTipTimerRef.current = null

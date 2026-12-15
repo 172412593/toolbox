@@ -33,6 +33,7 @@ import {
 } from './services/launcher-service'
 import { initMcpService } from './services/mcp-server'
 import { notifyPetAiConfigChanged, sendPetChatPrompt } from './services/pet-service'
+import { initPluginBackgroundService } from './services/plugin-background-service'
 import { startRegionScreenshot } from './services/screenshot-service'
 import { triggerSelectionQuickAction } from './services/selection-service'
 import { initTransferService } from './services/transfer-service'
@@ -80,6 +81,10 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   initClipboardService(emitClipboardChanged)
   initAutomationService(emitAutomationChanged)
   initJobService({ getMainWindow, onChange: emitJobsChanged })
+  initPluginBackgroundService({
+    onStatusChanged: (snapshot) => sendToMain('plugins:backgroundStatus', snapshot),
+    onPluginEvent: (event) => sendToMain('plugins:backgroundEvent', event)
+  })
   initTransferService({
     getMainWindow,
     onReceived: emitTransferReceived,

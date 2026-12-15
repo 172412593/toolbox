@@ -34,10 +34,14 @@ import type {
   PetDroppedFileInfo,
   PetExpressionId,
   PetHeldFilesEvent,
+  PetNotifyRequest,
   PetPromptEvent,
+  PetReactRequest,
   PetSnapshot,
   PetUiState,
   PluginActionRunRequest,
+  PluginBackgroundEvent,
+  PluginBackgroundSnapshot,
   PluginStorageSetMeta,
   PythonRunRequest,
   PythonStreamEvent,
@@ -178,7 +182,39 @@ const api: ToolboxAPI = {
       ipcRenderer.invoke('plugins:uninstallExternal', pluginId),
     getNodeEnv: () => ipcRenderer.invoke('plugins:getNodeEnv'),
     clearNodeDepsCache: () => ipcRenderer.invoke('plugins:clearNodeDepsCache'),
-    openNodeDepsDir: () => ipcRenderer.invoke('plugins:openNodeDepsDir')
+    openNodeDepsDir: () => ipcRenderer.invoke('plugins:openNodeDepsDir'),
+    getBackgroundSnapshot: () => ipcRenderer.invoke('plugins:getBackgroundSnapshot'),
+    startBackground: (pluginId: string) => ipcRenderer.invoke('plugins:startBackground', pluginId),
+    stopBackground: (pluginId: string) => ipcRenderer.invoke('plugins:stopBackground', pluginId),
+    restartBackground: (pluginId: string) =>
+      ipcRenderer.invoke('plugins:restartBackground', pluginId),
+    callBackgroundRpc: (
+      pluginId: string,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) => ipcRenderer.invoke('plugins:callBackgroundRpc', pluginId, method, params, timeoutMs),
+    onBackgroundStatus: (listener: (snapshot: PluginBackgroundSnapshot) => void) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        payload: PluginBackgroundSnapshot
+      ): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('plugins:backgroundStatus', wrapped)
+      return () => {
+        ipcRenderer.removeListener('plugins:backgroundStatus', wrapped)
+      }
+    },
+    onBackgroundEvent: (listener: (event: PluginBackgroundEvent) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: PluginBackgroundEvent): void => {
+        listener(payload)
+      }
+      ipcRenderer.on('plugins:backgroundEvent', wrapped)
+      return () => {
+        ipcRenderer.removeListener('plugins:backgroundEvent', wrapped)
+      }
+    }
   },
   updater: {
     getStatus: () => ipcRenderer.invoke('updater:getStatus'),
@@ -303,6 +339,13 @@ const api: ToolboxAPI = {
     resizeBubbleWindow: (width: number, height: number) =>
       ipcRenderer.send('pet:resizeBubbleWindow', width, height),
     getBubbleState: () => ipcRenderer.invoke('pet:getBubbleState'),
+    notifyFromPlugin: (request: PetNotifyRequest) =>
+      ipcRenderer.invoke('pet:notifyFromPlugin', request),
+    reactFromPlugin: (request: PetReactRequest) =>
+      ipcRenderer.invoke('pet:reactFromPlugin', request),
+    getPluginStatus: (pluginId?: string) => ipcRenderer.invoke('pet:getPluginStatus', pluginId),
+    invokeBubbleAction: (bubbleId: number, actionId: string) =>
+      ipcRenderer.invoke('pet:invokeBubbleAction', bubbleId, actionId),
     syncRuntimeState: (patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) =>
       ipcRenderer.send('pet:syncRuntimeState', patch),
     setHeldFiles: (

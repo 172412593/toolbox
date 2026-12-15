@@ -30,6 +30,11 @@ import {
   initPetService,
   updatePetConfig
 } from './services/pet-service'
+import {
+  dispatchActionToBackgroundService,
+  disposePluginBackgroundServices,
+  syncPluginBackgroundServices
+} from './services/plugin-background-service'
 import { disposeScreenshotService } from './services/screenshot-service'
 import { disposeSelectionService } from './services/selection-service'
 import { handleToolboxDeepLink, registerToolboxUriProtocol } from './services/transfer-service'
@@ -263,6 +268,7 @@ html, body {
   var mcpDataListeners = new Set();
   var aiConfigListeners = new Set();
   var transferListeners = new Set();
+  var bgEventListeners = new Set();
   var pendingActions = [];
   var pendingTransfers = [];
   var currentTheme = 'dark';
@@ -305,6 +311,8 @@ html, body {
       } else {
         pendingTransfers.push(msg.payload);
       }
+    } else if (msg.type === 'bgEvent' && msg.event) {
+      bgEventListeners.forEach(function (fn) { try { fn(msg.event, msg.data); } catch (e) {} });
     }
   });
 
@@ -429,6 +437,33 @@ html, body {
       click: function (selector, options) { return callHost('browser.click', { selector: String(selector || ''), options: options || {} }); },
       fill: function (selector, value, options) { return callHost('browser.fill', { selector: String(selector || ''), value: String(value ?? ''), options: options || {} }); },
       screenshot: function (options) { return callHost('browser.screenshot', options || {}); }
+    },
+    pet: {
+      notify: function (payload) {
+        if (typeof payload === 'string') return callHost('pet.notify', { text: payload });
+        return callHost('pet.notify', payload || {});
+      },
+      speak: function (text, options) {
+        var opts = options && typeof options === 'object' ? options : {};
+        return callHost('pet.notify', Object.assign({}, opts, { text: String(text || '') }));
+      },
+      react: function (options) { return callHost('pet.react', options || {}); },
+      dismissBubble: function () { return callHost('pet.dismissBubble', {}); },
+      getStatus: function () { return callHost('pet.getStatus', {}); }
+    },
+    background: {
+      call: function (method, params, timeoutMs) {
+        return callHost('background.call', {
+          method: String(method || ''),
+          params: params || {},
+          timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined
+        });
+      },
+      getStatus: function () { return callHost('background.getStatus', {}); },
+      onEvent: function (cb) {
+        bgEventListeners.add(cb);
+        return function () { bgEventListeners.delete(cb); };
+      }
     }
   };
 
@@ -820,8 +855,30 @@ if (gotSingleInstanceLock) {
     onStateChanged: () => refreshTrayMenu(),
     onOpenMainSettings: (tab) => {
       triggerSystemUiAction('open-settings', `pet_open_settings_${tab}`)
+    },
+    onOpenPluginAction: (pluginId, actionId, payload, focusWindow) => {
+      if (focusWindow !== false) {
+        showMainWindow()
+      }
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.webContents.send('hotkeys:trigger', {
+        bindingId: `pet_bubble_${pluginId}_${actionId || 'open'}`,
+        targetKind: actionId ? 'plugin-action' : 'open-plugin',
+        pluginId,
+        actionId,
+        payload,
+        focusWindow: focusWindow !== false,
+        source: 'manual',
+        timestamp: Date.now()
+      })
+    },
+    onBackgroundPluginAction: (pluginId, actionId, payload) => {
+      return dispatchActionToBackgroundService(pluginId, actionId, payload)
     }
   })
+  setTimeout(() => {
+    void syncPluginBackgroundServices()
+  }, 1200)
 
   app.on('activate', () => {
     showMainWindow()
@@ -840,6 +897,7 @@ app.on('will-quit', () => {
   }
   disposeAllActiveRuns()
   disposeAllMediaJobs()
+  disposePluginBackgroundServices()
   disposeAutomationService()
   disposeClipboardService()
   disposePetService()

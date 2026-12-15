@@ -195,7 +195,12 @@ export default function App() {
   }, [])
 
   const dispatchPluginUiAction = useCallback(
-    (pluginId: string, actionId: string, focusView = true) => {
+    (
+      pluginId: string,
+      actionId: string,
+      focusView = true,
+      payload?: Record<string, unknown>
+    ) => {
       setOpenTabs((prev) => (prev.includes(pluginId) ? prev : [...prev, pluginId]))
       if (focusView) {
         setActiveView({ kind: 'plugin', id: pluginId })
@@ -204,7 +209,7 @@ export default function App() {
       const seq = actionSeqRef.current
       setPluginActionTriggers((prev) => ({
         ...prev,
-        [pluginId]: { actionId, seq }
+        [pluginId]: { actionId, seq, payload }
       }))
     },
     []
@@ -405,7 +410,7 @@ export default function App() {
       } else if (ev.targetKind === 'open-plugin' && ev.pluginId) {
         openPluginTab(ev.pluginId)
       } else if (ev.targetKind === 'plugin-action' && ev.pluginId && ev.actionId) {
-        dispatchPluginUiAction(ev.pluginId, ev.actionId, ev.focusWindow)
+        dispatchPluginUiAction(ev.pluginId, ev.actionId, ev.focusWindow, ev.payload)
       }
     })
     const offHotkeyToast = window.toolbox.hotkeys.onToast((payload) => {

@@ -5,8 +5,11 @@ import type {
   PetCommandEvent,
   PetConfig,
   PetDroppedFileInfo,
-  PetExpressionId
+  PetExpressionId,
+  PetNotifyRequest,
+  PetReactRequest
 } from '@shared/types'
+import { getCachedExternalPluginById } from '../services/external-plugins'
 import {
   callInternalMcpTool,
   listEnabledInternalMcpTools,
@@ -21,18 +24,22 @@ import {
   endPetDrag,
   getActivePetDisplayName,
   getPetBubbleState,
+  getPetPluginStatus,
   getPetSnapshot,
   getPetUiState,
   importPetGlbFromBytes,
   importPetGlbFromPath,
   inspectDroppedFiles,
+  invokePetBubbleAction,
   listPetDirectory,
   loadPetChatHistory,
   movePetDrag,
+  notifyPetFromPlugin,
   notifyPetPointerHeartbeat,
   openPetMenuWindow,
   openPetSettingsInMain,
   pickAndImportPetGlbModel,
+  reactPetFromPlugin,
   readPetFileSnippet,
   resetPetPosition,
   resizePetBubbleWindow,
@@ -119,6 +126,29 @@ export function registerPetIpc(): void {
 
   ipcMain.on('pet:resizeBubbleWindow', (_e, width: number, height: number) => {
     resizePetBubbleWindow(width, height)
+  })
+
+  ipcMain.handle('pet:notifyFromPlugin', (_e, request: PetNotifyRequest) => {
+    const req = { ...(request || { text: '' }) }
+    if (req.pluginId && !req.pluginName) {
+      const manifest = getCachedExternalPluginById(req.pluginId)
+      if (manifest?.name) {
+        req.pluginName = manifest.name
+      }
+    }
+    return notifyPetFromPlugin(req)
+  })
+
+  ipcMain.handle('pet:reactFromPlugin', (_e, request: PetReactRequest) => {
+    return reactPetFromPlugin(request || {})
+  })
+
+  ipcMain.handle('pet:getPluginStatus', (_e, pluginId?: string) => {
+    return getPetPluginStatus(pluginId)
+  })
+
+  ipcMain.handle('pet:invokeBubbleAction', (_e, bubbleId: number, actionId: string) => {
+    return invokePetBubbleAction(Number(bubbleId) || 0, String(actionId || ''))
   })
 
   ipcMain.on(

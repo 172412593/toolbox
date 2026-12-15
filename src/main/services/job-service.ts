@@ -5,9 +5,11 @@ import type {
   BackgroundJobCreateInput,
   BackgroundJobRecord,
   BackgroundJobUpdatePatch,
-  JobsSnapshot
+  JobsSnapshot,
+  PetBubbleAction
 } from '@shared/types'
 import { JobManager } from './job-store'
+import { getPetSnapshot, notifyPetFromPlugin } from './pet-service'
 
 let manager: JobManager | null = null
 let getMainWindowRef: () => BrowserWindow | null = () => null
@@ -19,13 +21,71 @@ function maybeNotifyBackgroundFinish(job: BackgroundJobRecord): void {
     win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused()
   )
   if (isForeground) return
+
+  const title = job.status === 'completed' ? `任务已完成 · ${job.title}` : `任务失败 · ${job.title}`
+  const body =
+    job.status === 'completed'
+      ? job.summary || '后台处理已完成，点击查看结果产物'
+      : job.error || '请打开 ToolBox 任务中心查看详情'
+
+  // Prefer Desktop Pet interactive announcement when Pet & job announcements are enabled
+  try {
+    const petCfg = getPetSnapshot().config
+    if (petCfg.enabled && petCfg.notifyBackgroundJobs !== false) {
+      const actions: PetBubbleAction[] = []
+      const firstArtifact = job.artifacts?.[0]
+      if (job.status === 'completed' && firstArtifact?.kind === 'file' && firstArtifact.value) {
+        actions.push({
+          id: 'open-artifact',
+          label: '打开文件',
+          kind: 'open-path',
+          targetPath: firstArtifact.value,
+          primary: true
+        })
+        actions.push({
+          id: 'reveal-artifact',
+          label: '查看目录',
+          kind: 'show-in-folder',
+          targetPath: firstArtifact.value
+        })
+      } else if (job.status === 'completed' && firstArtifact?.kind === 'url' && firstArtifact.value) {
+        actions.push({
+          id: 'open-url',
+          label: '打开链接',
+          kind: 'open-url',
+          url: firstArtifact.value,
+          primary: true
+        })
+      } else if (job.pluginId) {
+        actions.push({
+          id: 'open-plugin',
+          label: '查看插件',
+          kind: 'open-plugin',
+          pluginId: job.pluginId,
+          primary: true
+        })
+      }
+
+      notifyPetFromPlugin({
+        pluginId: job.pluginId || '__toolbox_jobs__',
+        pluginName: '后台任务中心',
+        title,
+        text: body,
+        tone: job.status === 'completed' ? 'success' : 'error',
+        priority: 'high',
+        durationMs: 9000,
+        collapseKey: `job:${job.id}`,
+        fallbackToSystemNotification: true,
+        actions
+      })
+      return
+    }
+  } catch {
+    // Fall back to OS notification below
+  }
+
   try {
     if (!Notification.isSupported()) return
-    const title = job.status === 'completed' ? `任务已完成 · ${job.title}` : `任务失败 · ${job.title}`
-    const body =
-      job.status === 'completed'
-        ? job.summary || '点击查看结果产物'
-        : job.error || '请打开 ToolBox 任务中心查看详情'
     const n = new Notification({ title, body })
     n.on('click', () => {
       const target = getMainWindowRef()

@@ -104,6 +104,10 @@ export interface PluginManifest {
   accepts?: PluginAcceptsSpec[]
   /** Optional quick actions surfaced inside Global Command Palette */
   quickActions?: PluginQuickActionSpec[]
+  /** Optional Node.js persistent background script (relative path, e.g. "background.mjs") hosted by main process */
+  backgroundScript?: string
+  /** Auto-start backgroundScript when ToolBox boots or plugin installs (default true when backgroundScript is set) */
+  backgroundAutoStart?: boolean
   /** Declare true if backend python/node scripts need host TOOLBOX_AI_* env injection */
   usesAi?: boolean
 }
@@ -345,6 +349,14 @@ export interface PetConfig {
   reminderEnabled: boolean
   reminderIntervalMinutes: number
   reminderMessage: string
+  /** Allow plugins to display interactive notifications via desktop pet bubbles */
+  pluginNotificationsEnabled?: boolean
+  /** Mask sensitive/message body text on desktop bubbles to protect privacy */
+  pluginNotificationPrivacyMode?: boolean
+  /** Plugin IDs muted from triggering pet bubbles */
+  mutedNotificationPlugins?: string[]
+  /** Automatically announce completed/failed Background Jobs via desktop pet */
+  notifyBackgroundJobs?: boolean
   /** null = built-in Manbo (model2.fbx); string = cached custom GLB model id */
   activeModelId: string | null
   /** Horizontal orientation offset in degrees (-180..180) for custom GLB models */
@@ -391,9 +403,83 @@ export interface PetUiState {
   heldFiles: PetDroppedFileInfo[]
 }
 
+export type PetNotificationTone = 'info' | 'success' | 'warning' | 'error' | 'message'
+
+export type PetBubbleActionKind =
+  | 'plugin-action'
+  | 'open-plugin'
+  | 'open-path'
+  | 'show-in-folder'
+  | 'open-url'
+  | 'dismiss'
+
+export interface PetBubbleAction {
+  id: string
+  label: string
+  kind?: PetBubbleActionKind
+  pluginId?: string
+  actionId?: string
+  payload?: Record<string, unknown>
+  targetPath?: string
+  url?: string
+  primary?: boolean
+  /** When false on plugin-action, runs silently in background service without focusing main window */
+  focusWindow?: boolean
+}
+
+export interface PetNotifyRequest {
+  pluginId?: string
+  pluginName?: string
+  title?: string
+  text: string
+  tone?: PetNotificationTone
+  durationMs?: number
+  expression?: PetExpressionId
+  anim?: PetAnimState
+  /** Collapse consecutive updates from the same plugin + conversation/task into one bubble */
+  collapseKey?: string
+  priority?: 'normal' | 'high'
+  /** Marks body content as private (masked when user enables Privacy Mode) */
+  sensitive?: boolean
+  /** Fall back to OS notification if pet window is disabled/closed (default true) */
+  fallbackToSystemNotification?: boolean
+  /** Up to 2 interactive buttons rendered inside the floating pet bubble */
+  actions?: PetBubbleAction[]
+}
+
+export interface PetNotifyResult {
+  ok: boolean
+  delivery: 'pet-bubble' | 'queued' | 'merged' | 'fallback-notification' | 'suppressed'
+  bubbleId?: number
+  reason?: string
+}
+
+export interface PetReactRequest {
+  pluginId?: string
+  expression?: PetExpressionId | null
+  anim?: PetAnimState
+  durationMs?: number
+}
+
+export interface PetPluginStatus {
+  enabled: boolean
+  windowOpen: boolean
+  petName: string
+  pluginNotificationsEnabled: boolean
+  privacyMode: boolean
+  muted: boolean
+}
+
 export interface PetBubbleState {
   id: number
   text: string
+  title?: string
+  sourcePluginId?: string
+  sourcePluginName?: string
+  tone?: PetNotificationTone
+  collapsedCount?: number
+  queuePending?: number
+  actions?: PetBubbleAction[]
 }
 
 export interface PetHeldFilesEvent {
@@ -1059,9 +1145,40 @@ export interface HotkeyTriggerEvent {
   systemAction?: SystemHotkeyActionId
   pluginId?: string
   actionId?: string
+  payload?: Record<string, unknown>
   focusWindow: boolean
   source: 'hotkey' | 'manual'
   timestamp: number
+}
+
+export interface PluginBackgroundServiceInfo {
+  pluginId: string
+  pluginName: string
+  script: string
+  autoStart: boolean
+  running: boolean
+  pid?: number
+  startedAt?: number
+  restartCount: number
+  lastError?: string
+  lastEventAt?: number
+}
+
+export interface PluginBackgroundSnapshot {
+  services: PluginBackgroundServiceInfo[]
+}
+
+export interface PluginBackgroundEvent {
+  pluginId: string
+  event: string
+  data?: unknown
+  timestamp: number
+}
+
+export interface PluginBackgroundRpcResult {
+  ok: boolean
+  result?: unknown
+  error?: string
 }
 
 export interface PluginActionRunRequest {
@@ -1659,6 +1776,18 @@ export interface ToolboxAPI {
     getNodeEnv: () => Promise<NodeEnvInfo>
     clearNodeDepsCache: () => Promise<{ ok: boolean; removedEnvs: number; error?: string }>
     openNodeDepsDir: () => Promise<string>
+    getBackgroundSnapshot: () => Promise<PluginBackgroundSnapshot>
+    startBackground: (pluginId: string) => Promise<PluginBackgroundSnapshot>
+    stopBackground: (pluginId: string) => Promise<PluginBackgroundSnapshot>
+    restartBackground: (pluginId: string) => Promise<PluginBackgroundSnapshot>
+    callBackgroundRpc: (
+      pluginId: string,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) => Promise<PluginBackgroundRpcResult>
+    onBackgroundStatus: (listener: (snapshot: PluginBackgroundSnapshot) => void) => () => void
+    onBackgroundEvent: (listener: (event: PluginBackgroundEvent) => void) => () => void
   }
   updater: {
     getStatus: () => Promise<UpdateStatusSnapshot>
@@ -1760,6 +1889,10 @@ export interface ToolboxAPI {
     dismissBubble: () => void
     resizeBubbleWindow: (width: number, height: number) => void
     getBubbleState: () => Promise<PetBubbleState | null>
+    notifyFromPlugin: (request: PetNotifyRequest) => Promise<PetNotifyResult>
+    reactFromPlugin: (request: PetReactRequest) => Promise<boolean>
+    getPluginStatus: (pluginId?: string) => Promise<PetPluginStatus>
+    invokeBubbleAction: (bubbleId: number, actionId: string) => Promise<boolean>
     syncRuntimeState: (patch: { animState?: PetAnimState; activeExpr?: PetExpressionId }) => void
     setHeldFiles: (
       files: PetDroppedFileInfo[],

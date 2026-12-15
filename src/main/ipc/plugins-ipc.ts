@@ -18,6 +18,14 @@ import {
   getNodeDepsRootDir,
   getNodeEnv
 } from '../services/node-deps-service'
+import {
+  callPluginBackgroundRpc,
+  getPluginBackgroundSnapshot,
+  restartPluginBackgroundService,
+  startPluginBackgroundService,
+  stopPluginBackgroundService,
+  syncPluginBackgroundServices
+} from '../services/plugin-background-service'
 import { cancelRun, getPythonEnv, runPython } from '../services/python-runner'
 import type { IpcContext } from './shared'
 
@@ -41,12 +49,14 @@ export function registerPluginsIpc(ctx: IpcContext): void {
   ipcMain.handle('plugins:listExternal', async () => {
     const snap = await scanExternalPlugins()
     notifyMcpPluginsChanged()
+    void syncPluginBackgroundServices(snap.plugins)
     return snap
   })
 
   ipcMain.handle('plugins:reloadExternal', async () => {
     const snap = await scanExternalPlugins()
     notifyMcpPluginsChanged()
+    void syncPluginBackgroundServices(snap.plugins)
     return snap
   })
 
@@ -66,7 +76,10 @@ export function registerPluginsIpc(ctx: IpcContext): void {
 
   ipcMain.handle('plugins:installFromPath', async (_e, sourcePath: string) => {
     const res = await installPluginFromPath(sourcePath)
-    if (res.ok) notifyMcpPluginsChanged()
+    if (res.ok) {
+      notifyMcpPluginsChanged()
+      void syncPluginBackgroundServices()
+    }
     return res
   })
 
@@ -76,7 +89,10 @@ export function registerPluginsIpc(ctx: IpcContext): void {
 
   ipcMain.handle('plugins:installFromBundleText', async (_e, rawText: string) => {
     const res = await installPluginFromBundleText(rawText)
-    if (res.ok) notifyMcpPluginsChanged()
+    if (res.ok) {
+      notifyMcpPluginsChanged()
+      void syncPluginBackgroundServices()
+    }
     return res
   })
 
@@ -113,7 +129,10 @@ export function registerPluginsIpc(ctx: IpcContext): void {
 
   ipcMain.handle('plugins:uninstallExternal', async (_e, pluginId: string) => {
     const res = await uninstallExternalPlugin(pluginId)
-    if (res.ok) notifyMcpPluginsChanged()
+    if (res.ok) {
+      notifyMcpPluginsChanged()
+      void syncPluginBackgroundServices()
+    }
     return res
   })
 
@@ -131,4 +150,34 @@ export function registerPluginsIpc(ctx: IpcContext): void {
     await shell.openPath(dir)
     return dir
   })
+
+  // Persistent background plugin services
+  ipcMain.handle('plugins:getBackgroundSnapshot', () => {
+    return getPluginBackgroundSnapshot()
+  })
+
+  ipcMain.handle('plugins:startBackground', async (_e, pluginId: string) => {
+    return await startPluginBackgroundService(String(pluginId || ''))
+  })
+
+  ipcMain.handle('plugins:stopBackground', (_e, pluginId: string) => {
+    return stopPluginBackgroundService(String(pluginId || ''))
+  })
+
+  ipcMain.handle('plugins:restartBackground', async (_e, pluginId: string) => {
+    return await restartPluginBackgroundService(String(pluginId || ''))
+  })
+
+  ipcMain.handle(
+    'plugins:callBackgroundRpc',
+    async (
+      _e,
+      pluginId: string,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) => {
+      return await callPluginBackgroundRpc(String(pluginId || ''), String(method || ''), params, timeoutMs)
+    }
+  )
 }

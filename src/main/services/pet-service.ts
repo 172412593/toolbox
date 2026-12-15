@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, screen } from 'electron'
+import { app, BrowserWindow, dialog, Notification, screen, shell } from 'electron'
 import {
   closeSync,
   existsSync,
@@ -14,6 +14,7 @@ import path from 'node:path'
 import type {
   AiConfigSnapshot,
   PetAnimState,
+  PetBubbleAction,
   PetBubbleState,
   PetChatHistoryItem,
   PetCommandEvent,
@@ -28,7 +29,11 @@ import type {
   PetFileReadResult,
   PetHeldFilesEvent,
   PetModelImportResult,
+  PetNotifyRequest,
+  PetNotifyResult,
+  PetPluginStatus,
   PetPromptEvent,
+  PetReactRequest,
   PetShaderMode,
   PetSnapshot,
   PetUiState
@@ -58,6 +63,7 @@ import {
   savePetChatHistoryToFile
 } from './pet-chat-store'
 import { PetModelRepository } from './pet-model-store'
+import { PetNotificationQueue, resolveToneReaction } from './pet-notify-core'
 
 export const PET_ONBOARDING_VERSION = '1'
 const PET_BOUNDS_VERSION = 2
@@ -75,9 +81,21 @@ interface PetServiceCallbacks {
   getMainWindow: () => BrowserWindow | null
   onStateChanged?: (snapshot: PetSnapshot) => void
   onOpenMainSettings?: (tab: 'pet' | 'ai' | 'mcp') => void
+  onOpenPluginAction?: (
+    pluginId: string,
+    actionId?: string,
+    payload?: Record<string, unknown>,
+    focusWindow?: boolean
+  ) => void
+  onBackgroundPluginAction?: (
+    pluginId: string,
+    actionId: string,
+    payload?: Record<string, unknown>
+  ) => boolean
 }
 
 let callbacks: PetServiceCallbacks | null = null
+const notifyQueue = new PetNotificationQueue()
 let petWindow: BrowserWindow | null = null
 let petChatWindow: BrowserWindow | null = null
 let petMenuWindow: BrowserWindow | null = null
@@ -159,6 +177,10 @@ function defaultPetConfig(): PetConfig {
     reminderEnabled: false,
     reminderIntervalMinutes: 45,
     reminderMessage: '休息一下、喝口水啦~',
+    pluginNotificationsEnabled: true,
+    pluginNotificationPrivacyMode: false,
+    mutedNotificationPlugins: [],
+    notifyBackgroundJobs: true,
     activeModelId: null,
     customModelYawDeg: 0,
     windowBoundsVersion: PET_BOUNDS_VERSION
@@ -270,6 +292,25 @@ function normalizeConfig(raw: Partial<PetConfig> | null | undefined): PetConfig 
       typeof raw.reminderMessage === 'string' && raw.reminderMessage.trim()
         ? raw.reminderMessage.trim().slice(0, 120)
         : base.reminderMessage,
+    pluginNotificationsEnabled:
+      typeof raw.pluginNotificationsEnabled === 'boolean'
+        ? raw.pluginNotificationsEnabled
+        : true,
+    pluginNotificationPrivacyMode:
+      typeof raw.pluginNotificationPrivacyMode === 'boolean'
+        ? raw.pluginNotificationPrivacyMode
+        : false,
+    mutedNotificationPlugins: Array.isArray(raw.mutedNotificationPlugins)
+      ? Array.from(
+          new Set(
+            raw.mutedNotificationPlugins
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+          )
+        )
+      : [],
+    notifyBackgroundJobs:
+      typeof raw.notifyBackgroundJobs === 'boolean' ? raw.notifyBackgroundJobs : true,
     activeModelId,
     customModelYawDeg:
       typeof raw.customModelYawDeg === 'number' && Number.isFinite(raw.customModelYawDeg)
@@ -1168,6 +1209,7 @@ function destroyAuxWindows(): void {
   pendingShowChat = false
   menuOpen = false
   pendingShowMenu = false
+  notifyQueue.clear()
   currentBubble = null
   pendingShowBubble = false
   currentHeldFiles = []
@@ -1328,7 +1370,7 @@ export function setPetChatOpen(open: boolean, options?: { focus?: boolean }): vo
 
   if (!petWindow || petWindow.isDestroyed()) return
   closePetMenuWindow()
-  dismissPetBubbleWindow()
+  dismissPetBubbleWindow(true)
 
   const focus = options?.focus !== false
   chatOpen = true
@@ -1429,14 +1471,13 @@ export function resizePetMenuWindow(width: number, height: number): void {
   }
 }
 
-export function showPetBubbleWindow(text: string, durationMs = 5200): void {
-  const clean = String(text || '').trim()
-  if (!clean || !petWindow || petWindow.isDestroyed() || chatOpen) return
+function presentBubbleState(bubble: PetBubbleState, durationMs: number): void {
+  if (!petWindow || petWindow.isDestroyed() || chatOpen) return
   if (bubbleDismissTimer) {
     clearTimeout(bubbleDismissTimer)
     bubbleDismissTimer = null
   }
-  currentBubble = { id: ++bubbleSeq, text: clean }
+  currentBubble = bubble
   ensurePetBubbleWindow()
   if (bubbleWindowReady && petBubbleWindow && !petBubbleWindow.isDestroyed()) {
     petBubbleWindow.webContents.send('pet:bubbleChanged', currentBubble)
@@ -1447,16 +1488,65 @@ export function showPetBubbleWindow(text: string, durationMs = 5200): void {
   const safeDur = clamp(Math.round(Number(durationMs) || 5200), 1200, 30000)
   bubbleDismissTimer = setTimeout(() => {
     bubbleDismissTimer = null
-    dismissPetBubbleWindow()
+    dismissPetBubbleWindow(false)
   }, safeDur)
 }
 
-export function dismissPetBubbleWindow(): void {
+function applyPetReaction(
+  expression?: PetExpressionId | null,
+  anim?: PetAnimState,
+  expressionDurationMs = 4200
+): void {
+  if (!petWindow || petWindow.isDestroyed()) return
+  if (expression) {
+    sendPetCommand({
+      type: 'set-expression',
+      expression,
+      durationMs: clamp(Math.round(expressionDurationMs), 1000, 15000)
+    })
+  }
+  // Never rudely interrupt dance, sleep, or hold_file with notification animations
+  if (anim && currentAnimState === 'idle') {
+    sendPetCommand({
+      type: 'set-anim',
+      anim,
+      loop: false,
+      duration: anim === 'thinking' ? 2.6 : 2.1
+    })
+  }
+}
+
+export function showPetBubbleWindow(text: string, durationMs = 5200): void {
+  const clean = String(text || '').trim()
+  if (!clean || !petWindow || petWindow.isDestroyed() || chatOpen) return
+  notifyQueue.clear()
+  presentBubbleState({ id: ++bubbleSeq, text: clean }, durationMs)
+}
+
+export function dismissPetBubbleWindow(clearQueue = false): void {
   pendingShowBubble = false
   if (bubbleDismissTimer) {
     clearTimeout(bubbleDismissTimer)
     bubbleDismissTimer = null
   }
+  if (clearQueue) {
+    notifyQueue.clear()
+    currentBubble = null
+    if (petBubbleWindow && !petBubbleWindow.isDestroyed()) {
+      petBubbleWindow.webContents.send('pet:bubbleChanged', null)
+      hidePopupWindow(petBubbleWindow)
+    }
+    return
+  }
+
+  const cfg = loadConfig()
+  const next = notifyQueue.advance(Date.now(), cfg.pluginNotificationPrivacyMode === true)
+  if (next && petWindow && !petWindow.isDestroyed() && !chatOpen) {
+    presentBubbleState(next.bubble, next.durationMs)
+    applyPetReaction(next.reaction.expression, next.reaction.anim, next.reaction.expressionDurationMs)
+    return
+  }
+
   currentBubble = null
   if (petBubbleWindow && !petBubbleWindow.isDestroyed()) {
     petBubbleWindow.webContents.send('pet:bubbleChanged', null)
@@ -1465,8 +1555,8 @@ export function dismissPetBubbleWindow(): void {
 }
 
 export function resizePetBubbleWindow(width: number, height: number): void {
-  const w = clamp(Math.round(Number(width) || DEFAULT_BUBBLE_SIZE.width), 120, 320)
-  const h = clamp(Math.round(Number(height) || DEFAULT_BUBBLE_SIZE.height), 56, 260)
+  const w = clamp(Math.round(Number(width) || DEFAULT_BUBBLE_SIZE.width), 120, 360)
+  const h = clamp(Math.round(Number(height) || DEFAULT_BUBBLE_SIZE.height), 56, 320)
   if (bubbleWinSize.width === w && bubbleWinSize.height === h) return
   bubbleWinSize = { width: w, height: h }
   if (
@@ -1481,6 +1571,141 @@ export function resizePetBubbleWindow(width: number, height: number): void {
     applyWindowBounds(petBubbleWindow, bounds)
     enforceWindowZOrder(petBubbleWindow, 1)
   }
+}
+
+async function executeBubbleAction(action: PetBubbleAction): Promise<boolean> {
+  const kind = action.kind || 'plugin-action'
+  if (kind === 'dismiss') return true
+
+  if (kind === 'open-path' && action.targetPath) {
+    const err = await shell.openPath(action.targetPath)
+    return !err
+  }
+  if (kind === 'show-in-folder' && action.targetPath) {
+    shell.showItemInFolder(action.targetPath)
+    return true
+  }
+  if (kind === 'open-url' && action.url && /^https?:\/\//i.test(action.url)) {
+    await shell.openExternal(action.url)
+    return true
+  }
+  if (kind === 'open-plugin' && action.pluginId) {
+    callbacks?.onOpenPluginAction?.(action.pluginId, undefined, undefined, true)
+    return true
+  }
+  if (kind === 'plugin-action' && action.pluginId) {
+    const actId = action.actionId || action.id
+    const deliveredBg =
+      callbacks?.onBackgroundPluginAction?.(action.pluginId, actId, action.payload) ?? false
+    if (action.focusWindow !== false || !deliveredBg) {
+      callbacks?.onOpenPluginAction?.(
+        action.pluginId,
+        actId,
+        action.payload,
+        action.focusWindow !== false
+      )
+    }
+    return true
+  }
+  return false
+}
+
+export async function invokePetBubbleAction(bubbleId: number, actionId: string): Promise<boolean> {
+  const action =
+    notifyQueue.findActiveAction(bubbleId, actionId) ??
+    (currentBubble?.id === bubbleId
+      ? currentBubble.actions?.find((a) => a.id === actionId) ?? null
+      : null)
+  if (!action) return false
+  dismissPetBubbleWindow(false)
+  try {
+    return await executeBubbleAction(action)
+  } catch {
+    return false
+  }
+}
+
+export function getPetPluginStatus(pluginId?: string): PetPluginStatus {
+  const cfg = loadConfig()
+  const customModels = getModelRepository().list()
+  const identity = resolveActivePetIdentity(cfg, customModels)
+  const mutedList = cfg.mutedNotificationPlugins ?? []
+  return {
+    enabled: Boolean(cfg.enabled),
+    windowOpen: Boolean(petWindow && !petWindow.isDestroyed()),
+    petName: identity.displayName,
+    pluginNotificationsEnabled: cfg.pluginNotificationsEnabled !== false,
+    privacyMode: cfg.pluginNotificationPrivacyMode === true,
+    muted: Boolean(pluginId && mutedList.includes(pluginId))
+  }
+}
+
+export function reactPetFromPlugin(req: PetReactRequest): boolean {
+  const cfg = loadConfig()
+  if (!cfg.enabled || !petWindow || petWindow.isDestroyed()) return false
+  if (req.pluginId) {
+    if (cfg.pluginNotificationsEnabled === false) return false
+    if ((cfg.mutedNotificationPlugins ?? []).includes(req.pluginId)) return false
+  }
+  const reaction = resolveToneReaction('info', req.expression ?? undefined, req.anim)
+  applyPetReaction(
+    req.expression === null ? null : req.expression ?? reaction.expression,
+    req.anim,
+    req.durationMs ?? reaction.expressionDurationMs
+  )
+  return true
+}
+
+export function notifyPetFromPlugin(req: PetNotifyRequest): PetNotifyResult {
+  const cfg = loadConfig()
+  const outcome = notifyQueue.enqueue(req, {
+    now: Date.now(),
+    petWindowReady: Boolean(cfg.enabled && petWindow && !petWindow.isDestroyed()),
+    chatOpen,
+    pluginNotificationsEnabled: cfg.pluginNotificationsEnabled !== false,
+    privacyMode: cfg.pluginNotificationPrivacyMode === true,
+    mutedPlugins: cfg.mutedNotificationPlugins ?? []
+  })
+
+  if (outcome.display) {
+    presentBubbleState(outcome.display.bubble, outcome.display.durationMs)
+    applyPetReaction(
+      outcome.display.reaction.expression,
+      outcome.display.reaction.anim,
+      outcome.display.reaction.expressionDurationMs
+    )
+  } else if (outcome.updatedActiveBubble && currentBubble) {
+    currentBubble = outcome.updatedActiveBubble
+    if (bubbleWindowReady && petBubbleWindow && !petBubbleWindow.isDestroyed()) {
+      petBubbleWindow.webContents.send('pet:bubbleChanged', currentBubble)
+    }
+  } else if (outcome.fallbackNotification) {
+    const fb = outcome.fallbackNotification
+    try {
+      if (Notification.isSupported()) {
+        const n = new Notification({ title: fb.title, body: fb.body })
+        n.on('click', () => {
+          if (fb.action) {
+            void executeBubbleAction(fb.action)
+          } else if (fb.pluginId) {
+            callbacks?.onOpenPluginAction?.(fb.pluginId, undefined, undefined, true)
+          } else {
+            const win = callbacks?.getMainWindow()
+            if (win && !win.isDestroyed()) {
+              if (win.isMinimized()) win.restore()
+              win.show()
+              win.focus()
+            }
+          }
+        })
+        n.show()
+      }
+    } catch {
+      // Ignore OS notification failures
+    }
+  }
+
+  return outcome.result
 }
 
 export function syncPetRuntimeState(patch: {

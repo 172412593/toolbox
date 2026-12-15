@@ -25,6 +25,12 @@ import {
   ensureNodePluginDependencies,
   normalizeNodeDependencies
 } from './node-deps-service'
+import { notifyPetFromPlugin, reactPetFromPlugin } from './pet-service'
+import {
+  extractPetNotifyFromScriptResult,
+  parseOneShotPetEventLine,
+  splitNdjsonBuffer
+} from './plugin-background-core'
 import {
   appendCappedOutput,
   cancelRun,
@@ -381,6 +387,12 @@ function normalizeManifest(raw: Partial<PluginManifest>, dirPath?: string): Plug
     entry: raw.entry ? String(raw.entry).trim() : undefined,
     pythonScript: raw.pythonScript,
     nodeScript: raw.nodeScript,
+    backgroundScript:
+      typeof raw.backgroundScript === 'string' && raw.backgroundScript.trim()
+        ? raw.backgroundScript.trim()
+        : undefined,
+    backgroundAutoStart:
+      typeof raw.backgroundAutoStart === 'boolean' ? raw.backgroundAutoStart : undefined,
     nodeDependencies: normalizeNodeDependencies(
       (raw as { nodeDependencies?: unknown }).nodeDependencies
     ),
@@ -519,6 +531,12 @@ function validateRequiredFiles(manifest: PluginManifest, files: Map<string, Uint
     const cleanScript = assertSafeRelativeFile(manifest.nodeScript)
     if (!files.has(cleanScript)) {
       throw new Error(`插件包缺少 Node 入口脚本: ${cleanScript}`)
+    }
+  }
+  if (manifest.backgroundScript) {
+    const cleanBg = assertSafeRelativeFile(manifest.backgroundScript)
+    if (!files.has(cleanBg)) {
+      throw new Error(`插件包缺少后台常驻脚本: ${cleanBg}`)
     }
   }
   for (const tool of manifest.mcpTools ?? []) {
@@ -1102,6 +1120,57 @@ export async function runExternalPlugin(
   // that explicitly declare `usesAi: true` in manifest.json.
   const aiEnv = plugin.usesAi ? buildPluginAiEnv(requestedAiProfileId) : undefined
 
+  // Intercept one-shot script stdout lines for live pet notifications/reactions:
+  //   __TOOLBOX_EVENT__:{"type":"pet.notify",...}
+  //   __TOOLBOX_PET_NOTIFY__:{...}
+  let petStdoutBuf = ''
+  const handleOneShotPetLine = (line: string): void => {
+    const parsed = parseOneShotPetEventLine(line)
+    if (!parsed) return
+    if (parsed.kind === 'notify') {
+      notifyPetFromPlugin({
+        ...parsed.request,
+        pluginId: plugin.id,
+        pluginName:
+          typeof parsed.request.pluginName === 'string' && parsed.request.pluginName.trim()
+            ? parsed.request.pluginName.trim()
+            : plugin.name
+      })
+    } else if (parsed.kind === 'react') {
+      reactPetFromPlugin({
+        ...parsed.request,
+        pluginId: plugin.id
+      })
+    }
+  }
+  const wrappedOnStream = (event: PythonStreamEvent): void => {
+    if (event.stream === 'stdout' && event.data) {
+      const { lines, rest } = splitNdjsonBuffer(petStdoutBuf, event.data)
+      petStdoutBuf = rest
+      for (const line of lines) {
+        handleOneShotPetLine(line)
+      }
+    }
+    onStream(event)
+  }
+  const flushAndHandleResultPetNotify = (result: unknown): void => {
+    if (petStdoutBuf.trim()) {
+      handleOneShotPetLine(petStdoutBuf)
+      petStdoutBuf = ''
+    }
+    const petReq = extractPetNotifyFromScriptResult(result)
+    if (petReq) {
+      notifyPetFromPlugin({
+        ...petReq,
+        pluginId: plugin.id,
+        pluginName:
+          typeof petReq.pluginName === 'string' && petReq.pluginName.trim()
+            ? petReq.pluginName.trim()
+            : plugin.name
+      })
+    }
+  }
+
   try {
     if (plugin.runtime === 'python' && (request.scriptOverride || plugin.pythonScript)) {
       const scriptPath = resolveSafeScript(
@@ -1117,8 +1186,14 @@ export async function runExternalPlugin(
           engine: request.engine ?? 'auto',
           extraEnv: aiEnv
         },
-        onStream
+        wrappedOnStream
       )
+      if (res.ok) {
+        flushAndHandleResultPetNotify(res.result)
+      } else if (petStdoutBuf.trim()) {
+        handleOneShotPetLine(petStdoutBuf)
+        petStdoutBuf = ''
+      }
       return {
         runId: res.runId,
         ok: res.ok,
@@ -1156,15 +1231,22 @@ export async function runExternalPlugin(
           error: depsRes.error || 'Node 插件依赖安装失败'
         }
       }
-      return await runNodeScript(
+      const res = await runNodeScript(
         request.runId,
         scriptPath,
         plugin.dirPath,
         request.input,
-        onStream,
+        wrappedOnStream,
         aiEnv,
         depsRes.nodeModulesDir
       )
+      if (res.ok) {
+        flushAndHandleResultPetNotify(res.result)
+      } else if (petStdoutBuf.trim()) {
+        handleOneShotPetLine(petStdoutBuf)
+        petStdoutBuf = ''
+      }
+      return res
     }
 
     return {

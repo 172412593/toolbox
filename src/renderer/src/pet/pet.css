@@ -1204,3 +1204,126 @@ body,
   backdrop-filter: none;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+
+.pet-bubble.pet-bubble-standalone.has-actions {
+  max-width: 320px;
+  min-width: 210px;
+  cursor: default;
+}
+
+.pet-bubble-tone-success {
+  border-color: rgba(52, 211, 153, 0.36);
+}
+.pet-bubble-tone-warning {
+  border-color: rgba(251, 191, 36, 0.4);
+}
+.pet-bubble-tone-error {
+  border-color: rgba(251, 113, 133, 0.42);
+}
+.pet-bubble-tone-message {
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.pet-bubble-header-left,
+.pet-bubble-header-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pet-bubble-pet-label {
+  white-space: nowrap;
+}
+
+.pet-bubble-source-badge {
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: rgba(244, 244, 246, 0.84);
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.pet-bubble-queue-badge {
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+.pet-bubble-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1.35;
+}
+
+.pet-bubble-count-pill {
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  flex-shrink: 0;
+}
+
+.pet-bubble-count-pill.inline {
+  margin-left: 6px;
+}
+
+.pet-bubble-text {
+  max-height: 126px;
+  overflow-y: auto;
+}
+
+.pet-bubble-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.pet-bubble-action-btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f6;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, transform 0.08s;
+}
+
+.pet-bubble-action-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.pet-bubble-action-btn.is-primary {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
+}
+
+.pet-bubble-action-btn.is-primary:hover {
+  background: rgba(245, 158, 11, 0.34);
+  border-color: rgba(251, 191, 36, 0.8);
+}
